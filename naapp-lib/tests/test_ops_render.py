@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shlex
 import subprocess
 import threading
 from collections.abc import Iterator
@@ -9,11 +10,14 @@ from dataclasses import dataclass, field, replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.error import HTTPError
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from aweb_naapp.ops import render
+from aweb_naapp.ops import __main__ as ops_cli
+from aweb_naapp.ops import jobs, render, suspension
+from aweb_naapp.ops.jobs import JobAllowlist
 from aweb_naapp.ops.render import OpsError, ProductionConfig, RenderClient
 
 SERVICE_ID = "srv-folio0000000000000000"
@@ -21,6 +25,24 @@ LIVE_COMMIT = "a" * 40
 LIVE_DEPLOY = "dep-live0001"
 EARLIER_COMMIT = "b" * 40
 EARLIER_DEPLOY = "dep-earlier01"
+OWNER_ID = "tea-owner000000000000"
+JOB_ID = "job-" + "0" * 20
+
+
+@dataclass
+class RawBody:
+    content_type: str
+    data: bytes
+    # A Content-Length longer than the data sent: the reader sees a truncated body.
+    declared_length: int | None = None
+
+
+@dataclass
+class Redirect:
+    location: str
+
+
+DROP = object()
 
 
 @dataclass
@@ -35,7 +57,6 @@ class FakeRender:
     health_not_yet: list[tuple[int, Any]] = field(default_factory=list)
     health_extra: dict[str, Any] = field(default_factory=dict)
     health_service: str = "folio"
-    health_redirect: str | None = None
     health_headers: dict[str, str] = field(default_factory=dict)
     # Cloudflare on the public zone answers its browser-signature 403 (error 1010)
     # to Python's default User-Agent (naapp/library/docs/production-operations.md).
@@ -54,30 +75,109 @@ class FakeRender:
     health_raw: bytes | None = None
     requests: list[tuple[str, str, Any]] = field(default_factory=list)
     polls_until_live: int = 1
+    # While suspended, what the service's URLs answer instead of the app.
+    suspended_page: tuple[int, RawBody | Redirect] = (503, RawBody("text/html", b"<html>Service Suspended</html>"))
+    # Service reads of the suspended field before a suspend or resume shows.
+    suspend_reads_before_change: int = 0
+    never_suspends: bool = False
+    resume_redeploys: bool = False
+    # What /health serves as the app's build and deployment identity; None is the live deploy.
+    app_git_sha: str | None = None
+    app_service_id: str = SERVICE_ID
+    # A page that answers the health path in place of the app.
+    health_page: tuple[int, RawBody] | None = None
+    # A health URL that redirects to another path serving the app's identity.
+    health_redirect: str | None = None
+    job_create_refusal: tuple[int, dict[str, Any]] | None = None
+    job_statuses: list[str] = field(default_factory=lambda: ["pending", "running", "succeeded"])
+    job: dict[str, Any] | None = None
+    job_logs: list[str] = field(default_factory=lambda: ["usage: board_move [-h]"])
+    log_pages: int = 1
+    log_reads_before_lines: int = 0
+    # Job reads after a cancel that still show the job's previous status.
+    reads_before_cancel_shows: int = 0
+    cancel_ignored: bool = False
+    # (method, path suffix) -> how many times to answer 503 instead, e.g. ("POST", "/cancel").
+    unavailable: dict[tuple[str, str], int] = field(default_factory=dict)
+    unavailable_status: int = 503
+    # Record the job, then answer 503 as if the answer was lost.
+    create_records_then_fails: bool = False
+    # (method, path suffix) whose connection is dropped without an answer.
+    drop_connection: tuple[str, str] | None = None
+    _cancel_pending: int | None = None
     _counter: int = 0
+    _pending_suspend: tuple[str, int] | None = None
 
-    def handle(
-        self, method: str, path: str, body: Any, user_agent: str = "", authorization: str = ""
-    ) -> tuple[int, Any]:
+    def handle(self, method: str, path: str, body: Any, user_agent: str = "") -> tuple[int, Any]:
         self.requests.append((method, path, body))
         if path.startswith("/v1/"):
-            self.api_agents.append(user_agent)
-            self.api_authorizations.append(authorization)
             if self.api_status is not None:
                 return self.api_status, {"message": "denied"}
+        route = urlsplit(path).path
+        for (rule_method, suffix), times in self.unavailable.items():
+            if times > 0 and method == rule_method and route.endswith(suffix):
+                self.unavailable[(rule_method, suffix)] = times - 1
+                return self.unavailable_status, {"message": "upstream unavailable"}
+        if self.drop_connection is not None:
+            drop_method, drop_suffix = self.drop_connection
+            if method == drop_method and route.endswith(drop_suffix):
+                return 0, DROP
         base = f"/v1/services/{SERVICE_ID}"
+        if method == "GET" and path == "/elsewhere":
+            return 200, self._app_identity()
         if method == "GET" and path == "/health":
             self.health_agents.append(user_agent)
+            if self.health_redirect is not None:
+                return 302, Redirect(self.health_redirect)
             if self.edge_refuses_default_python_agent and user_agent.startswith("Python-urllib/"):
                 return 403, {"error": 1010}
-            if self.health_redirect is not None:
-                self.health_headers = {"Location": self.health_redirect}
-                return 302, {}
             if self.health_not_yet:
                 return self.health_not_yet.pop(0)
-            return self.health_status, self.health_payload()
+            if self.service.get("suspended") == "suspended":
+                return self.suspended_page
+            if self.health_page is not None:
+                return self.health_page
+            return self.health_status, self._app_identity()
         if method == "GET" and path == base:
+            self._advance_suspension()
             return 200, self.service
+        if method == "POST" and path in {f"{base}/suspend", f"{base}/resume"}:
+            target = "suspended" if path.endswith("/suspend") else "not_suspended"
+            if not (self.never_suspends and target == "suspended"):
+                self._pending_suspend = (target, self.suspend_reads_before_change)
+            if target == "not_suspended" and self.resume_redeploys:
+                live = next(deploy for deploy in self.deploys if deploy["status"] == "live")
+                live["status"] = "deactivated"
+                self._counter += 1
+                self.deploys.insert(
+                    0, {"id": f"dep-new{self._counter:04d}", "status": "live", "commit": dict(live["commit"])}
+                )
+            return 202, RawBody("application/json", b"")
+        if method == "POST" and path == f"{base}/jobs":
+            if self.job_create_refusal is not None:
+                return self.job_create_refusal
+            self.job = {
+                "id": JOB_ID, "serviceId": SERVICE_ID, "startCommand": body["startCommand"],
+                "planId": "plan-srv-006", "createdAt": "2026-11-28T10:00:00Z", "status": self.job_statuses[0],
+            }
+            if self.create_records_then_fails:
+                return 503, {"message": "upstream unavailable"}
+            return 201, self.job
+        if method == "GET" and path == f"{base}/jobs/{JOB_ID}" and self.job is not None:
+            if self._cancel_pending is not None:
+                if self._cancel_pending > 0:
+                    self._cancel_pending -= 1
+                else:
+                    self.job["status"] = "canceled"
+            elif self.job["status"] != "canceled" and self.job_statuses:
+                self.job["status"] = self.job_statuses.pop(0)
+            return 200, self.job
+        if method == "POST" and path == f"{base}/jobs/{JOB_ID}/cancel" and self.job is not None:
+            if not self.cancel_ignored:
+                self._cancel_pending = self.reads_before_cancel_shows
+            return 200, self.job
+        if method == "GET" and path.startswith("/v1/logs?"):
+            return 200, self._logs(path)
         if method == "GET" and path.startswith(f"{base}/deploys?"):
             return 200, [{"deploy": deploy, "cursor": "x"} for deploy in self.deploys]
         if method == "GET" and path.startswith(f"{base}/deploys/"):
@@ -109,11 +209,46 @@ class FakeRender:
             return 201, created
         return 404, {}
 
-    def health_payload(self) -> dict[str, Any]:
-        """What the running service answers: the live deploy's build."""
+    def _advance_suspension(self) -> None:
+        if self._pending_suspend is None:
+            return
+        target, remaining = self._pending_suspend
+        if remaining > 0:
+            self._pending_suspend = (target, remaining - 1)
+            return
+        self.service["suspended"] = target
+        self._pending_suspend = None
+
+    def _app_identity(self) -> dict[str, Any]:
         live = next((deploy for deploy in self.deploys if deploy["status"] == "live"), None)
-        sha = live["commit"]["id"] if live else None
-        return {"status": "ok", "service": self.health_service, "build": {"git_sha": sha}, **self.health_extra}
+        sha = self.app_git_sha or (live["commit"]["id"] if live else None)
+        return {
+            "status": "ok",
+            "service": self.health_service,
+            "build": {"git_sha": sha},
+            "deployment": {"service_id": self.app_service_id, "commit": sha},
+            **self.health_extra,
+        }
+
+    def _logs(self, path: str) -> dict[str, Any]:
+        query = parse_qs(urlsplit(path).query)
+        assert query["ownerId"] == [OWNER_ID]
+        assert query["resource"] == [JOB_ID]
+        if self.log_reads_before_lines > 0:
+            self.log_reads_before_lines -= 1
+            return {"hasMore": False, "nextStartTime": None, "nextEndTime": None, "logs": []}
+        page = int(query.get("startTime", ["0"])[0] == "2026-11-28T10:00:05Z")
+        lines = self.job_logs if self.log_pages == 1 else self.job_logs[page::2]
+        more = self.log_pages > 1 and page == 0
+        return {
+            "hasMore": more,
+            "nextStartTime": "2026-11-28T10:00:05Z" if more else None,
+            "nextEndTime": "2026-11-28T11:00:00Z" if more else None,
+            "logs": [
+                {"id": f"log-{page}-{index}", "message": line, "timestamp": f"2026-11-28T10:00:0{index}Z", "labels": []}
+                for index, line in enumerate(lines)
+            ],
+        }
 
     def _find(self, deploy_id: str) -> dict[str, Any] | None:
         return next((deploy for deploy in self.deploys if deploy["id"] == deploy_id), None)
@@ -141,25 +276,41 @@ def fake() -> Iterator[tuple[FakeRender, str]]:
                 return
             length = int(self.headers.get("Content-Length") or 0)
             body = json.loads(self.rfile.read(length)) if length else None
+            if self.path.startswith("/v1/"):
+                state.api_agents.append(self.headers.get("User-Agent", ""))
+                state.api_authorizations.append(self.headers.get("Authorization", ""))
             status, payload = state.handle(
-                self.command,
-                self.path,
-                body,
-                self.headers.get("User-Agent", ""),
-                self.headers.get("Authorization", ""),
+                self.command, self.path, body, self.headers.get("User-Agent", "")
             )
-            data = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
-            self.send_response(status)
-            self.send_header("Content-Type", "application/json")
+            if payload is DROP:
+                self.close_connection = True
+                return
+            if isinstance(payload, Redirect):
+                self.send_response(status)
+                self.send_header("Location", payload.location)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            declared = None
+            if isinstance(payload, RawBody):
+                content_type, data, declared = payload.content_type, payload.data, payload.declared_length
+            elif isinstance(payload, bytes):
+                content_type, data = "application/json", payload
+            else:
+                content_type, data = "application/json", json.dumps(payload).encode()
             truncated = self.path == "/health" and state.health_truncated
-            self.send_header("Content-Length", str(len(data) + (100 if truncated else 0)))
+            if truncated:
+                declared = len(data) + 100
+            if declared is not None:
+                self.close_connection = True
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(declared if declared is not None else len(data)))
             if self.path == "/health":
                 for name, value in state.health_headers.items():
                     self.send_header(name, value)
             self.end_headers()
             self.wfile.write(data[: len(data) // 2] if truncated else data)
-            if truncated:
-                self.close_connection = True
 
         do_GET = _respond
         do_POST = _respond
@@ -202,6 +353,7 @@ def _matching_service(config: ProductionConfig) -> dict[str, Any]:
         "rootDir": config.root_dir,
         "autoDeploy": "no",
         "suspended": "not_suspended",
+        "ownerId": OWNER_ID,
         "serviceDetails": {
             "region": config.region,
             "url": config.origin_url,
@@ -1192,7 +1344,10 @@ def _cli(*args: str, env: dict[str, str] | None = None) -> subprocess.CompletedP
     clean = {
         key: value
         for key, value in os.environ.items()
-        if key not in {"APPLY", "CONFIRM_SERVICE_ID", "FROM_REPOSITORY", "CONFIRM_FROM_REPOSITORY", "PROD_EVIDENCE_DIR"}
+        if key not in {
+            "APPLY", "CONFIRM_SERVICE_ID", "FROM_REPOSITORY", "CONFIRM_FROM_REPOSITORY",
+            "PROD_COMMIT", "JOBS_FILE", "JOB_NAME", "JOB_ARGS", "PROD_EVIDENCE_DIR",
+        }
     }
     clean.update(env or {})
     return subprocess.run(
@@ -1244,3 +1399,1374 @@ def test_cli_reports_a_missing_key_file_as_one_error(tmp_path: Path) -> None:
     result = _cli("--config", str(_write_config(tmp_path)), "--env-file", str(tmp_path / "absent"), "status")
     assert result.returncode == 2
     assert result.stderr.startswith("ERROR: Render env file not found")
+
+
+# Suspend and resume.
+
+
+def _suspended(state: FakeRender) -> None:
+    state.service["suspended"] = "suspended"
+
+
+def test_suspend_reads_back_suspended_and_records_what_the_urls_serve(fake) -> None:
+    state, config, client = _ready(fake)
+    state.suspend_reads_before_change = 2
+
+    result = suspension.suspend(client, config, timeout_seconds=10, interval_seconds=0)
+
+    assert state.posts() == [(f"/v1/services/{SERVICE_ID}/suspend", None)]
+    assert result["service"]["suspended"] == "suspended"
+    assert result["live_deploy"]["id"] == LIVE_DEPLOY
+    assert result["while_suspended"] == {
+        config.origin_url + "/health": {"status": 503, "content_type": "text/html", "serves_app": False},
+    }
+
+
+def test_a_page_served_with_200_while_suspended_is_never_taken_for_the_app(fake) -> None:
+    state, config, client = _ready(fake)
+    state.suspended_page = (200, RawBody("application/json", json.dumps({"status": "ok"}).encode()))
+
+    result = suspension.suspend(client, config, timeout_seconds=10, interval_seconds=0)
+
+    assert result["while_suspended"][config.origin_url + "/health"]["serves_app"] is False
+
+
+def test_suspend_refuses_a_service_that_differs_from_the_manifest(fake) -> None:
+    state, config, client = _ready(fake)
+    state.service["autoDeploy"] = "yes"
+    with pytest.raises(OpsError, match="autoDeploy"):
+        suspension.suspend(client, config, timeout_seconds=10, interval_seconds=0)
+    assert state.posts() == []
+
+
+def test_suspend_refuses_a_service_that_is_already_suspended(fake) -> None:
+    state, config, client = _ready(fake)
+    _suspended(state)
+    with pytest.raises(OpsError, match="suspended"):
+        suspension.suspend(client, config, timeout_seconds=10, interval_seconds=0)
+    assert state.posts() == []
+
+
+def test_suspend_fails_when_the_service_never_reads_back_suspended(fake) -> None:
+    state, config, client = _ready(fake)
+    state.never_suspends = True
+    result = suspension.suspend(client, config, timeout_seconds=0.2, interval_seconds=0.05)
+
+    assert result["outcome"] == "suspend_unconfirmed"
+    assert result["request"] == "sent"
+    assert result["service"] == {"id": SERVICE_ID, "suspended": "not_suspended"}
+
+
+def test_resume_reads_back_not_suspended_and_the_app_at_the_expected_commit(fake) -> None:
+    state, config, client = _ready(fake)
+    _suspended(state)
+    state.suspend_reads_before_change = 1
+
+    result = suspension.resume(client, config, commit=LIVE_COMMIT, timeout_seconds=10, interval_seconds=0)
+
+    assert state.posts() == [(f"/v1/services/{SERVICE_ID}/resume", None)]
+    assert result["service"]["suspended"] == "not_suspended"
+    assert result["live_deploy"]["id"] == LIVE_DEPLOY
+    assert result["redeployed"] is False
+    assert result["new_deploys"] == []
+    assert result["app"] == {
+        config.origin_url + "/health": {"status": 200, "service_id": SERVICE_ID, "git_sha": LIVE_COMMIT},
+    }
+
+
+def test_resume_records_a_redeploy_when_render_makes_one(fake) -> None:
+    state, config, client = _ready(fake)
+    _suspended(state)
+    state.resume_redeploys = True
+
+    result = suspension.resume(client, config, commit=LIVE_COMMIT, timeout_seconds=10, interval_seconds=0)
+
+    assert result["redeployed"] is True
+    assert [deploy["commit"] for deploy in result["new_deploys"]] == [LIVE_COMMIT]
+    assert result["live_deploy"]["id"] == result["new_deploys"][0]["id"]
+
+
+def test_resume_refuses_a_service_that_is_not_suspended(fake) -> None:
+    state, config, client = _ready(fake)
+    with pytest.raises(OpsError, match="suspended"):
+        suspension.resume(client, config, commit=LIVE_COMMIT, timeout_seconds=10, interval_seconds=0)
+    assert state.posts() == []
+
+
+def test_resume_requires_the_expected_commit_in_full(fake) -> None:
+    state, config, client = _ready(fake)
+    _suspended(state)
+    with pytest.raises(OpsError, match="40-character"):
+        suspension.resume(client, config, commit=LIVE_COMMIT[:12], timeout_seconds=10, interval_seconds=0)
+    assert state.posts() == []
+
+
+@pytest.mark.parametrize(
+    "page",
+    [
+        (200, RawBody("text/html", b"<html>Service Suspended</html>")),
+        (200, RawBody("application/json", json.dumps({"status": "ok"}).encode())),
+        (503, RawBody("application/json", b"{}")),
+        (503, RawBody("application/json", json.dumps({
+            "build": {"git_sha": LIVE_COMMIT}, "deployment": {"service_id": SERVICE_ID},
+        }).encode())),
+    ],
+    ids=["html-200", "json-without-identity", "503", "503-with-identity"],
+)
+def test_resume_never_passes_a_page_that_is_not_the_app(fake, page) -> None:
+    state, config, client = _ready(fake)
+    _suspended(state)
+    state.health_page = page
+    result = suspension.resume(client, config, commit=LIVE_COMMIT, timeout_seconds=0.2, interval_seconds=0.05)
+    assert result["outcome"] == "resume_unconfirmed"
+    assert "does not serve the app" in result["waiting_for"]
+
+
+def test_resume_fails_when_the_app_serves_another_service(fake) -> None:
+    state, config, client = _ready(fake)
+    _suspended(state)
+    state.app_service_id = "srv-other0000000000000"
+    result = suspension.resume(client, config, commit=LIVE_COMMIT, timeout_seconds=0.2, interval_seconds=0.05)
+    assert result["outcome"] == "resume_unconfirmed"
+    assert "does not serve the app" in result["waiting_for"]
+
+
+def test_resume_fails_when_the_app_serves_another_commit(fake) -> None:
+    state, config, client = _ready(fake)
+    _suspended(state)
+    state.app_git_sha = EARLIER_COMMIT
+    result = suspension.resume(client, config, commit=LIVE_COMMIT, timeout_seconds=0.2, interval_seconds=0.05)
+    assert result["outcome"] == "resume_unconfirmed"
+    assert "git_sha" in result["waiting_for"]
+
+
+def test_resume_fails_when_render_names_another_live_commit(fake) -> None:
+    state, config, client = _ready(fake)
+    _suspended(state)
+    result = suspension.resume(client, config, commit=EARLIER_COMMIT, timeout_seconds=0.2, interval_seconds=0.05)
+    assert result["outcome"] == "resume_unconfirmed"
+    assert "live deploy" in result["waiting_for"]
+
+
+# The one-off job allowlist.
+
+HELP_ARGV = ["python", "-m", "aweb_tasks.board_move", "--help"]
+LISTING_SHA = "c" * 64
+INSTALLATION = "0b5e2a4e-7c1d-4f7a-9a3e-2b8f6c1d9e0a"
+
+
+def _jobs(tmp_path: Path, entries: Any = None) -> Path:
+    path = tmp_path / "one-off-jobs.json"
+    path.write_text(json.dumps(entries if entries is not None else {
+        "board-move-help": HELP_ARGV,
+        "fixture-open": [
+            "python", "-m", "fixture", "open",
+            "--listing-sha256", {"slot": "listing_sha256", "type": "sha256"},
+            "--installation-id", {"slot": "installation_id", "type": "uuid"},
+        ],
+    }))
+    return path
+
+
+def test_a_listed_job_builds_its_exact_argv(tmp_path: Path) -> None:
+    allowlist = JobAllowlist.load(_jobs(tmp_path))
+    assert allowlist.argv("board-move-help", {}) == HELP_ARGV
+
+
+def test_typed_slots_are_filled_in_place(tmp_path: Path) -> None:
+    allowlist = JobAllowlist.load(_jobs(tmp_path))
+    argv = allowlist.argv("fixture-open", {"listing_sha256": LISTING_SHA, "installation_id": INSTALLATION})
+    assert argv == [
+        "python", "-m", "fixture", "open", "--listing-sha256", LISTING_SHA, "--installation-id", INSTALLATION,
+    ]
+    assert shlex.split(render.start_command(argv)) == argv
+
+
+@pytest.mark.parametrize(
+    ("name", "args", "message"),
+    [
+        ("unlisted", {}, "not a listed job"),
+        ("board-move-help", {"extra": "x"}, "takes exactly"),
+        ("fixture-open", {"listing_sha256": LISTING_SHA}, "takes exactly"),
+        ("fixture-open", {"listing_sha256": "C" * 64, "installation_id": INSTALLATION}, "sha256"),
+        ("fixture-open", {"listing_sha256": "c" * 63, "installation_id": INSTALLATION}, "sha256"),
+        ("fixture-open", {"listing_sha256": LISTING_SHA + "; rm -rf /", "installation_id": INSTALLATION}, "sha256"),
+        ("fixture-open", {"listing_sha256": LISTING_SHA, "installation_id": INSTALLATION.upper()}, "uuid"),
+        ("fixture-open", {"listing_sha256": LISTING_SHA, "installation_id": "$(id)"}, "uuid"),
+    ],
+)
+def test_a_job_refuses_anything_its_entry_does_not_type(tmp_path: Path, name, args, message) -> None:
+    allowlist = JobAllowlist.load(_jobs(tmp_path))
+    with pytest.raises(OpsError, match=message):
+        allowlist.argv(name, args)
+
+
+@pytest.mark.parametrize(
+    "entries",
+    [
+        [],
+        {"Bad Name": HELP_ARGV},
+        {"empty": []},
+        {"spaces": ["python", "-m", "x y"]},
+        {"shell": ["python", "-c", "import os;os.system('id')"]},
+        {"substitution": ["echo", "$(id)"]},
+        {"assignment": ["PYTHONPATH=/tmp", "python", "-m", "x"]},
+        {"home": ["python", "~/x.py"]},
+        {"untyped": ["python", {"slot": "x", "type": "string"}]},
+        {"twice": ["python", {"slot": "x", "type": "uuid"}, {"slot": "x", "type": "uuid"}]},
+        {"extra-key": ["python", {"slot": "x", "type": "uuid", "default": "y"}]},
+        {"number": ["python", 3]},
+    ],
+)
+def test_the_allowlist_file_refuses_an_entry_that_is_not_a_typed_argv(tmp_path: Path, entries) -> None:
+    with pytest.raises(OpsError, match="one-off job"):
+        JobAllowlist.load(_jobs(tmp_path, entries))
+
+
+# Running a one-off job.
+
+
+def _run_job(client, config, argv=HELP_ARGV, **kwargs):
+    kwargs.setdefault("timeout_seconds", 10)
+    kwargs.setdefault("interval_seconds", 0)
+    return jobs.run_job(client, config, argv, **kwargs)
+
+
+def test_a_job_runs_to_its_terminal_status_and_returns_its_log(fake) -> None:
+    state, config, client = _ready(fake)
+
+    result = _run_job(client, config)
+
+    assert state.posts() == [(f"/v1/services/{SERVICE_ID}/jobs", {"startCommand": "python -m aweb_tasks.board_move --help"})]
+    assert result["outcome"] == "succeeded"
+    assert result["argv"] == HELP_ARGV
+    assert result["start_command"] == "python -m aweb_tasks.board_move --help"
+    assert result["service_suspended"] == "not_suspended"
+    assert result["job"]["id"] == JOB_ID
+    assert result["job"]["status"] == "succeeded"
+    assert result["log"] == {
+        "lines": 1, "first_at": "2026-11-28T10:00:00Z", "last_at": "2026-11-28T10:00:00Z", "truncated": False,
+    }
+
+
+def test_a_job_is_started_on_a_suspended_service(fake) -> None:
+    state, config, client = _ready(fake)
+    _suspended(state)
+
+    result = _run_job(client, config)
+
+    assert result["service_suspended"] == "suspended"
+    assert result["outcome"] == "succeeded"
+
+
+def test_a_job_refused_at_create_is_recorded_with_render_s_answer(fake) -> None:
+    state, config, client = _ready(fake)
+    _suspended(state)
+    state.job_create_refusal = (400, {"id": "invalid", "message": "service is suspended"})
+
+    result = _run_job(client, config)
+
+    assert result["outcome"] == "refused_at_create"
+    assert result["refusal"] == {"http_status": 400}
+    assert "job" not in result
+    assert result["log"] == {"lines": 0, "first_at": None, "last_at": None, "truncated": False}
+
+
+def test_a_job_that_stays_pending_is_canceled_at_the_timeout(fake) -> None:
+    state, config, client = _ready(fake)
+    state.job_statuses = ["pending"] * 1000
+
+    result = _run_job(client, config, timeout_seconds=0.2, interval_seconds=0.05)
+
+    assert result["outcome"] == "pending_at_timeout"
+    assert (f"/v1/services/{SERVICE_ID}/jobs/{JOB_ID}/cancel", None) in state.posts()
+    assert result["job"]["status"] == "canceled"
+
+
+def test_a_job_still_running_at_the_timeout_is_canceled(fake) -> None:
+    state, config, client = _ready(fake)
+    state.job_statuses = ["running"] * 1000
+
+    result = _run_job(client, config, timeout_seconds=0.2, interval_seconds=0.05)
+
+    assert result["outcome"] == "running_at_timeout"
+    assert result["job"]["status"] == "canceled"
+
+
+def test_a_failed_job_is_reported_as_failed(fake) -> None:
+    state, config, client = _ready(fake)
+    state.job_statuses = ["pending", "running", "failed"]
+    assert _run_job(client, config)["outcome"] == "failed"
+
+
+def test_an_unknown_job_status_is_set_aside_and_never_replaces_the_last_observation(fake) -> None:
+    state, config, client = _ready(fake)
+    state.job_statuses = ["pending", "paused"]
+
+    result = _run_job(client, config, timeout_seconds=0.2, interval_seconds=0.05)
+
+    assert result["outcome"] == "pending_at_timeout"
+    assert result["job"]["status"] == "canceled"
+    assert result["discarded_reads"]["last"] == {"unusable": "the answer has an unknown job status"}
+
+
+def test_a_job_log_is_read_across_pages(fake) -> None:
+    state, config, client = _ready(fake)
+    state.job_logs = ["one", "two", "three", "four"]
+    state.log_pages = 2
+
+    result = _run_job(client, config)
+
+    assert result["log"]["lines"] == 4
+
+
+def test_a_job_log_is_read_again_while_render_has_not_indexed_it(fake) -> None:
+    state, config, client = _ready(fake)
+    state.log_reads_before_lines = 2
+
+    result = _run_job(client, config)
+
+    assert result["log"]["lines"] == 1
+
+
+def test_a_job_refuses_a_service_that_differs_from_the_manifest(fake) -> None:
+    state, config, client = _ready(fake)
+    state.service["branch"] = "other"
+    with pytest.raises(OpsError, match="branch"):
+        _run_job(client, config)
+    assert state.posts() == []
+
+
+@pytest.mark.parametrize(
+    ("result", "status"),
+    [
+        ({"outcome": "succeeded"}, 0),
+        ({"outcome": "failed"}, 3),
+        ({"outcome": "refused_at_create"}, 3),
+        ({"outcome": "pending_at_timeout"}, 3),
+        ({"live_deploy": {}}, 0),
+    ],
+)
+def test_only_a_succeeded_job_exits_zero(result, status) -> None:
+    assert ops_cli.exit_status(result) == status
+
+
+@pytest.mark.parametrize("command", ["suspend", "resume", "job"])
+def test_cli_refuses_suspend_resume_and_jobs_without_apply_before_reading_any_key(tmp_path: Path, command) -> None:
+    jobs = _jobs(tmp_path)
+    result = _cli(
+        "--config", str(_write_config(tmp_path)), "--env-file", str(tmp_path / "absent"), command,
+        env={"JOBS_FILE": str(jobs), "JOB_NAME": "board-move-help", "PROD_COMMIT": LIVE_COMMIT},
+    )
+    assert result.returncode == 2
+    assert "--apply" in result.stderr
+    assert result.stdout == ""
+
+
+def test_cli_refuses_an_unlisted_job_before_reading_any_key(tmp_path: Path) -> None:
+    result = _cli(
+        "--config", str(_write_config(tmp_path)), "--env-file", str(tmp_path / "absent"), "job",
+        env={
+            "APPLY": "1", "CONFIRM_SERVICE_ID": SERVICE_ID, "JOBS_FILE": str(_jobs(tmp_path)),
+            "JOB_NAME": "rm-everything",
+        },
+    )
+    assert result.returncode == 2
+    assert "not a listed job" in result.stderr
+    assert result.stdout == ""
+
+
+def test_cli_takes_job_slots_as_name_value_pairs(tmp_path: Path) -> None:
+    result = _cli(
+        "--config", str(_write_config(tmp_path)), "--env-file", str(tmp_path / "absent"), "job",
+        env={
+            "APPLY": "1", "CONFIRM_SERVICE_ID": SERVICE_ID, "JOBS_FILE": str(_jobs(tmp_path)),
+            "JOB_NAME": "fixture-open", "JOB_ARGS": f"listing_sha256={LISTING_SHA} installation_id=$(id)",
+        },
+    )
+    assert result.returncode == 2
+    assert "uuid" in result.stderr
+
+
+# Review round 1 (naapp#74): cancel read-back, secrets in output, redeploy by live ID, redirects.
+
+SECRET = "rnd_SECRETMARKER0000"
+
+
+def test_a_cancel_is_followed_until_render_shows_the_job_canceled(fake) -> None:
+    state, config, client = _ready(fake)
+    state.job_statuses = ["pending"] * 1000
+    state.reads_before_cancel_shows = 3
+
+    result = _run_job(client, config, timeout_seconds=0.2, interval_seconds=0.05, cancel_timeout_seconds=10)
+
+    assert result["outcome"] == "pending_at_timeout"
+    assert result["job"]["status"] == "canceled"
+
+
+def test_a_cancel_render_never_confirms_is_reported_unconfirmed_with_the_job_id(fake) -> None:
+    state, config, client = _ready(fake)
+    state.job_statuses = ["pending"] * 1000
+    state.cancel_ignored = True
+
+    result = _run_job(client, config, timeout_seconds=0.2, interval_seconds=0.05, cancel_timeout_seconds=0.2)
+
+    assert result["outcome"] == "cancel_unconfirmed"
+    assert result["job"]["id"] == JOB_ID
+    assert result["job"]["status"] == "pending"
+    assert ops_cli.exit_status(result) == 3
+
+
+def test_a_job_log_never_reaches_the_output(fake) -> None:
+    state, config, client = _ready(fake)
+    state.job_logs = ["usage: board_move [-h]", f"TASKS_DATABASE_URL=postgres://u:{SECRET}@db/tasks"]
+
+    result = _run_job(client, config)
+
+    assert SECRET not in json.dumps(result)
+    assert result["log"]["lines"] == 2
+
+
+def test_a_refusal_s_text_never_reaches_the_output(fake) -> None:
+    state, config, client = _ready(fake)
+    state.job_create_refusal = (400, {"id": "invalid", "message": f"bad key Bearer {SECRET}"})
+
+    result = _run_job(client, config)
+
+    assert SECRET not in json.dumps(result)
+    assert result["refusal"] == {"http_status": 400}
+
+
+def test_an_unrelated_deploy_after_resume_is_not_a_redeploy(fake) -> None:
+    state, config, client = _ready(fake)
+    _suspended(state)
+    resume_post = state.handle
+
+    def handle(method, path, body, user_agent=""):
+        answer = resume_post(method, path, body, user_agent)
+        if path.endswith("/resume"):
+            state.deploys.insert(0, {"id": "dep-failed01", "status": "build_failed", "commit": {"id": "c" * 40}})
+        return answer
+
+    state.handle = handle  # type: ignore[method-assign]
+
+    result = suspension.resume(client, config, commit=LIVE_COMMIT, timeout_seconds=10, interval_seconds=0)
+
+    assert result["redeployed"] is False
+    assert result["live_deploy_before"]["id"] == result["live_deploy"]["id"] == LIVE_DEPLOY
+    assert [deploy["id"] for deploy in result["new_deploys"]] == ["dep-failed01"]
+
+
+def _deploy_record(deploy_id: str, status: str) -> dict[str, Any]:
+    return {"id": deploy_id, "status": status, "commit": {"id": LIVE_COMMIT}}
+
+
+def test_redeployed_compares_the_live_deploy_before_and_after() -> None:
+    live = _deploy_record(LIVE_DEPLOY, "live")
+    assert suspension.redeploy_observation([live], live)["redeployed"] is False
+    after = _deploy_record("dep-new0001", "live")
+    assert suspension.redeploy_observation([live], after)["redeployed"] is True
+
+
+def test_redeployed_is_unknown_without_a_single_live_deploy_before() -> None:
+    after = _deploy_record(LIVE_DEPLOY, "live")
+    for before in ([], [_deploy_record("dep-busy01", "build_in_progress"), after]):
+        observation = suspension.redeploy_observation(before, after)
+        assert observation["redeployed"] is None
+        assert observation["live_deploy_before"] is None
+        assert observation["live_deploy_before_unavailable"]
+
+
+def test_resume_never_follows_a_redirect_to_a_valid_identity(fake) -> None:
+    state, config, client = _ready(fake)
+    _suspended(state)
+    state.health_redirect = f"{config.origin_url}/elsewhere"
+    result = suspension.resume(client, config, commit=LIVE_COMMIT, timeout_seconds=0.2, interval_seconds=0.05)
+    assert result["outcome"] == "resume_unconfirmed"
+    assert "does not serve the app" in result["waiting_for"]
+
+
+def test_suspend_records_a_redirect_as_its_own_status(fake) -> None:
+    state, config, client = _ready(fake)
+    state.suspended_page = (302, Redirect(f"{config.origin_url}/elsewhere"))
+
+    result = suspension.suspend(client, config, timeout_seconds=10, interval_seconds=0)
+
+    assert result["while_suspended"][config.origin_url + "/health"]["status"] == 302
+    assert result["while_suspended"][config.origin_url + "/health"]["serves_app"] is False
+
+
+def test_health_does_not_follow_a_redirect(fake) -> None:
+    state, config, client = _ready(fake)
+    state.health_redirect = f"{config.origin_url}/elsewhere"
+    with pytest.raises(OpsError, match="HTTP 302"):
+        render.verify(client, config, deploy_id=LIVE_DEPLOY, commit=LIVE_COMMIT)
+
+
+# Review round 2 (naapp#74): the job's result survives Render API failures.
+
+JOBS_PATH = f"/v1/services/{SERVICE_ID}/jobs"
+
+
+def _creates(state: FakeRender) -> int:
+    return sum(1 for method, path, _ in state.requests if method == "POST" and path == JOBS_PATH)
+
+
+def test_a_failed_status_read_while_following_the_job_is_retried(fake) -> None:
+    state, config, client = _ready(fake)
+    state.unavailable = {("GET", f"/jobs/{JOB_ID}"): 2}
+
+    result = _run_job(client, config)
+
+    assert result["outcome"] == "succeeded"
+
+
+def test_a_failed_cancel_request_still_keeps_the_job_and_is_read_back(fake) -> None:
+    state, config, client = _ready(fake)
+    state.job_statuses = ["pending"] * 1000
+    state.unavailable = {("POST", "/cancel"): 1}
+
+    result = _run_job(client, config, timeout_seconds=0.2, interval_seconds=0.05, cancel_timeout_seconds=0.2)
+
+    assert result["outcome"] == "cancel_unconfirmed"
+    assert result["job"]["id"] == JOB_ID
+    assert result["job"]["status"] == "pending"
+    assert result["cancel"] == {"request": {"http_status": 503}, "confirmed": False}
+
+
+def test_a_failed_confirmation_read_is_retried_within_the_cancel_window(fake) -> None:
+    state, config, client = _ready(fake)
+    state.job_statuses = ["pending"] * 1000
+    state.reads_before_cancel_shows = 0
+
+    def unavailable_after_cancel(method, path, body, user_agent="", handle=state.handle):
+        if method == "POST" and path.endswith("/cancel"):
+            state.unavailable = {("GET", f"/jobs/{JOB_ID}"): 2}
+        return handle(method, path, body, user_agent)
+
+    state.handle = unavailable_after_cancel  # type: ignore[method-assign]
+
+    result = _run_job(client, config, timeout_seconds=0.2, interval_seconds=0.05, cancel_timeout_seconds=10)
+
+    assert result["outcome"] == "pending_at_timeout"
+    assert result["job"]["status"] == "canceled"
+    assert result["cancel"] == {"request": "sent", "confirmed": True}
+
+
+def test_a_cancel_whose_confirmation_never_reads_keeps_the_last_observed_status(fake) -> None:
+    state, config, client = _ready(fake)
+    state.job_statuses = ["pending"] * 1000
+
+    def unavailable_after_cancel(method, path, body, user_agent="", handle=state.handle):
+        if method == "POST" and path.endswith("/cancel"):
+            state.unavailable = {("GET", f"/jobs/{JOB_ID}"): 10_000}
+        return handle(method, path, body, user_agent)
+
+    state.handle = unavailable_after_cancel  # type: ignore[method-assign]
+
+    result = _run_job(client, config, timeout_seconds=0.2, interval_seconds=0.05, cancel_timeout_seconds=0.2)
+
+    assert result["outcome"] == "cancel_unconfirmed"
+    assert result["job"] == {**result["job"], "id": JOB_ID, "status": "pending"}
+    assert result["cancel"] == {"request": "sent", "confirmed": False}
+
+
+def test_a_failed_log_read_keeps_the_job_s_result(fake) -> None:
+    state, config, client = _ready(fake)
+    state.unavailable = {("GET", "/v1/logs"): 10_000}
+
+    result = _run_job(client, config)
+
+    assert result["outcome"] == "succeeded"
+    assert result["job"]["id"] == JOB_ID
+    assert result["log"] == {"unavailable": {"http_status": 503}, "lines_before": 0}
+
+
+def test_a_create_whose_answer_is_lost_is_indeterminate_and_never_retried(fake) -> None:
+    state, config, client = _ready(fake)
+    state.create_records_then_fails = True
+
+    result = _run_job(client, config)
+
+    assert result["outcome"] == "create_indeterminate"
+    assert result["create"] == {"http_status": 503}
+    assert "list the service's jobs" in result["next_step"]
+    assert "job" not in result
+    assert _creates(state) == 1
+    assert ops_cli.exit_status(result) == 3
+
+
+def test_a_dropped_connection_on_create_is_indeterminate(fake) -> None:
+    state, config, client = _ready(fake)
+    state.drop_connection = ("POST", "/jobs")
+
+    result = _run_job(client, config)
+
+    assert result["outcome"] == "create_indeterminate"
+    assert result["create"] == {"error": "RemoteDisconnected"}
+    assert _creates(state) == 1
+
+
+@pytest.mark.parametrize("status", [400, 403, 404, 429])
+def test_a_4xx_create_is_a_definite_refusal(fake, status) -> None:
+    state, config, client = _ready(fake)
+    state.job_create_refusal = (status, {"message": "no"})
+
+    result = _run_job(client, config)
+
+    assert result["outcome"] == "refused_at_create"
+    assert result["refusal"] == {"http_status": status}
+    assert _creates(state) == 1
+
+
+def test_an_http_error_response_is_closed(fake) -> None:
+    import gc
+    import warnings
+
+    state, config, client = _ready(fake)
+    state.unavailable = {("GET", f"/services/{SERVICE_ID}"): 1}
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", ResourceWarning)
+        with pytest.raises(OpsError) as raised:
+            client.service(config.service_id)
+        cause = raised.value.__cause__
+        del raised
+        assert isinstance(cause, HTTPError)
+        assert cause.fp is None or cause.fp.closed
+        del cause
+        gc.collect()
+    assert [w for w in caught if issubclass(w.category, ResourceWarning)] == []
+
+
+def test_a_create_answer_without_a_status_is_followed_by_reads(fake) -> None:
+    state, config, client = _ready(fake)
+
+    def no_status(method, path, body, user_agent="", handle=state.handle):
+        status, payload = handle(method, path, body, user_agent)
+        if method == "POST" and path == JOBS_PATH and status == 201:
+            payload = {key: value for key, value in payload.items() if key != "status"}
+        return status, payload
+
+    state.handle = no_status  # type: ignore[method-assign]
+
+    assert _run_job(client, config)["outcome"] == "succeeded"
+
+
+def test_a_create_answer_that_is_not_json_is_indeterminate(fake) -> None:
+    state, config, client = _ready(fake)
+
+    def garbled(method, path, body, user_agent="", handle=state.handle):
+        status, payload = handle(method, path, body, user_agent)
+        if method == "POST" and path == JOBS_PATH:
+            return status, RawBody("application/json", b"{not json")
+        return status, payload
+
+    state.handle = garbled  # type: ignore[method-assign]
+
+    result = _run_job(client, config)
+
+    assert result["outcome"] == "create_indeterminate"
+    assert result["create"] == {"error": "JSONDecodeError"}
+
+
+# Review round 3 (naapp#74): every answer read from Render, under one rule.
+
+
+def _rewrite(state: FakeRender, rewrite) -> None:
+    """Pass every answer through ``rewrite(method, path, (status, payload))``."""
+    handle = state.handle
+
+    def rewritten(method, path, body, user_agent=""):
+        return rewrite(method, path, handle(method, path, body, user_agent))
+
+    state.handle = rewritten  # type: ignore[method-assign]
+
+
+OTHER_JOB = "job-" + "9" * 20
+
+
+@pytest.mark.parametrize(
+    "answer", [RawBody("application/json", b""), None, [], ["job"]], ids=["empty", "null", "array", "array-of-id"]
+)
+def test_a_create_answer_that_is_not_an_object_is_indeterminate(fake, answer) -> None:
+    state, config, client = _ready(fake)
+    _rewrite(state, lambda method, path, sent: (201, answer) if (method, path) == ("POST", JOBS_PATH) else sent)
+
+    result = _run_job(client, config)
+
+    assert result["outcome"] == "create_indeterminate"
+    assert "list the service's jobs" in result["next_step"]
+    assert _creates(state) == 1
+
+
+def test_a_create_answer_naming_another_service_is_indeterminate(fake) -> None:
+    state, config, client = _ready(fake)
+
+    def other_service(method, path, sent):
+        status, payload = sent
+        if (method, path) == ("POST", JOBS_PATH):
+            return status, {**payload, "serviceId": "srv-other0000000000000"}
+        return sent
+
+    _rewrite(state, other_service)
+
+    result = _run_job(client, config)
+
+    assert result["outcome"] == "create_indeterminate"
+    assert result["job_id"] == JOB_ID
+
+
+def _answers_for_another_job(reads: int):
+    remaining = [reads]
+
+    def rewrite(method, path, sent):
+        status, payload = sent
+        if method == "GET" and path == f"{JOBS_PATH}/{JOB_ID}" and remaining[0] > 0:
+            remaining[0] -= 1
+            return 200, {**payload, "id": OTHER_JOB, "status": "succeeded"}
+        return sent
+
+    return rewrite
+
+
+def test_a_status_read_naming_another_job_is_set_aside_while_following(fake) -> None:
+    state, config, client = _ready(fake)
+    state.job_statuses = ["pending"] * 1000
+    _rewrite(state, _answers_for_another_job(1000))
+
+    result = _run_job(client, config, timeout_seconds=0.2, interval_seconds=0.05, cancel_timeout_seconds=0.2)
+
+    assert result["outcome"] == "cancel_unconfirmed"
+    assert result["job"]["id"] == JOB_ID
+    assert (f"{JOBS_PATH}/{JOB_ID}/cancel", None) in state.posts()
+    assert not any(OTHER_JOB in path for path, _ in state.posts())
+    assert result["discarded_reads"]["last"] == {"unusable": "the answer names another job or service"}
+
+
+def test_a_status_read_naming_another_job_is_set_aside_while_confirming_a_cancel(fake) -> None:
+    state, config, client = _ready(fake)
+    state.job_statuses = ["pending"] * 1000
+    state.reads_before_cancel_shows = 0
+    mismatched = _answers_for_another_job(3)
+
+    cancelled = [False]
+
+    def after_cancel(method, path, sent):
+        if method == "POST" and path.endswith("/cancel"):
+            cancelled[0] = True
+        return mismatched(method, path, sent) if cancelled[0] else sent
+
+    _rewrite(state, after_cancel)
+
+    result = _run_job(client, config, timeout_seconds=0.2, interval_seconds=0.05, cancel_timeout_seconds=10)
+
+    assert result["outcome"] == "pending_at_timeout"
+    assert result["job"] == {**result["job"], "id": JOB_ID, "status": "canceled"}
+    assert result["discarded_reads"]["count"] == 3
+
+
+def test_a_status_read_for_another_service_is_set_aside(fake) -> None:
+    state, config, client = _ready(fake)
+
+    def other_service(method, path, sent):
+        status, payload = sent
+        if method == "GET" and path == f"{JOBS_PATH}/{JOB_ID}" and payload.get("status") == "succeeded":
+            return 200, {**payload, "serviceId": "srv-other0000000000000"}
+        return sent
+
+    state.job_statuses = ["pending", "pending", "succeeded"]
+    _rewrite(state, other_service)
+
+    result = _run_job(client, config, timeout_seconds=0.2, interval_seconds=0.05, cancel_timeout_seconds=10)
+
+    assert result["outcome"] == "pending_at_timeout"
+    assert result["job"]["status"] == "canceled"
+    assert result["discarded_reads"]["last"] == {"unusable": "the answer names another job or service"}
+
+
+def test_a_log_longer_than_the_page_cap_is_counted_as_truncated_and_keeps_the_outcome(fake) -> None:
+    state, config, client = _ready(fake)
+
+    def endless(method, path, sent):
+        if method == "GET" and path.startswith("/v1/logs?"):
+            return 200, {
+                "hasMore": True, "nextStartTime": "2026-11-28T10:00:05Z", "nextEndTime": "2026-11-28T11:00:00Z",
+                "logs": [{"id": "log-1", "message": SECRET, "timestamp": "2026-11-28T10:00:01Z", "labels": []}],
+            }
+        return sent
+
+    _rewrite(state, endless)
+
+    result = _run_job(client, config)
+
+    assert result["outcome"] == "succeeded"
+    assert result["job"]["id"] == JOB_ID
+    assert result["log"] == {
+        "lines": jobs.JOB_LOG_MAX_PAGES, "first_at": "2026-11-28T10:00:01Z", "last_at": "2026-11-28T10:00:01Z",
+        "truncated": True,
+    }
+    assert SECRET not in json.dumps(result)
+
+
+@pytest.mark.parametrize(
+    "page",
+    [[], {"logs": "x", "hasMore": False}, {"logs": [], "hasMore": "no"}, {"logs": [], "hasMore": True}],
+    ids=["array", "logs-not-list", "hasmore-not-bool", "no-next-window"],
+)
+def test_an_unusable_log_page_makes_the_summary_unavailable_and_keeps_the_outcome(fake, page) -> None:
+    state, config, client = _ready(fake)
+    _rewrite(state, lambda method, path, sent: (200, page) if path.startswith("/v1/logs?") else sent)
+
+    result = _run_job(client, config)
+
+    assert result["outcome"] == "succeeded"
+    assert "unavailable" in result["log"]
+
+
+def test_a_job_created_with_another_command_is_canceled_and_reported(fake) -> None:
+    state, config, client = _ready(fake)
+
+    def other_command(method, path, sent):
+        status, payload = sent
+        if (method, path) == ("POST", JOBS_PATH):
+            return status, {**payload, "startCommand": "python -m something-else"}
+        return sent
+
+    _rewrite(state, other_command)
+
+    result = _run_job(client, config)
+
+    assert result["outcome"] == "command_mismatch"
+    assert result["cancel"]["confirmed"] is True
+    assert result["job"]["status"] == "canceled"
+    assert ops_cli.exit_status(result) == 3
+
+
+def test_job_fields_of_an_unexpected_shape_are_never_printed(fake) -> None:
+    state, config, client = _ready(fake)
+
+    def odd_fields(method, path, sent):
+        status, payload = sent
+        if method == "GET" and path == f"{JOBS_PATH}/{JOB_ID}":
+            return status, {**payload, "planId": SECRET, "startedAt": SECRET}
+        return sent
+
+    _rewrite(state, odd_fields)
+
+    result = _run_job(client, config)
+
+    assert SECRET not in json.dumps(result)
+    assert result["job"]["plan_id"] is None
+
+
+def test_a_suspend_render_refuses_is_reported_refused(fake) -> None:
+    state, config, client = _ready(fake)
+    state.unavailable = {("POST", "/suspend"): 1}
+    state.unavailable_status = 409
+
+    result = suspension.suspend(client, config, timeout_seconds=10, interval_seconds=0)
+
+    assert result == {**result, "outcome": "refused", "request": {"http_status": 409}}
+    assert result["live_deploy"]["id"] == LIVE_DEPLOY
+    assert ops_cli.exit_status(result) == 3
+
+
+def test_a_suspend_whose_answer_is_lost_is_read_back(fake) -> None:
+    state, config, client = _ready(fake)
+    state.drop_connection = ("POST", "/suspend")
+
+    result = suspension.suspend(client, config, timeout_seconds=0.2, interval_seconds=0.05)
+
+    assert result["outcome"] == "suspend_unconfirmed"
+    assert result["request"] == {"error": "RemoteDisconnected"}
+    assert result["service"]["suspended"] == "not_suspended"
+
+
+def test_suspend_read_back_sets_aside_failed_and_foreign_service_reads(fake) -> None:
+    state, config, client = _ready(fake)
+    state.suspend_reads_before_change = 3
+    reads = [0]
+
+    def flaky(method, path, sent):
+        if method == "GET" and path == f"/v1/services/{SERVICE_ID}" and any(p.endswith("/suspend") for p, _ in state.posts()):
+            reads[0] += 1
+            if reads[0] == 1:
+                return 503, {}
+            if reads[0] == 2:
+                return 200, {**sent[1], "id": "srv-other0000000000000"}
+        return sent
+
+    _rewrite(state, flaky)
+
+    result = suspension.suspend(client, config, timeout_seconds=10, interval_seconds=0)
+
+    assert result["outcome"] == "suspended"
+    assert result["discarded_reads"] == {
+        "count": 2, "last": {"unusable": "the service differs from the manifest"},
+    }
+
+
+def test_suspend_records_a_health_url_that_drops_the_connection(fake) -> None:
+    state, config, client = _ready(fake)
+    state.drop_connection = ("GET", "/health")
+
+    result = suspension.suspend(client, config, timeout_seconds=10, interval_seconds=0)
+
+    assert result["outcome"] == "suspended"
+    assert result["while_suspended"][config.origin_url + "/health"] == {
+        "status": None, "content_type": None, "serves_app": False,
+    }
+
+
+def test_a_resume_render_refuses_is_reported_refused(fake) -> None:
+    state, config, client = _ready(fake)
+    _suspended(state)
+    state.unavailable = {("POST", "/resume"): 1}
+    state.unavailable_status = 400
+
+    result = suspension.resume(client, config, commit=LIVE_COMMIT, timeout_seconds=10, interval_seconds=0)
+
+    assert result == {"outcome": "refused", "request": {"http_status": 400}}
+
+
+@pytest.mark.parametrize("answer", [(503, {}), (200, {"deploys": []}), (200, [["not", "an", "object"]])], ids=["503", "object", "nested"])
+def test_resume_read_back_sets_aside_an_unusable_deploy_list(fake, answer) -> None:
+    state, config, client = _ready(fake)
+    _suspended(state)
+    remaining = [2]
+
+    def flaky(method, path, sent):
+        resumed = any(p.endswith("/resume") for p, _ in state.posts())
+        if resumed and method == "GET" and "/deploys?" in path and remaining[0] > 0:
+            remaining[0] -= 1
+            return answer
+        return sent
+
+    _rewrite(state, flaky)
+
+    result = suspension.resume(client, config, commit=LIVE_COMMIT, timeout_seconds=10, interval_seconds=0)
+
+    assert result["outcome"] == "resumed"
+    assert result["discarded_reads"]["count"] == 2
+
+
+def test_resume_that_never_confirms_keeps_the_last_good_observation(fake) -> None:
+    state, config, client = _ready(fake)
+    _suspended(state)
+    resumed = [False]
+
+    def after_resume(method, path, sent):
+        if method == "POST" and path.endswith("/resume"):
+            resumed[0] = True
+        if resumed[0] and method == "GET" and path == f"/v1/services/{SERVICE_ID}":
+            return 503, {}
+        return sent
+
+    _rewrite(state, after_resume)
+
+    result = suspension.resume(client, config, commit=LIVE_COMMIT, timeout_seconds=0.2, interval_seconds=0.05)
+
+    assert result["outcome"] == "resume_unconfirmed"
+    assert result["waiting_for"] == "the service could not be read"
+    assert result["discarded_reads"]["last"] == {"http_status": 503}
+    assert ops_cli.exit_status(result) == 3
+
+
+@pytest.mark.parametrize("outcome", ["suspended", "resumed", "succeeded"])
+def test_a_confirmed_outcome_exits_zero(outcome) -> None:
+    assert ops_cli.exit_status({"outcome": outcome}) == 0
+
+
+@pytest.mark.parametrize("outcome", ["refused", "suspend_unconfirmed", "resume_unconfirmed", "command_mismatch", "cancel_unconfirmed", "create_indeterminate"])
+def test_an_unconfirmed_or_refused_outcome_exits_three(outcome) -> None:
+    assert ops_cli.exit_status({"outcome": outcome}) == 3
+
+
+# Review round 4 (naapp#74): acknowledgements and health bodies; the stage resume waits on.
+
+PLAIN_ACCEPTED = RawBody("text/plain", b"Accepted")
+
+
+def _ack_as(state: FakeRender, suffix: str, answer: RawBody) -> None:
+    def rewrite(method, path, sent):
+        status, payload = sent
+        if method == "POST" and path.endswith(suffix) and 200 <= status < 300:
+            return status, answer
+        return sent
+
+    _rewrite(state, rewrite)
+
+
+@pytest.mark.parametrize(
+    "answer", [PLAIN_ACCEPTED, RawBody("application/json", b"{truncated", declared_length=400)],
+    ids=["plain-text", "truncated"],
+)
+def test_a_suspend_acknowledged_with_any_body_is_sent(fake, answer) -> None:
+    state, config, client = _ready(fake)
+    _ack_as(state, "/suspend", answer)
+
+    result = suspension.suspend(client, config, timeout_seconds=10, interval_seconds=0)
+
+    assert result["request"] == "sent"
+    assert result["outcome"] == "suspended"
+
+
+def test_a_resume_acknowledged_with_a_plain_text_body_is_sent(fake) -> None:
+    state, config, client = _ready(fake)
+    _suspended(state)
+    _ack_as(state, "/resume", PLAIN_ACCEPTED)
+
+    result = suspension.resume(client, config, commit=LIVE_COMMIT, timeout_seconds=10, interval_seconds=0)
+
+    assert result["request"] == "sent"
+    assert result["outcome"] == "resumed"
+
+
+def test_a_cancel_acknowledged_with_a_plain_text_body_is_sent(fake) -> None:
+    state, config, client = _ready(fake)
+    state.job_statuses = ["pending"] * 1000
+    _ack_as(state, "/cancel", PLAIN_ACCEPTED)
+
+    result = _run_job(client, config, timeout_seconds=0.2, interval_seconds=0.05, cancel_timeout_seconds=10)
+
+    assert result["cancel"] == {"request": "sent", "confirmed": True}
+    assert result["outcome"] == "pending_at_timeout"
+
+
+@pytest.mark.parametrize(
+    "page",
+    [
+        (503, RawBody("text/html", b"<html>Service Suspended", declared_length=4000)),
+        (200, RawBody("application/json", b'{"status": "ok", "build"', declared_length=4000)),
+    ],
+    ids=["truncated-503", "truncated-200"],
+)
+def test_a_truncated_health_answer_never_costs_suspend_its_receipt(fake, page) -> None:
+    state, config, client = _ready(fake)
+    state.suspended_page = page
+
+    result = suspension.suspend(client, config, timeout_seconds=10, interval_seconds=0)
+
+    assert result["outcome"] == "suspended"
+    assert result["while_suspended"][config.origin_url + "/health"]["serves_app"] is False
+
+
+def test_a_rejected_health_answer_is_closed_without_reading_its_body(fake) -> None:
+    state, config, client = _ready(fake)
+    state.suspended_page = (503, RawBody("text/html", b"<html>Service Suspended", declared_length=4000))
+
+    result = suspension.suspend(client, config, timeout_seconds=10, interval_seconds=0)
+
+    assert result["while_suspended"][config.origin_url + "/health"] == {
+        "status": 503, "content_type": "text/html", "serves_app": False,
+    }
+
+
+def _deploy_reads_after_resume(state: FakeRender, answer_for):
+    count = [0]
+
+    def rewrite(method, path, sent):
+        resumed = any(p.endswith("/resume") for p, _ in state.posts())
+        if resumed and method == "GET" and "/deploys?" in path:
+            count[0] += 1
+            return answer_for(count[0], sent)
+        return sent
+
+    _rewrite(state, rewrite)
+
+
+def test_resume_names_the_deploy_stage_when_the_deploy_list_cannot_be_read(fake) -> None:
+    state, config, client = _ready(fake)
+    _suspended(state)
+    _deploy_reads_after_resume(state, lambda n, sent: (503, {}))
+
+    result = suspension.resume(client, config, commit=LIVE_COMMIT, timeout_seconds=0.2, interval_seconds=0.05)
+
+    assert result["outcome"] == "resume_unconfirmed"
+    assert "deploy list" in result["waiting_for"]
+    assert result["app"][config.origin_url + "/health"] == {
+        "status": 200, "service_id": SERVICE_ID, "git_sha": LIVE_COMMIT,
+    }
+
+
+def test_resume_keeps_the_last_usable_deploy_while_a_later_stage_fails(fake) -> None:
+    state, config, client = _ready(fake)
+    _suspended(state)
+    state.health_page = (200, RawBody("text/html", b"<html>starting</html>"))
+    _deploy_reads_after_resume(state, lambda n, sent: sent if n == 1 else (503, {}))
+
+    result = suspension.resume(client, config, commit=LIVE_COMMIT, timeout_seconds=0.2, interval_seconds=0.05)
+
+    assert result["outcome"] == "resume_unconfirmed"
+    assert result["live_deploy"]["id"] == LIVE_DEPLOY
+    assert "deploy list" in result["waiting_for"]
+    assert result["app"][config.origin_url + "/health"] is None
+
+
+# Review round 5 (naapp#74): the last usable identity per URL; a body only on 200.
+
+
+def _two_urls(config: ProductionConfig) -> ProductionConfig:
+    """The same loopback server under a second name, so origin and public are distinct URLs."""
+    return replace(config, public_url=config.origin_url.replace("127.0.0.1", "localhost"))
+
+
+def test_resume_keeps_each_url_s_last_identity_and_needs_both_in_one_round(fake) -> None:
+    state, config, client = _ready(fake)
+    config = _two_urls(config)
+    _suspended(state)
+    requests = [0]
+
+    def alternating(method, path, sent):
+        if method == "GET" and path == "/health":
+            requests[0] += 1
+            # Round r probes origin then public: (ok, down), then (down, ok), and so on.
+            if requests[0] % 4 not in (1, 0):
+                return 503, RawBody("text/html", b"<html>restarting</html>")
+        return sent
+
+    _rewrite(state, alternating)
+
+    result = suspension.resume(client, config, commit=LIVE_COMMIT, timeout_seconds=0.3, interval_seconds=0.05)
+
+    identity = {"status": 200, "service_id": SERVICE_ID, "git_sha": LIVE_COMMIT}
+    assert result["outcome"] == "resume_unconfirmed"
+    assert result["app"] == {config.origin_url + "/health": identity, config.public_url + "/health": identity}
+    assert "does not serve the app" in result["waiting_for"]
+
+
+def test_resume_confirms_when_both_urls_serve_the_app_in_the_same_round(fake) -> None:
+    state, config, client = _ready(fake)
+    config = _two_urls(config)
+    _suspended(state)
+
+    result = suspension.resume(client, config, commit=LIVE_COMMIT, timeout_seconds=10, interval_seconds=0)
+
+    assert result["outcome"] == "resumed"
+    assert set(result["app"]) == {config.origin_url + "/health", config.public_url + "/health"}
+
+
+def test_a_non_200_success_status_is_recorded_without_reading_its_body(fake) -> None:
+    state, config, client = _ready(fake)
+    state.suspended_page = (202, RawBody("application/json", b'{"status": "ok"', declared_length=4000))
+
+    result = suspension.suspend(client, config, timeout_seconds=10, interval_seconds=0)
+
+    assert result["while_suspended"][config.origin_url + "/health"] == {
+        "status": 202, "content_type": "application/json", "serves_app": False,
+    }
+
+
+# aweb-aebm: fields are decoded with their types; no provider text in the output.
+
+MARKER = "PROVIDERTEXTMARKER"
+
+
+def test_a_job_read_with_an_ill_typed_status_is_set_aside_and_keeps_the_created_id(fake) -> None:
+    state, config, client = _ready(fake)
+    reads = [0]
+
+    def ill_typed(method, path, sent):
+        status, payload = sent
+        if method == "GET" and path == f"{JOBS_PATH}/{JOB_ID}":
+            reads[0] += 1
+            if reads[0] <= 2:
+                return 200, {**payload, "status": []}
+        return sent
+
+    _rewrite(state, ill_typed)
+
+    result = _run_job(client, config)
+
+    assert result["outcome"] == "succeeded"
+    assert result["job"]["id"] == JOB_ID
+    assert result["discarded_reads"]["count"] == 2
+
+
+def test_a_create_answer_with_an_ill_typed_status_is_followed_as_unobserved(fake) -> None:
+    state, config, client = _ready(fake)
+
+    def ill_typed(method, path, sent):
+        status, payload = sent
+        if (method, path) == ("POST", JOBS_PATH):
+            return status, {**payload, "status": {"not": "a status"}}
+        return sent
+
+    _rewrite(state, ill_typed)
+
+    assert _run_job(client, config)["outcome"] == "succeeded"
+
+
+@pytest.mark.parametrize(
+    "field", [("serviceDetails", ["malformed"]), ("suspended", []), ("serviceDetails", {"envSpecificDetails": 3})],
+    ids=["details-list", "suspended-list", "env-details-int"],
+)
+def test_a_service_read_with_an_ill_typed_field_is_set_aside_during_suspend(fake, field) -> None:
+    state, config, client = _ready(fake)
+    reads = [0]
+
+    def ill_typed(method, path, sent):
+        status, payload = sent
+        suspended = any(p.endswith("/suspend") for p, _ in state.posts())
+        if suspended and method == "GET" and path == f"/v1/services/{SERVICE_ID}":
+            reads[0] += 1
+            if reads[0] == 1:
+                return 200, {**payload, field[0]: field[1]}
+        return sent
+
+    _rewrite(state, ill_typed)
+
+    result = suspension.suspend(client, config, timeout_seconds=10, interval_seconds=0)
+
+    assert result["outcome"] == "suspended"
+    assert result["discarded_reads"]["count"] == 1
+
+
+@pytest.mark.parametrize("bad", [{"status": []}, {"commit": ["x"]}, {"commit": {"id": 7}}], ids=["status", "commit", "commit-id"])
+def test_a_deploy_list_with_an_ill_typed_field_is_set_aside_during_resume(fake, bad) -> None:
+    state, config, client = _ready(fake)
+    _suspended(state)
+    reads = [0]
+
+    def ill_typed(method, path, sent):
+        status, payload = sent
+        resumed = any(p.endswith("/resume") for p, _ in state.posts())
+        if resumed and method == "GET" and "/deploys?" in path:
+            reads[0] += 1
+            if reads[0] == 1:
+                first = {**payload[0]["deploy"], **bad}
+                return 200, [{"deploy": first, "cursor": "x"}, *payload[1:]]
+        return sent
+
+    _rewrite(state, ill_typed)
+
+    result = suspension.resume(client, config, commit=LIVE_COMMIT, timeout_seconds=10, interval_seconds=0)
+
+    assert result["outcome"] == "resumed"
+    assert result["discarded_reads"] == {
+        "count": 1, "last": {"unusable": "a deploy has an unknown or ill-typed field"},
+    }
+
+
+@pytest.mark.parametrize(
+    "field", [("serviceDetails", ["malformed"]), ("suspended", []), ("autoDeploy", ["no"])],
+    ids=["details-list", "suspended-list", "autodeploy-list"],
+)
+def test_a_preflight_service_with_an_ill_typed_field_stops_with_an_ops_error(fake, field) -> None:
+    state, config, client = _ready(fake)
+    state.service[field[0]] = field[1]
+    with pytest.raises(OpsError):
+        render.status(client, config)
+    assert state.posts() == []
+
+
+def test_a_preflight_deploy_with_an_ill_typed_status_stops_with_an_ops_error(fake) -> None:
+    state, config, client = _ready(fake)
+    state.deploys[0]["status"] = []
+    with pytest.raises(OpsError):
+        render.status(client, config)
+
+
+def test_a_manifest_mismatch_names_fields_never_the_provider_s_values(fake) -> None:
+    state, config, client = _ready(fake)
+    state.service["name"] = MARKER
+    state.service["branch"] = MARKER.lower()
+    with pytest.raises(OpsError) as raised:
+        render.status(client, config)
+    message = str(raised.value)
+    assert MARKER.lower() not in message.lower()
+    assert "name" in message and "branch" in message
+
+
+def test_an_unknown_deploy_state_is_refused_without_echoing_it(fake) -> None:
+    state, config, client = _ready(fake)
+    state.deploys[0]["status"] = MARKER
+    with pytest.raises(OpsError) as raised:
+        render.status(client, config)
+    assert MARKER not in str(raised.value)
+
+
+def test_the_cli_never_prints_the_provider_s_service_name(tmp_path: Path) -> None:
+    # The CLI prints an OpsError's text to stderr; the text is built from field names.
+    error = OpsError("x")
+    try:
+        render.validate_service({"id": SERVICE_ID, "name": MARKER}, ProductionConfig.load(_write_config(tmp_path)))
+    except OpsError as exc:
+        error = exc
+    assert MARKER not in str(error)
+
+
+@pytest.mark.parametrize(
+    ("content_type", "recorded"),
+    [
+        ("text/html", "text/html"),
+        ("application/json", "application/json"),
+        ("text/plain", "text/plain"),
+        (f"application/x-{MARKER.lower()}", None),
+        (f"text/{MARKER.lower()}", None),
+    ],
+)
+def test_suspend_records_a_health_media_type_only_from_the_approved_vocabulary(fake, content_type, recorded) -> None:
+    state, config, client = _ready(fake)
+    state.suspended_page = (503, RawBody(content_type, b"x"))
+
+    result = suspension.suspend(client, config, timeout_seconds=10, interval_seconds=0)
+
+    assert result["while_suspended"][config.origin_url + "/health"]["content_type"] == recorded
+    assert MARKER.lower() not in json.dumps(result).lower()
+
+
+# aweb-aebm review round 1 (naapp#77): historical rows may lack a commit; ids are typed.
+
+
+def test_resume_passes_with_a_historical_image_deploy_that_has_no_commit(fake) -> None:
+    state, config, client = _ready(fake)
+    _suspended(state)
+    state.deploys.append({"id": "dep-image0001", "status": "deactivated", "image": {"ref": "x"}})
+
+    result = suspension.resume(client, config, commit=LIVE_COMMIT, timeout_seconds=10, interval_seconds=0)
+
+    assert result["outcome"] == "resumed"
+    assert result["discarded_reads"]["count"] == 0
+
+
+def test_a_historical_row_with_an_ill_typed_commit_still_sets_the_list_aside(fake) -> None:
+    state, config, client = _ready(fake)
+    _suspended(state)
+    reads = [0]
+
+    def ill_typed(method, path, sent):
+        status, payload = sent
+        resumed = any(p.endswith("/resume") for p, _ in state.posts())
+        if resumed and method == "GET" and "/deploys?" in path:
+            reads[0] += 1
+            if reads[0] == 1:
+                old = {**payload[1]["deploy"], "commit": ["x"]}
+                return 200, [payload[0], {"deploy": old, "cursor": "x"}]
+        return sent
+
+    _rewrite(state, ill_typed)
+
+    result = suspension.resume(client, config, commit=LIVE_COMMIT, timeout_seconds=10, interval_seconds=0)
+
+    assert result["outcome"] == "resumed"
+    assert result["discarded_reads"]["count"] == 1
+
+
+def test_resume_tolerates_ill_typed_deploy_ids_in_the_history(fake) -> None:
+    state, config, client = _ready(fake)
+    _suspended(state)
+    state.deploys[1]["id"] = ["dep-earlier01"]
+
+    result = suspension.resume(client, config, commit=LIVE_COMMIT, timeout_seconds=10, interval_seconds=0)
+
+    assert result["outcome"] == "resumed"
+    assert result["redeployed"] is False
+
+
+def test_the_active_deploy_diagnostic_never_echoes_an_unvalidated_id(fake) -> None:
+    state, config, client = _ready(fake)
+    state.deploys.insert(0, {"id": MARKER, "status": "build_in_progress", "commit": {"id": LIVE_COMMIT}})
+    with pytest.raises(OpsError) as raised:
+        render.status(client, config)
+    assert MARKER not in str(raised.value)

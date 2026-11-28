@@ -1,0 +1,252 @@
+"""Suspend and resume a naapp's pinned Render service, and read the change back.
+
+Each command runs in three phases, under one rule:
+
+- **Preflight,** before anything is sent: any failure stops the command (exit 2)
+  and nothing has changed.
+- **The request,** sent once and never retried. A 4xx is a definite refusal
+  (outcome ``refused``). Any other failure may have landed, so it is read back
+  like a success.
+- **Read-back,** until confirmed or the window ends. A read that fails, cannot be
+  used or names another service is set aside and counted; it never replaces the
+  last good observation. Confirmed is ``suspended`` or ``resumed``; otherwise
+  ``suspend_unconfirmed`` or ``resume_unconfirmed``, with the last good
+  observation and the reason resume was still waiting.
+
+Nothing raises once the request is sent, and nothing Render sends is printed
+except values of an expected shape.
+"""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Callable
+from typing import Any
+
+from aweb_naapp.ops.render import (
+    COMMIT_RE,
+    DEPLOY_RE,
+    OpsError,
+    ProductionConfig,
+    ReadBack,
+    RenderClient,
+    app_identity,
+    commit_ill_typed,
+    current_live,
+    definite_refusal,
+    deploy_commit,
+    deploy_status,
+    probe,
+    require_commit,
+    safe_deploy,
+    safe_service,
+    send,
+    service_urls,
+    token,
+    validate_service,
+)
+
+
+def _pinned_service(
+    reads: ReadBack, client: RenderClient, config: ProductionConfig
+) -> dict[str, Any] | None:
+    """The pinned service as Render shows it now, or None when this read was set aside."""
+    service = reads.read(lambda: client.service(config.service_id))
+    if service is None:
+        return None
+    try:
+        validate_service(service, config, suspended=None)
+    except OpsError:
+        reads.discard({"unusable": "the service differs from the manifest"})
+        return None
+    return service
+
+
+def _settled_live(reads: ReadBack, client: RenderClient, config: ProductionConfig) -> Any:
+    """The deploy list and its single live deploy, None when the read was set aside,
+    or a waiting reason when Render shows no single settled live deploy."""
+    deploys = reads.read(lambda: client.deploys(config.service_id))
+    if deploys is None:
+        return None
+    # Every row needs a documented status and well-typed commit metadata, but not a
+    # commit: a historical image row has none. Resume then requires the live
+    # deploy's commit to be the expected one.
+    if any(deploy_status(deploy) is None or commit_ill_typed(deploy) for deploy in deploys):
+        reads.discard({"unusable": "a deploy has an unknown or ill-typed field"})
+        return None
+    try:
+        return deploys, current_live(deploys)
+    except OpsError:
+        return "Render shows no single settled live deploy"
+
+
+def observe_urls(config: ProductionConfig) -> dict[str, Any]:
+    """What each health URL answers, judged against the app's identity."""
+    observed = {}
+    for url in service_urls(config):
+        answer = probe(url)
+        observed[url] = {
+            "status": answer["status"],
+            "content_type": answer["content_type"] or None,
+            "serves_app": app_identity(answer, config) is not None,
+        }
+    return observed
+
+
+def suspend(
+    client: RenderClient,
+    config: ProductionConfig,
+    *,
+    timeout_seconds: float = 300,
+    interval_seconds: float = 5.0,
+    sleep: Callable[[float], None] = time.sleep,
+) -> dict[str, Any]:
+    """Suspend the pinned service, read it back, and record what its URLs then serve."""
+    validate_service(client.service(config.service_id), config)
+    live = current_live(client.deploys(config.service_id))
+    request = send(lambda: client.suspend(config.service_id))
+    result: dict[str, Any] = {"request": request, "live_deploy": safe_deploy(live)}
+    if definite_refusal(request):
+        return {**result, "outcome": "refused"}
+    reads = ReadBack()
+    last: dict[str, Any] | None = None
+    deadline = time.monotonic() + timeout_seconds
+    while True:
+        service = _pinned_service(reads, client, config)
+        if service is not None:
+            last = service
+            if service.get("suspended") == "suspended":
+                outcome = "suspended"
+                break
+        if time.monotonic() >= deadline:
+            outcome = "suspend_unconfirmed"
+            break
+        sleep(interval_seconds)
+    return {
+        **result,
+        "outcome": outcome,
+        "service": safe_service(last) if last is not None else None,
+        "while_suspended": observe_urls(config),
+        "discarded_reads": reads.summary(),
+    }
+
+
+def _app_at(config: ProductionConfig, commit: str) -> tuple[dict[str, Any], str | None]:
+    """Each URL's app identity, and the reason the app is not yet served at
+    ``commit`` (None when every URL serves it)."""
+    app: dict[str, Any] = {}
+    waiting = None
+    for url in service_urls(config):
+        identity = app_identity(probe(url), config)
+        app[url] = identity
+        if waiting is not None:
+            continue
+        if identity is None:
+            waiting = f"{url} does not serve the app"
+        elif identity["git_sha"] != commit:
+            waiting = f"{url} serves the app at git_sha {identity['git_sha']}, expected {commit}"
+    return app, waiting
+
+
+def redeploy_observation(before: list[dict[str, Any]], live_after: dict[str, Any]) -> dict[str, Any]:
+    """Whether resume changed the live deploy, judged by its ID alone.
+
+    Without exactly one live deploy before, it is unknown, and says why."""
+    try:
+        live_before = current_live(before)
+    except OpsError:
+        return {
+            "live_deploy_before": None,
+            "live_deploy_before_unavailable": (
+                "Render showed no single settled live deploy before resume"
+            ),
+            "redeployed": None,
+        }
+    return {
+        "live_deploy_before": safe_deploy(live_before),
+        "live_deploy_before_unavailable": None,
+        "redeployed": live_before.get("id") != live_after.get("id"),
+    }
+
+
+def resume(
+    client: RenderClient,
+    config: ProductionConfig,
+    *,
+    commit: str,
+    timeout_seconds: float = 900,
+    interval_seconds: float = 10.0,
+    sleep: Callable[[float], None] = time.sleep,
+) -> dict[str, Any]:
+    """Resume the pinned service and wait until it serves the app at ``commit``.
+
+    Resumed means: the service reads ``not_suspended``, Render's single live deploy
+    is ``commit``, and every health URL answers 200 itself with the pinned service's
+    identity at ``commit``. It records whether Render made a new deploy to resume."""
+    require_commit(commit)
+    validate_service(client.service(config.service_id), config, suspended="suspended")
+    before = client.deploys(config.service_id)
+    request = send(lambda: client.resume(config.service_id))
+    if definite_refusal(request):
+        return {"outcome": "refused", "request": request}
+    reads = ReadBack()
+    service: dict[str, Any] | None = None
+    deploys: list[dict[str, Any]] | None = None
+    live: dict[str, Any] | None = None
+    app: dict[str, Any] = dict.fromkeys(service_urls(config))
+    deadline = time.monotonic() + timeout_seconds
+    while True:
+        waiting, confirmed = "the service could not be read", False
+        observed = _pinned_service(reads, client, config)
+        if observed is not None:
+            service = observed
+            waiting = "Render service did not read back 'not_suspended'"
+        if observed is not None and observed.get("suspended") == "not_suspended":
+            # Each stage names itself before it reads, and keeps its last usable
+            # observation whatever a later stage finds.
+            waiting = "Render's deploy list could not be read"
+            settled = _settled_live(reads, client, config)
+            this_round, app_waiting = _app_at(config, commit)
+            # The receipt keeps each URL's last usable identity; only this round's
+            # probes decide whether the app is served.
+            app.update({url: identity for url, identity in this_round.items() if identity is not None})
+            if isinstance(settled, str):
+                waiting = settled
+            elif settled is not None:
+                deploys, live = settled
+                if deploy_commit(live) != commit:
+                    waiting = (
+                        f"Render's live deploy {token(live.get('id'), DEPLOY_RE)} is commit "
+                        f"{token(deploy_commit(live), COMMIT_RE)}, expected {commit}"
+                    )
+                elif app_waiting is not None:
+                    waiting = app_waiting
+                else:
+                    confirmed = True
+        if confirmed:
+            break
+        if time.monotonic() >= deadline:
+            return {
+                "outcome": "resume_unconfirmed",
+                "request": request,
+                "waiting_for": waiting,
+                "service": safe_service(service) if service is not None else None,
+                "live_deploy": safe_deploy(live) if live is not None else None,
+                "app": app,
+                "discarded_reads": reads.summary(),
+            }
+        sleep(interval_seconds)
+    assert live is not None and deploys is not None and service is not None
+    known = {token(deploy.get("id"), DEPLOY_RE) for deploy in before}
+    return {
+        "outcome": "resumed",
+        "request": request,
+        "service": safe_service(service),
+        **redeploy_observation(before, live),
+        "live_deploy": safe_deploy(live),
+        "new_deploys": [
+            safe_deploy(deploy) for deploy in deploys if token(deploy.get("id"), DEPLOY_RE) not in known
+        ],
+        "app": app,
+        "discarded_reads": reads.summary(),
+    }

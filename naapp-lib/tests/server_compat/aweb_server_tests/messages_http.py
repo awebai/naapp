@@ -13,7 +13,7 @@ from nacl.signing import SigningKey
 import base64
 import json
 
-AWEB_TAG = 'server-v1.27.53'
+AWEB_REF = 'server-v1.27.53'
 AWEB_PATH = 'server/tests/test_messages_http.py'
 AWEB_BLOB = '1eff7642d7fc3fa2e3e46b070d5b725ea258676d'
 COPIED = {

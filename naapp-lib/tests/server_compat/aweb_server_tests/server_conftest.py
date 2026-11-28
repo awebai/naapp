@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from pgdbm import AsyncDatabaseManager, DatabaseConfig
 import pytest_asyncio
 
-AWEB_TAG = 'server-v1.27.53'
+AWEB_REF = 'server-v1.27.53'
 AWEB_PATH = 'server/tests/conftest.py'
 AWEB_BLOB = 'a0f720a6b49063981a928c0d16106d39e397dd18'
 COPIED = {

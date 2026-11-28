@@ -12,7 +12,7 @@ from aweb_naapp.manifest import load_manifest
 import hashlib
 import json
 
-AWEB_TAG = 'server-v1.27.53'
+AWEB_REF = 'server-v1.27.53'
 AWEB_PATH = 'server/tests/installation_fixtures.py'
 AWEB_BLOB = 'db04621d9b04108b6ad903dbf5c9ed3fcff5a305'
 COPIED = {

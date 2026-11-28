@@ -11,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 import base64
 import json
 
-AWEB_TAG = 'server-v1.27.53'
+AWEB_REF = 'server-v1.27.53'
 AWEB_PATH = 'server/tests/test_team_auth_deps.py'
 AWEB_BLOB = '90ed05a566e2619b43abf9f990945bbfe6e05639'
 COPIED = {

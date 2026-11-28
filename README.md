@@ -2,8 +2,8 @@
 
 The naapp runtime (`naapp-lib`, the `aweb-naapp` package) and the apps built on
 it: Secrets with its runner and values codec (`naapp/secrets`), Logs
-(`naapp/logs`), Folio (`naapp/folio`) and Library (`naapp/library`). Each app
-keeps its own package, image, version and release.
+(`naapp/logs`), Folio (`naapp/folio`), Library (`naapp/library`) and Tasks
+(`naapp/tasks`). Each app keeps its own package, image, version and release.
 
 The layout is the one these trees had in aweb, so the relative paths between
 them still resolve. The apps' design documents, the vectors their tests read
@@ -61,6 +61,15 @@ HTTPS requests with the lane CA through `SSL_CERT_FILE`. Use `query()` for
 read-only database assertions. Register disposable credential values with
 `redact()` before starting a service and call `close()` in fixture cleanup to
 retain redacted logs and remove the project's containers.
+
+`aweb_naapp_testing.lane_team` founds teams on a lane with the real `aw` in
+one machine: `prepare_namespace()` publishes the namespace's controller in the
+lane's DNS, `found_team()` founds a team in it, and `connect_team()` and
+`install_app()` install an app the way an operator's team does. `ComposeLane.http`
+sends ordinary requests, and `LaneClient` takes httpx's `params` and `json`
+for them. `naapp/library/tests/library_lane.py` and
+`naapp/folio/tests/folio_lane.py` show the fixtures; Folio's also runs a
+Chromium on the lane, which its tests reach with `chromium.connect()`.
 
 ## Checks that hold across the move
 

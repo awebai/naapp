@@ -17,6 +17,7 @@ from .send import (
     Egress,
     EgressNotSent,
     EgressOutcomeUnknown,
+    EgressUnresolved,
     Resolver,
     Response,
 )
@@ -30,6 +31,7 @@ from .urls import (
     canonical_url,
     check_destination,
     match_destination,
+    operator_base_url,
     parse_destination,
 )
 
@@ -44,6 +46,7 @@ __all__ = [
     "EgressNotSent",
     "EgressOutcomeUnknown",
     "EgressRefused",
+    "EgressUnresolved",
     "HeaderRules",
     "InternalDestinations",
     "Network",
@@ -57,5 +60,6 @@ __all__ = [
     "check_headers",
     "check_injected",
     "match_destination",
+    "operator_base_url",
     "parse_destination",
 ]

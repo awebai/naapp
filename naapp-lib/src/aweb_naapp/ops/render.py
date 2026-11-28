@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import shlex
 import subprocess
 import time
 from collections.abc import Callable, Iterator
@@ -24,7 +25,7 @@ from http.client import HTTPException
 from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 
 from aweb_naapp.ops.evidence import HealthEvidenceRun
@@ -35,6 +36,7 @@ API_BASE = "https://api.render.com/v1"
 COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
 DEPLOY_RE = re.compile(r"^dep-[a-z0-9]+$")
 SERVICE_RE = re.compile(r"^srv-[a-z0-9]+$")
+TIMESTAMP_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$")
 IN_PROGRESS_STATUSES = {
     "created",
     "queued",
@@ -46,6 +48,7 @@ FAILURE_STATUSES = {"build_failed", "update_failed", "pre_deploy_failed", "cance
 TERMINAL_STATUSES = {"live", "deactivated", *FAILURE_STATUSES}
 KNOWN_STATUSES = {*IN_PROGRESS_STATUSES, *TERMINAL_STATUSES}
 ROLLBACK_ARTIFACT_STATUSES = {"live", "deactivated"}
+SUSPENDED_STATES = {"suspended", "not_suspended"}
 HEALTH_TIMEOUT_SECONDS = 20.0
 # A deploy is ready when both URLs answer its build. Until then a service that is
 # still starting, or still serving the previous build, is asked again.
@@ -61,6 +64,24 @@ HEALTH_USER_AGENT = "aweb-naapp-deploy-check/1.0"
 
 class OpsError(RuntimeError):
     pass
+
+
+class RenderAnswerLost(OpsError):
+    """The Render API gave no usable answer: a timeout, a refused or dropped
+    connection, or a body that is not JSON."""
+
+    def __init__(self, method: str, path: str, error: str) -> None:
+        super().__init__(f"Render API {method} {path} failed: {error}")
+        self.error = error
+
+
+class RenderAPIError(OpsError):
+    """The Render API answered with an HTTP error status. Its body is never kept:
+    an error text can echo a request or a credential."""
+
+    def __init__(self, method: str, path: str, status: int) -> None:
+        super().__init__(f"Render API {method} {path} failed with HTTP {status}")
+        self.status = status
 
 
 def _relative_inside_repository(value: str, *, allow_root: bool) -> bool:
@@ -156,9 +177,9 @@ class RenderClient:
         self._base_url = base_url.rstrip("/")
         self._timeout = timeout
 
-    def request(self, method: str, path: str, payload: dict[str, Any] | None = None) -> Any:
+    def _request(self, method: str, path: str, payload: dict[str, Any] | None) -> Request:
         data = None if payload is None else json.dumps(payload).encode("utf-8")
-        request = Request(
+        return Request(
             f"{self._base_url}{path}",
             method=method,
             data=data,
@@ -169,40 +190,116 @@ class RenderClient:
                 "User-Agent": HEALTH_USER_AGENT,
             },
         )
+
+    def acknowledge(self, method: str, path: str) -> None:
+        """Send a request whose answer is only an acknowledgement: its status counts,
+        its body is never read, and the response is closed."""
         try:
-            with urlopen(request, timeout=self._timeout) as response:
-                return json.loads(response.read().decode("utf-8"))
+            with urlopen(self._request(method, path, None), timeout=self._timeout):
+                pass
         except HTTPError as exc:
             exc.close()
-            raise OpsError(f"Render API {method} {path} failed with HTTP {exc.code}") from exc
-        except (URLError, TimeoutError) as exc:
-            raise OpsError(f"Render API {method} {path} failed: {type(exc).__name__}") from exc
+            raise RenderAPIError(method, path, exc.code) from exc
+        except (URLError, OSError, HTTPException) as exc:
+            raise RenderAnswerLost(method, path, type(exc).__name__) from exc
+
+    def request(self, method: str, path: str, payload: dict[str, Any] | None = None) -> Any:
+        request = self._request(method, path, payload)
+        try:
+            with urlopen(request, timeout=self._timeout) as response:
+                body = response.read()
+        except HTTPError as exc:
+            exc.close()
+            raise RenderAPIError(method, path, exc.code) from exc
+        except (URLError, OSError, HTTPException) as exc:
+            raise RenderAnswerLost(method, path, type(exc).__name__) from exc
+        if not body.strip():
+            return None
+        try:
+            return json.loads(body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise RenderAnswerLost(method, path, type(exc).__name__) from exc
+
+    def _object(
+        self, method: str, path: str, payload: dict[str, Any] | None = None, *, key: str = ""
+    ) -> dict[str, Any]:
+        """An answer that must be a JSON object, unwrapped from ``key`` when Render wraps it."""
+        value = self.request(method, path, payload)
+        if key:
+            value = _unwrap(value, key)
+        if not isinstance(value, dict):
+            raise RenderAnswerLost(method, path, f"unusable answer ({type(value).__name__})")
+        return value
 
     def service(self, service_id: str) -> dict[str, Any]:
-        return _unwrap(self.request("GET", f"/services/{service_id}"), "service")
+        return self._object("GET", f"/services/{service_id}", key="service")
 
     def deploys(self, service_id: str, *, limit: int = 20) -> list[dict[str, Any]]:
-        response = self.request("GET", f"/services/{service_id}/deploys?limit={limit}")
-        return [_unwrap(item, "deploy") for item in response]
+        path = f"/services/{service_id}/deploys?limit={limit}"
+        response = self.request("GET", path)
+        if not isinstance(response, list):
+            raise RenderAnswerLost("GET", path, f"unusable answer ({type(response).__name__})")
+        deploys = [_unwrap(item, "deploy") for item in response]
+        if not all(isinstance(deploy, dict) for deploy in deploys):
+            raise RenderAnswerLost("GET", path, "unusable answer (a deploy is not an object)")
+        return deploys
 
     def deploy_by_id(self, service_id: str, deploy_id: str) -> dict[str, Any]:
-        return _unwrap(self.request("GET", f"/services/{service_id}/deploys/{deploy_id}"), "deploy")
+        return self._object("GET", f"/services/{service_id}/deploys/{deploy_id}", key="deploy")
 
     def deploy_commit(self, service_id: str, commit: str) -> dict[str, Any]:
-        return _unwrap(
-            self.request(
-                "POST",
-                f"/services/{service_id}/deploys",
-                {"clearCache": "clear", "commitId": commit},
-            ),
-            "deploy",
+        return self._object(
+            "POST",
+            f"/services/{service_id}/deploys",
+            {"clearCache": "clear", "commitId": commit},
+            key="deploy",
         )
 
     def rollback(self, service_id: str, deploy_id: str) -> dict[str, Any]:
-        return _unwrap(
-            self.request("POST", f"/services/{service_id}/rollback", {"deployId": deploy_id}),
-            "deploy",
+        return self._object(
+            "POST", f"/services/{service_id}/rollback", {"deployId": deploy_id}, key="deploy"
         )
+
+    def suspend(self, service_id: str) -> None:
+        """Ask Render to suspend; the answer's body, if any, is not read."""
+        self.acknowledge("POST", f"/services/{service_id}/suspend")
+
+    def resume(self, service_id: str) -> None:
+        """Ask Render to resume; the answer's body, if any, is not read."""
+        self.acknowledge("POST", f"/services/{service_id}/resume")
+
+    def create_job(self, service_id: str, start_command: str) -> dict[str, Any]:
+        return self._object("POST", f"/services/{service_id}/jobs", {"startCommand": start_command})
+
+    def job(self, service_id: str, job_id: str) -> dict[str, Any]:
+        return self._object("GET", f"/services/{service_id}/jobs/{job_id}")
+
+    def cancel_job(self, service_id: str, job_id: str) -> None:
+        """Ask Render to cancel; the answer's body is not read, the job is read back instead."""
+        self.acknowledge("POST", f"/services/{service_id}/jobs/{job_id}/cancel")
+
+    def logs(self, owner_id: str, resource: str, *, start_time: str, end_time: str) -> dict[str, Any]:
+        query = urlencode(
+            {
+                "ownerId": owner_id,
+                "resource": resource,
+                "startTime": start_time,
+                "endTime": end_time,
+                "direction": "forward",
+                "limit": 100,
+            }
+        )
+        return self._object("GET", f"/logs?{query}")
+
+
+def text(value: Any) -> str | None:
+    """``value`` when Render sent a string, else None: a field of another type
+    never reaches a comparison or a set lookup."""
+    return value if isinstance(value, str) else None
+
+
+def _mapping(value: Any) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
 
 
 def _unwrap(value: Any, key: str) -> Any:
@@ -212,26 +309,53 @@ def _unwrap(value: Any, key: str) -> Any:
 
 
 def deploy_commit(deploy: dict[str, Any]) -> str:
-    commit = deploy.get("commit") or {}
-    return str(commit.get("id") or deploy.get("commitId") or "")
+    return text(_mapping(deploy.get("commit")).get("id")) or text(deploy.get("commitId")) or ""
+
+
+def commit_ill_typed(deploy: dict[str, Any]) -> bool:
+    """The deploy carries commit metadata of another type. Absent metadata is not
+    ill-typed: an image-backed deploy in the history has none."""
+    commit, commit_id = deploy.get("commit"), deploy.get("commitId")
+    if commit_id is not None and text(commit_id) is None:
+        return True
+    if commit is None:
+        return False
+    if not isinstance(commit, dict):
+        return True
+    return commit.get("id") is not None and text(commit.get("id")) is None
+
+
+def deploy_status(deploy: dict[str, Any]) -> str | None:
+    """The deploy's status when it is one Render documents, else None."""
+    status = text(deploy.get("status"))
+    return status if status in KNOWN_STATUSES else None
+
+
+def token(value: Any, pattern: re.Pattern[str]) -> str | None:
+    """``value`` when it is a string of the expected shape, else None: nothing else
+    Render sends is printed."""
+    return value if isinstance(value, str) and pattern.fullmatch(value) else None
 
 
 def safe_deploy(deploy: dict[str, Any]) -> dict[str, Any]:
     return {
-        "id": deploy.get("id"),
-        "status": deploy.get("status"),
-        "commit": deploy_commit(deploy),
-        "created_at": deploy.get("createdAt"),
-        "finished_at": deploy.get("finishedAt"),
+        "id": token(deploy.get("id"), DEPLOY_RE),
+        "status": deploy_status(deploy),
+        "commit": token(deploy_commit(deploy), COMMIT_RE),
+        "created_at": token(deploy.get("createdAt"), TIMESTAMP_RE),
+        "finished_at": token(deploy.get("finishedAt"), TIMESTAMP_RE),
     }
 
 
 _ABSENT = object()
 
 
-def validate_service(service: dict[str, Any], config: ProductionConfig) -> None:
-    details = service.get("serviceDetails") or {}
-    docker = details.get("envSpecificDetails") or {}
+def validate_service(
+    service: dict[str, Any], config: ProductionConfig, *, suspended: str | None = "not_suspended"
+) -> None:
+    """Fail closed unless the service is the pinned one; ``suspended=None`` accepts either state."""
+    details = _mapping(service.get("serviceDetails"))
+    docker = _mapping(details.get("envSpecificDetails"))
     # An absent rootDir and an empty one both mean the repository root; null does not.
     root_dir = service.get("rootDir", _ABSENT)
     observed = {
@@ -260,13 +384,16 @@ def validate_service(service: dict[str, Any], config: ProductionConfig) -> None:
         "suspended": "not_suspended",
         "autoDeploy": "no",
     }
-    mismatches = [
-        f"{key} (observed {observed[key]!r}, expected {expected[key]!r})"
-        for key in expected
-        if observed[key] != expected[key]
-    ]
+    if suspended is None:
+        if text(observed["suspended"]) not in SUSPENDED_STATES:
+            raise OpsError("Render service has an unknown suspended state")
+        del expected["suspended"]
+    else:
+        expected["suspended"] = suspended
+    # The error names the fields that differ, never the values Render sent.
+    mismatches = [key for key in expected if observed[key] != expected[key]]
     if mismatches:
-        raise OpsError("Render service does not match production config: " + "; ".join(mismatches))
+        raise OpsError("Render service does not match production config: " + ", ".join(mismatches))
 
 
 def require_commit(value: str, field: str = "commit") -> str:
@@ -381,16 +508,15 @@ def verify_git_target(
 
 
 def current_live(deploys: list[dict[str, Any]]) -> dict[str, Any]:
-    unknown = [deploy for deploy in deploys if deploy.get("status") not in KNOWN_STATUSES]
+    unknown = [deploy for deploy in deploys if deploy_status(deploy) is None]
     if unknown:
         raise OpsError(
-            f"refusing unknown Render deploy state {unknown[0].get('status')!r}: "
-            f"{unknown[0].get('id')}"
+            f"refusing an unknown Render deploy state on {token(unknown[0].get('id'), DEPLOY_RE)}"
         )
-    active = [deploy for deploy in deploys if deploy.get("status") in IN_PROGRESS_STATUSES]
+    active = [deploy for deploy in deploys if deploy_status(deploy) in IN_PROGRESS_STATUSES]
     if active:
-        raise OpsError(f"another deploy is active: {active[0].get('id')}")
-    live = [deploy for deploy in deploys if deploy.get("status") == "live"]
+        raise OpsError(f"another deploy is active: {token(active[0].get('id'), DEPLOY_RE)}")
+    live = [deploy for deploy in deploys if deploy_status(deploy) == "live"]
     if len(live) != 1:
         raise OpsError(f"expected exactly one live deploy, found {len(live)}")
     return live[0]
@@ -403,8 +529,9 @@ def require_deploy(deploy: dict[str, Any], *, deploy_id: str, commit: str) -> No
 
 def require_rollback_artifact(deploy: dict[str, Any], *, deploy_id: str, commit: str) -> None:
     require_deploy(deploy, deploy_id=deploy_id, commit=commit)
-    if deploy.get("status") not in ROLLBACK_ARTIFACT_STATUSES:
-        raise OpsError(f"rollback artifact is not known-good: {deploy.get('status')}")
+    if deploy_status(deploy) not in ROLLBACK_ARTIFACT_STATUSES:
+        status = deploy_status(deploy) or "an unknown status"
+        raise OpsError(f"rollback artifact is not known-good: {status}")
 
 
 def wait_for_deploy(
@@ -422,13 +549,13 @@ def wait_for_deploy(
         deploy = client.deploy_by_id(config.service_id, deploy_id)
         if deploy_commit(deploy) != expected_commit:
             raise OpsError("Render deploy commit changed while waiting")
-        status = str(deploy.get("status") or "")
+        status = deploy_status(deploy) or ""
         if status == "live":
             return deploy
         if status in FAILURE_STATUSES or status == "deactivated":
             raise OpsError(f"Render deploy entered failure state: {status}")
         if status not in IN_PROGRESS_STATUSES:
-            raise OpsError(f"Render deploy entered unknown state: {status!r}")
+            raise OpsError("Render deploy entered an unknown state")
         sleep(interval_seconds)
     raise OpsError(f"timed out waiting for Render deploy {deploy_id}")
 
@@ -437,13 +564,14 @@ class _HealthNotYet(OpsError):
     """A health answer that may still become this deploy's: asked again until ready."""
 
 
-class _NoRedirects(HTTPRedirectHandler):
-    """Health is read at the exact URL: a redirect is not that surface answering."""
+class _NoRedirect(HTTPRedirectHandler):
+    """Surface a redirect as its own status: a pinned URL must answer directly."""
 
-    def redirect_request(
-        self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str
-    ) -> None:
+    def redirect_request(self, *args: Any, **kwargs: Any) -> None:
         return None
+
+
+_DIRECT = build_opener(_NoRedirect)
 
 
 def _health_answer(url: str, evidence: HealthEvidenceRun | None = None) -> tuple[int, bytes]:
@@ -472,7 +600,7 @@ def _health_answer(url: str, evidence: HealthEvidenceRun | None = None) -> tuple
             )
 
     try:
-        with build_opener(_NoRedirects()).open(request, timeout=HEALTH_TIMEOUT_SECONDS) as response:
+        with _DIRECT.open(request, timeout=HEALTH_TIMEOUT_SECONDS) as response:
             body = response.read(HEALTH_BODY_LIMIT + 1)
             record(response.status, response.headers, body, "response")
             return response.status, body
@@ -589,10 +717,7 @@ def verify_health_surfaces(
     body that is not JSON yet) is asked again until the readiness window ends;
     an answer that cannot be this deploy's (another service, no build identity,
     a redirect, an oversized body) fails at once."""
-    urls = [
-        f"{base.rstrip('/')}{config.health_path}"
-        for base in dict.fromkeys((config.origin_url, config.public_url))
-    ]
+    urls = service_urls(config)
     deadline = monotonic() + readiness_timeout_seconds
     attempts = 0
     while True:
@@ -832,3 +957,128 @@ def rollback(
             evidence=evidence,
         )
         return {"rollback_deploy": safe_deploy(finished), "health": health}
+
+
+# The media types a health answer's observation may record; any other is recorded as unknown.
+MEDIA_TYPES = {"application/json", "text/html", "text/plain"}
+
+
+def _media_type(headers: Any) -> str:
+    media_type = (headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+    return media_type if media_type in MEDIA_TYPES else ""
+
+
+def probe(url: str) -> dict[str, Any]:
+    """What ``url`` itself answers, without following redirects: its status,
+    content type and, for a 200 JSON answer, its body. Any other answer is closed
+    without reading its body, which the app check never needs; a 200 body is read
+    inside the transport guard, so a truncated answer is a transport failure,
+    never an escape."""
+    request = Request(
+        url, method="GET", headers={"Accept": "application/json", "User-Agent": HEALTH_USER_AGENT}
+    )
+    try:
+        with _DIRECT.open(request, timeout=HEALTH_TIMEOUT_SECONDS) as response:
+            status, content_type = response.status, _media_type(response.headers)
+            data = response.read() if status == 200 and content_type == "application/json" else b""
+    except HTTPError as exc:
+        status, content_type = exc.code, _media_type(exc.headers)
+        exc.close()
+        return {"status": status, "content_type": content_type, "body": None}
+    except (URLError, OSError, HTTPException) as exc:
+        return {"status": None, "content_type": "", "body": None, "error": type(exc).__name__}
+    body = None
+    if status == 200 and content_type == "application/json":
+        try:
+            body = json.loads(data.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            body = None
+    return {"status": status, "content_type": content_type, "body": body}
+
+
+def app_identity(answer: dict[str, Any], config: ProductionConfig) -> dict[str, Any] | None:
+    """The pinned service's identity in a /live answer, or None when the answer is not the app.
+
+    A page Render serves in the app's place, whatever its status, carries no
+    deployment naming the pinned service, so it is never taken for the app."""
+    body = answer.get("body")
+    if answer.get("status") != 200 or not isinstance(body, dict):
+        return None
+    deployment, build = body.get("deployment"), body.get("build")
+    if not isinstance(deployment, dict) or not isinstance(build, dict):
+        return None
+    if deployment.get("service_id") != config.service_id:
+        return None
+    if token(build.get("git_sha"), COMMIT_RE) is None:
+        return None
+    return {"status": 200, "service_id": config.service_id, "git_sha": build["git_sha"]}
+
+
+def _service_urls(config: ProductionConfig) -> list[str]:
+    bases = dict.fromkeys((config.origin_url, config.public_url))
+    return [f"{base.rstrip('/')}{config.health_path}" for base in bases]
+
+
+def safe_service(service: dict[str, Any]) -> dict[str, Any]:
+    suspended = text(service.get("suspended"))
+    return {
+        "id": token(service.get("id"), SERVICE_RE),
+        "suspended": suspended if suspended in SUSPENDED_STATES else None,
+    }
+
+
+def service_urls(config: ProductionConfig) -> list[str]:
+    bases = dict.fromkeys((config.origin_url, config.public_url))
+    return [f"{base.rstrip('/')}{config.health_path}" for base in bases]
+
+
+def api_failure(exc: RenderAPIError | RenderAnswerLost) -> dict[str, Any]:
+    """What a failed Render API call can say safely: its status, or the transport error."""
+    if isinstance(exc, RenderAPIError):
+        return {"http_status": exc.status}
+    return {"error": exc.error}
+
+
+def definite_refusal(request: str | dict[str, Any]) -> bool:
+    """Render answered the request with a 4xx: it was not carried out."""
+    status = request.get("http_status") if isinstance(request, dict) else None
+    return isinstance(status, int) and 400 <= status < 500
+
+
+def send(call: Callable[[], Any]) -> str | dict[str, Any]:
+    """Send one mutation request, once: ``"sent"``, or why its answer was not a success.
+    Only a 4xx means it was not carried out; anything else may have landed."""
+    try:
+        call()
+    except (RenderAPIError, RenderAnswerLost) as exc:
+        return api_failure(exc)
+    return "sent"
+
+
+@dataclass
+class ReadBack:
+    """The answers set aside while reading a mutation back: how many, and the
+    reason for the last one. A set-aside answer never replaces a good observation."""
+
+    count: int = 0
+    last: dict[str, Any] | None = None
+
+    def discard(self, reason: dict[str, Any]) -> None:
+        self.count += 1
+        self.last = reason
+
+    def read(self, call: Callable[[], Any]) -> Any:
+        """``call()``'s answer, or None when it failed and was set aside."""
+        try:
+            return call()
+        except (RenderAPIError, RenderAnswerLost) as exc:
+            self.discard(api_failure(exc))
+            return None
+
+    def summary(self) -> dict[str, Any]:
+        return {"count": self.count, "last": self.last}
+
+
+def start_command(argv: list[str]) -> str:
+    """The one string Render runs as a job's command; it splits back into ``argv``."""
+    return shlex.join(argv)

@@ -21,7 +21,7 @@ import json
 import pytest_asyncio
 from tests.server_compat.aweb_server_tests.dashboard_privacy import TEAM, privacy_app
 
-AWEB_TAG = 'server-v1.27.53'
+AWEB_REF = 'server-v1.27.53'
 AWEB_PATH = 'server/tests/test_app_task_requests.py'
 AWEB_BLOB = '0e35141b3b3d0924f2235159b6611830cbc08a10'
 COPIED = {

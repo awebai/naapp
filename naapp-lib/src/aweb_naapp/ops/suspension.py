@@ -34,6 +34,7 @@ from aweb_naapp.ops.render import (
     current_live,
     definite_refusal,
     deploy_commit,
+    deploy_status,
     probe,
     require_commit,
     safe_deploy,
@@ -65,6 +66,12 @@ def _settled_live(reads: ReadBack, client: RenderClient, config: ProductionConfi
     or a waiting reason when Render shows no single settled live deploy."""
     deploys = reads.read(lambda: client.deploys(config.service_id))
     if deploys is None:
+        return None
+    if any(
+        deploy_status(deploy) is None or token(deploy_commit(deploy), COMMIT_RE) is None
+        for deploy in deploys
+    ):
+        reads.discard({"unusable": "a deploy has an unknown or ill-typed field"})
         return None
     try:
         return deploys, current_live(deploys)

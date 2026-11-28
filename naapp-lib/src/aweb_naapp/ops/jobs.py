@@ -44,6 +44,7 @@ from aweb_naapp.ops.render import (
     api_failure,
     send,
     start_command,
+    text,
     token,
     validate_service,
 )
@@ -141,11 +142,16 @@ def parse_slot_args(text: str) -> dict[str, str]:
     return args
 
 
+def _job_status(job: dict[str, Any]) -> str | None:
+    """The job's status when it is one Render documents, else None."""
+    status = text(job.get("status"))
+    return status if status in JOB_STATUSES else None
+
+
 def _safe_job(job: dict[str, Any]) -> dict[str, Any]:
-    status = job.get("status")
     return {
         "id": token(job.get("id"), JOB_RE),
-        "status": status if status in JOB_STATUSES else None,
+        "status": _job_status(job),
         "plan_id": token(job.get("planId"), PLAN_RE),
         "created_at": token(job.get("createdAt"), TIMESTAMP_RE),
         "started_at": token(job.get("startedAt"), TIMESTAMP_RE),
@@ -163,7 +169,7 @@ def _bound_job(
     if job.get("id") != job_id or job.get("serviceId") != config.service_id:
         reads.discard({"unusable": "the answer names another job or service"})
         return None
-    if job.get("status") not in JOB_STATUSES:
+    if _job_status(job) is None:
         reads.discard({"unusable": "the answer has an unknown job status"})
         return None
     return job
@@ -311,7 +317,7 @@ def run_job(
         unusable = {"unusable": "the answer names another service"}
         return {**result, "job_id": job_id, **_indeterminate(config, unusable)}
     job: dict[str, Any] = {"id": job_id, "serviceId": config.service_id}
-    if created.get("status") in JOB_STATUSES:
+    if _job_status(created) is not None:
         job = {**created, "id": job_id, "serviceId": config.service_id}
     reads = ReadBack()
     cancel: dict[str, Any] | None = None
@@ -328,7 +334,7 @@ def run_job(
             observed = _bound_job(reads, client, config, job_id)
             if observed is not None:
                 job = observed
-            status = job.get("status") or "unobserved"
+            status = _job_status(job) or "unobserved"
             if status in JOB_TERMINAL_STATUSES:
                 outcome = status
                 break

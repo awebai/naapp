@@ -148,11 +148,15 @@ Then grant `tasks.write` and `tasks.override`; our agents switch to `aw tasks`.
 3. **Stay suspended for at least 60 seconds after step 2.** A process judges scopes against the grant answer it last read, and reuses an answer for at most 60 seconds. That bound is aweb's `get_app_grant_max_age_seconds` (aweb `config.py`): 60 by default, and the server refuses values outside 1..60. The installation fence row holds no scopes.
    - This step does not rely on what Render does on resume.
    - `tests/test_board_move.py::test_a_rolled_back_installation_refuses_every_write_once_resumed` shows that a process reading the read-only grant refuses the write. A process that had already read the write grant kept admitting writes from it.
-4. **Compare, while still suspended.**
+4. **Compare, while still suspended.** From `naapp/tasks`, with `APPLY=1` and `CONFIRM_SERVICE_ID` as in step 1:
 
-       /app/.venv/bin/python -m aweb_tasks.board_move list-live --installation-id <the installation id in the approved listing>
+       make prod-job JOB_NAME=board-move-list-live JOB_ARGS=installation_id=<the installation id in the approved listing>
 
-   Its line, `sha256 <hex> bytes <n> lines <m>`, must equal the `dataset` line from step 5. If it does, no write committed.
+   A one-off job runs on a suspended service; rehearsal R3 observed one. The job runs `list-live`, and its result comes back as typed receipt lines: `platform roles: none`, then either `sha256 <hex> bytes <n> lines <m>`, or one `refused: code|principal|role|object` line per reason. Render exposes no exit code, so the receipts are the result.
+   - The `sha256` line must equal the `dataset` line from step 5. If it does, no write committed.
+   - **`outcome: receipts_incomplete`** means the job ended but no result line reached its log: rerun the job.
+     - A line is printed only if it matches its reviewed template whole. A refusal naming an unusual role or object is only counted, so it can also end this way.
+     - If a rerun ends the same way, the psql form below shows the check's reasons.
    - **It reads no grant and starts no app runtime,** so no drain runs. Its one transaction, run as the owner, runs the writer check and then lists:
      1. `lock.sql` takes the seven dataset tables' EXCLUSIVE locks and holds them. It waits at most 10 s for each table's lock in turn, so a transaction that has written the dataset makes it refuse with `lock_timeout`. It also turns JIT off for the transaction.
      2. `writer_authority.sql` reads S and A3, the dataset's shape and every principal's write authority, as [the write-authority preflight](#the-write-authority-preflight) describes.
@@ -174,11 +178,10 @@ Then grant `tasks.write` and `tasks.override`; our agents switch to `aw tasks`.
      - On tasks-db, before JIT was turned off, the check held the locks for about 36 s a run.
      - A read-only EXPLAIN of `writer_authority.sql` then spent 36.1 s of its 36.5 s compiling the plan (JIT), and the read-only preflight without JIT took 318 ms. So the check's transaction runs with JIT off.
      - With JIT off, the rehearsal's runs held them 578 ms (R1) and 553 ms (R3, with the service suspended), as seen from the operator's host, round trips included.
-   - **A refusal** prints one `refused: code|principal|role|object` line for each reason, and the job exits with status 3. A refusal changes nothing.
+   - **A refusal** comes back as one `refused: code|principal|role|object` receipt for each reason, and the job fails. A refusal changes nothing.
    - **A superuser's session makes it refuse at random.** On Render one comes and goes in tasks-db. Refusing is right, because a superuser can write. Rerun the whole command while the hold of steps 1 to 3 remains in effect.
    - **The installation id is taken from the approved listing, not from the grant.** Every dataset row of that listing carries it, so another installation's listing can never equal the baseline. A wrong id can only fail the comparison, never pass it.
-   - **Where it runs.** A one-off job does run on a suspended service: rehearsal R3 observed one (job-dc5hagou). `ops/one-off-jobs.json` lists this one, as `board-move-list-live`, with the installation id as its one argument, typed as a UUID. But `make prod-job` prints nothing a job writes to its log yet, so the job's lines can't be read through it.
-     - Until they can, the operator runs the same check on the Tasks database itself:
+   - **The fallback** is the same check, run by the operator with psql on the Tasks database itself:
 
            PGOPTIONS='-c search_path=<TASKS_DB_SCHEMA>' psql "service=tasks" -X -At -v ON_ERROR_STOP=1 -c 'BEGIN' \
              -f naapp/tasks/src/aweb_tasks/board_move/lock.sql \
@@ -190,7 +193,7 @@ Then grant `tasks.write` and `tasks.override`; our agents switch to `aw tasks`.
      - A lock timeout stops it with an error instead, and exit status 3.
      - To name platform roles, add `-c board_move.platform_roles=<name,...>` to PGOPTIONS.
      - It must be shown to refuse while another session is connected to the database, and to pass without one.
-     - It checks, but doesn't list. The digest line to compare comes only from list-live, so step 4's comparison waits until prod-job can print the job's lines.
+     - It checks, but doesn't list. The digest line to compare comes only from the job.
 5. **Return the agents to the old board,** which is untouched.
 6. **Resume** with `make prod-resume`. It needs `APPLY=1`, `CONFIRM_SERVICE_ID`, and the approved build's full 40-character commit SHA in `PROD_COMMIT`. Without `PROD_COMMIT` it stops before sending anything, with exit status 2.
    - It succeeds only on `outcome: resumed`. That means Render reads the service as not suspended, its single live deploy is that commit, and every configured health URL serves the app at that commit.

@@ -1048,6 +1048,33 @@ def test_public_identity_refuses_a_deployment_block_with_an_extra_field(fake) ->
         render.public_identity(config)
 
 
+def test_public_identity_names_a_mismatched_field_without_echoing_what_was_served(fake) -> None:
+    state, config, _client = _ready(fake)
+    config = _identified(state, config, branch="served-branch-text")
+    with pytest.raises(OpsError, match="branch") as raised:
+        render.public_identity(config)
+    assert "served-branch-text" not in str(raised.value)
+
+
+def test_public_identity_refuses_a_deployment_commit_that_is_not_a_full_sha(fake) -> None:
+    state, config, _client = _ready(fake)
+    config = _identified(state, config, commit="not-a-sha")
+    state.app_git_sha = "not-a-sha"
+    with pytest.raises(OpsError, match="commit"):
+        render.public_identity(config)
+
+
+def test_public_identity_without_a_pinned_slug_reports_no_unchecked_service_name(fake) -> None:
+    state, config, _client = _ready(fake)
+    config = replace(_identified(state, config, service_name="served-name-text"), service_slug=None)
+
+    result = render.public_identity(config)
+
+    assert "served-name-text" not in json.dumps(result)
+    assert result["deployment"]["service_id"] == SERVICE_ID
+    assert result["deployment"]["commit"] == LIVE_COMMIT
+
+
 def test_public_identity_refuses_another_origin(fake) -> None:
     state, config, _client = _ready(fake)
     config = _identified(state, config, origin_url="https://elsewhere.example")

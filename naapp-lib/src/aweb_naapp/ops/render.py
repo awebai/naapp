@@ -682,6 +682,8 @@ def public_identity(config: ProductionConfig) -> dict[str, Any]:
     if not all(isinstance(value, str) and value for value in deployment.values()):
         raise OpsError("public identity deployment fields must be nonempty strings")
     build = payload.get("build")
+    if token(deployment["commit"], COMMIT_RE) is None:
+        raise OpsError("public identity deployment commit is not a full commit SHA")
     if not isinstance(build, dict) or deployment["commit"] != build.get("git_sha"):
         raise OpsError("public identity deployment commit is not the build its health reports")
     expected = {
@@ -693,12 +695,11 @@ def public_identity(config: ProductionConfig) -> dict[str, Any]:
     }
     if config.service_slug is not None:
         expected["service_name"] = config.service_slug
+    # An error names the field that differs and the pinned value, never what was served.
     for name, value in expected.items():
         if deployment[name] != value:
-            raise OpsError(
-                f"public identity {name} mismatch: observed {deployment[name]}, expected {value}"
-            )
-    return {"url": url, "deployment": deployment}
+            raise OpsError(f"public identity {name} mismatch: expected {value}")
+    return {"url": url, "deployment": {**expected, "commit": deployment["commit"]}}
 
 
 def verify_health_surfaces(

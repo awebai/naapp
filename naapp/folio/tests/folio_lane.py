@@ -51,9 +51,11 @@ POSTGRES_PASSWORD = "disposable"
 BACKEND_HOST = "folio-backend.svc.test"
 BACKEND_ORIGIN = f"https://{BACKEND_HOST}"
 # The browser container's control network has a route out; the lane's own does
-# not. Chromium resolves only the names the lane's front serves, so no page a
-# test loads can reach anything outside the lane.
-BROWSER_RESOLVER_RULES = "MAP * ~NOTFOUND, EXCLUDE *.svc.test"
+# not. Chromium sends every request but those to the names the lane's front
+# serves to a proxy nothing listens on, so no page a test loads can reach
+# anything outside the lane. A default Playwright server honours a client's
+# proxy, and lets no client choose Chromium's arguments.
+BROWSER_PROXY = {"server": "http://127.0.0.1:9", "bypass": "*.svc.test"}
 
 
 @dataclass(frozen=True)
@@ -155,9 +157,9 @@ def create_databases(lane: ComposeLane) -> None:
 
 def browser_endpoint(lane: ComposeLane) -> str:
     """The Playwright server's address on the runner, once it accepts
-    connections, asking for a Chromium that resolves only the lane's names."""
+    connections, asking for a Chromium that reaches only the lane's names."""
     published = lane.checked(lane.compose("port", "playwright", "3000"), "find Playwright")
-    options = json.dumps({"args": [f"--host-resolver-rules={BROWSER_RESOLVER_RULES}"]})
+    options = json.dumps({"proxy": BROWSER_PROXY})
     endpoint = f"ws://{published}/?launch-options={quote(options, safe='')}"
     deadline = time.monotonic() + 60
     with sync_playwright() as playwright:

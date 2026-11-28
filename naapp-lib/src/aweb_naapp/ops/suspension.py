@@ -21,29 +21,40 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from aweb_naapp.ops.render import (
     COMMIT_RE,
     DEPLOY_RE,
+    FAILURE_STATUSES,
     OpsError,
     ProductionConfig,
     ReadBack,
+    RenderAnswerLost,
+    RenderAPIError,
     RenderClient,
+    api_failure,
     app_identity,
     commit_ill_typed,
     current_live,
     definite_refusal,
     deploy_commit,
     deploy_status,
+    iso,
+    log_summary,
     probe,
     read_branch_tip,
     require_commit,
+    require_deploy,
+    require_deploy_id,
+    require_rollback_artifact,
     safe_deploy,
     safe_service,
     send,
     service_urls,
+    text,
     token,
     validate_service,
 )
@@ -273,4 +284,125 @@ def resume(
         ],
         "app": app,
         "discarded_reads": reads.summary(),
+    }
+
+
+DEPLOY_TRIGGERS = {
+    "api", "blueprint_sync", "deploy_hook", "deployed_by_render", "manual", "other",
+    "new_commit", "rollback", "service_resumed", "service_updated",
+}
+# Build-log lines are counted from a little before the POST, so a clock difference
+# with Render cannot hide a build; a build that finished just before would only
+# make the count err towards "built".
+BUILD_LOG_LEAD = timedelta(minutes=1)
+
+
+def _bound_deploy(
+    reads: ReadBack, client: RenderClient, config: ProductionConfig, deploy_id: str
+) -> dict[str, Any] | None:
+    deploy = reads.read(lambda: client.deploy_by_id(config.service_id, deploy_id))
+    if deploy is None:
+        return None
+    if deploy.get("id") != deploy_id or deploy_status(deploy) is None or commit_ill_typed(deploy):
+        reads.discard({"unusable": "the answer names another deploy or has an ill-typed field"})
+        return None
+    return deploy
+
+
+def rollback_suspended(
+    client: RenderClient,
+    config: ProductionConfig,
+    *,
+    rollback_deploy_id: str,
+    rollback_commit: str,
+    current_deploy_id: str,
+    current_commit: str,
+    timeout_seconds: float = 900,
+    interval_seconds: float = 10.0,
+    sleep: Callable[[float], None] = time.sleep,
+) -> dict[str, Any]:
+    """Roll back to an earlier deploy's artifact on a service that may be suspended,
+    and observe what Render does: the new deploy's trigger and commit, whether a
+    build ran (the service's build-log lines since just before the request), and
+    whether the service is still suspended. Nothing is assumed about any of them.
+
+    Preflight failures stop the command before anything is sent; the request is
+    sent once; read-back follows the #74 rule, bound to the created deploy."""
+    require_deploy_id(rollback_deploy_id, "rollback deploy ID")
+    require_commit(rollback_commit, "rollback commit")
+    require_deploy_id(current_deploy_id, "current live deploy ID")
+    require_commit(current_commit, "current live commit")
+    if current_deploy_id == rollback_deploy_id:
+        raise OpsError("current live deploy and rollback artifact must be different")
+    service = client.service(config.service_id)
+    validate_service(service, config, suspended=None)
+    owner_id = service.get("ownerId")
+    if not isinstance(owner_id, str) or not owner_id:
+        raise OpsError("Render service has no ownerId to read build logs with")
+    live = current_live(client.deploys(config.service_id))
+    require_deploy(live, deploy_id=current_deploy_id, commit=current_commit)
+    target = client.deploy_by_id(config.service_id, rollback_deploy_id)
+    require_rollback_artifact(target, deploy_id=rollback_deploy_id, commit=rollback_commit)
+    result: dict[str, Any] = {
+        "target": safe_deploy(target),
+        "suspended_before": safe_service(service)["suspended"],
+    }
+    log_start = iso(datetime.now(UTC) - BUILD_LOG_LEAD)
+    try:
+        created = client.rollback(config.service_id, rollback_deploy_id)
+    except RenderAPIError as exc:
+        if 400 <= exc.status < 500:
+            return {**result, "outcome": "refused", "request": api_failure(exc)}
+        return {**result, **_indeterminate_rollback(config, api_failure(exc))}
+    except RenderAnswerLost as exc:
+        return {**result, **_indeterminate_rollback(config, api_failure(exc))}
+    created_id = token(created.get("id"), DEPLOY_RE)
+    if created_id is None:
+        unusable = {"unusable": "the answer has no valid deploy ID"}
+        return {**result, **_indeterminate_rollback(config, unusable)}
+    result["request"] = "sent"
+    reads = ReadBack()
+    deploy = created
+    if deploy_commit(created) != rollback_commit:
+        outcome = "rollback_mismatch"
+    else:
+        deadline = time.monotonic() + timeout_seconds
+        while True:
+            observed = _bound_deploy(reads, client, config, created_id)
+            if observed is not None:
+                deploy = observed
+            status = deploy_status(deploy)
+            if status == "live":
+                outcome = "rolled_back"
+                break
+            if status in FAILURE_STATUSES or status == "deactivated":
+                outcome = "rollback_failed"
+                break
+            if time.monotonic() >= deadline:
+                outcome = "rollback_unconfirmed"
+                break
+            sleep(interval_seconds)
+    after = _pinned_service(reads, client, config)
+    trigger = text(deploy.get("trigger")) or text(created.get("trigger"))
+    return {
+        **result,
+        "outcome": outcome,
+        "rollback_deploy": {**safe_deploy(deploy), "id": created_id},
+        "trigger": trigger if trigger in DEPLOY_TRIGGERS else None,
+        "suspended_after": safe_service(after)["suspended"] if after is not None else None,
+        "build_log": log_summary(
+            client, owner_id, config.service_id, start_time=log_start, log_type="build"
+        ),
+        "discarded_reads": reads.summary(),
+    }
+
+
+def _indeterminate_rollback(config: ProductionConfig, failure: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "outcome": "rollback_indeterminate",
+        "request": failure,
+        "next_step": (
+            "Render may have started the rollback. Do not send it again until you list the "
+            f"service's deploys (GET /services/{config.service_id}/deploys) and find none newer."
+        ),
     }

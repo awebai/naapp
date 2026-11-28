@@ -87,6 +87,11 @@ class FakeRender:
     # (method, path suffix) whose connection is dropped without an answer.
     drop_connection: tuple[str, str] | None = None
     _cancel_pending: int | None = None
+    # A rollback on a suspended service: whether it lifts the suspension, and how
+    # many build-log lines it produces.
+    rollback_resumes: bool = False
+    rollback_build_lines: int = 0
+    build_logs: list[str] = field(default_factory=list)
     _counter: int = 0
     _pending_suspend: tuple[str, int] | None = None
 
@@ -175,7 +180,12 @@ class FakeRender:
             target = self._find(str(body["deployId"]))
             if target is None:
                 return 404, {}
-            return 201, self._create(target["commit"]["id"])
+            created = self._create(target["commit"]["id"])
+            created["trigger"] = "rollback"
+            if self.rollback_resumes:
+                self._pending_suspend = ("not_suspended", 0)
+            self.build_logs.extend(f"building line {n}" for n in range(self.rollback_build_lines))
+            return 201, created
         return 404, {}
 
     def _advance_suspension(self) -> None:
@@ -201,6 +211,15 @@ class FakeRender:
     def _logs(self, path: str) -> dict[str, Any]:
         query = parse_qs(urlsplit(path).query)
         assert query["ownerId"] == [OWNER_ID]
+        if query["resource"] == [SERVICE_ID]:
+            assert query["type"] == ["build"]
+            return {
+                "hasMore": False, "nextStartTime": None, "nextEndTime": None,
+                "logs": [
+                    {"id": f"b-{n}", "message": line, "timestamp": "2026-11-28T10:00:01Z", "labels": []}
+                    for n, line in enumerate(self.build_logs)
+                ],
+            }
         assert query["resource"] == [JOB_ID]
         if self.log_reads_before_lines > 0:
             self.log_reads_before_lines -= 1
@@ -2238,3 +2257,168 @@ def test_resume_fails_closed_when_the_remote_cannot_be_read(fake, checkout) -> N
 def test_the_cli_resume_target_names_the_repository_root() -> None:
     cli = ops_cli.parser().parse_args(["resume", "--repo-root", "/x", "--commit", LIVE_COMMIT])
     assert cli.repo_root == "/x"
+
+
+# (d): a reviewed rollback on a suspended service (naapps 8c0a4439).
+
+
+def _rollback_suspended(client, config, **kwargs):
+    kwargs.setdefault("timeout_seconds", 10)
+    kwargs.setdefault("interval_seconds", 0)
+    return suspension.rollback_suspended(
+        client, config, rollback_deploy_id=EARLIER_DEPLOY, rollback_commit=EARLIER_COMMIT,
+        current_deploy_id=LIVE_DEPLOY, current_commit=LIVE_COMMIT, **kwargs,
+    )
+
+
+def test_a_rollback_on_a_suspended_service_reads_back_trigger_commit_build_and_suspension(fake) -> None:
+    state, config, client = _ready(fake)
+    _suspended(state)
+
+    result = _rollback_suspended(client, config)
+
+    assert state.posts() == [(f"/v1/services/{SERVICE_ID}/rollback", {"deployId": EARLIER_DEPLOY})]
+    assert result["outcome"] == "rolled_back"
+    assert result["target"]["commit"] == EARLIER_COMMIT
+    assert result["rollback_deploy"]["commit"] == EARLIER_COMMIT
+    assert result["rollback_deploy"]["status"] == "live"
+    assert result["trigger"] == "rollback"
+    assert result["build_log"]["lines"] == 0
+    assert result["suspended_before"] == "suspended"
+    assert result["suspended_after"] == "suspended"
+    assert ops_cli.exit_status(result) == 0
+
+
+def test_a_rollback_that_lifts_the_suspension_says_so(fake) -> None:
+    state, config, client = _ready(fake)
+    _suspended(state)
+    state.rollback_resumes = True
+
+    result = _rollback_suspended(client, config)
+
+    assert result["suspended_after"] == "not_suspended"
+
+
+def test_a_rollback_that_builds_reports_its_build_lines(fake) -> None:
+    state, config, client = _ready(fake)
+    _suspended(state)
+    state.rollback_build_lines = 3
+
+    result = _rollback_suspended(client, config)
+
+    assert result["build_log"]["lines"] == 3
+    assert "building line" not in json.dumps(result)
+
+
+def test_the_ordinary_rollback_still_refuses_a_suspended_service(fake) -> None:
+    state, config, client = _ready(fake)
+    _suspended(state)
+    with pytest.raises(OpsError, match="suspended"):
+        render.rollback(
+            client, config, rollback_deploy_id=EARLIER_DEPLOY, rollback_commit=EARLIER_COMMIT,
+            current_deploy_id=LIVE_DEPLOY, current_commit=LIVE_COMMIT, timeout_seconds=10, interval_seconds=0,
+        )
+    assert state.posts() == []
+
+
+def test_a_suspended_rollback_refuses_a_target_whose_commit_differs_before_sending(fake) -> None:
+    state, config, client = _ready(fake)
+    _suspended(state)
+    with pytest.raises(OpsError, match="approved artifact"):
+        suspension.rollback_suspended(
+            client, config, rollback_deploy_id=EARLIER_DEPLOY, rollback_commit="e" * 40,
+            current_deploy_id=LIVE_DEPLOY, current_commit=LIVE_COMMIT, timeout_seconds=10, interval_seconds=0,
+        )
+    assert state.posts() == []
+
+
+def test_a_suspended_rollback_render_refuses_is_reported_refused(fake) -> None:
+    state, config, client = _ready(fake)
+    _suspended(state)
+    state.unavailable = {("POST", "/rollback"): 1}
+    state.unavailable_status = 409
+
+    result = _rollback_suspended(client, config)
+
+    assert result["outcome"] == "refused"
+    assert result["request"] == {"http_status": 409}
+    assert ops_cli.exit_status(result) == 3
+
+
+def test_a_suspended_rollback_whose_answer_is_lost_is_indeterminate(fake) -> None:
+    state, config, client = _ready(fake)
+    _suspended(state)
+    state.unavailable = {("POST", "/rollback"): 1}
+
+    result = _rollback_suspended(client, config)
+
+    assert result["outcome"] == "rollback_indeterminate"
+    assert "list the service's deploys" in result["next_step"]
+    assert sum(1 for path, _ in state.posts() if path.endswith("/rollback")) == 1
+
+
+def test_a_suspended_rollback_created_for_another_commit_is_reported(fake) -> None:
+    state, config, client = _ready(fake)
+    _suspended(state)
+
+    def other_commit(method, path, sent):
+        status, payload = sent
+        if method == "POST" and path.endswith("/rollback"):
+            return status, {**payload, "commit": {"id": "f" * 40}}
+        return sent
+
+    _rewrite(state, other_commit)
+
+    result = _rollback_suspended(client, config)
+
+    assert result["outcome"] == "rollback_mismatch"
+    assert result["rollback_deploy"]["id"] == "dep-new0001"
+
+
+def test_a_suspended_rollback_sets_aside_failed_reads_and_keeps_the_created_id(fake) -> None:
+    state, config, client = _ready(fake)
+    _suspended(state)
+    state.unavailable = {("GET", "/deploys/dep-new0001"): 10_000}
+
+    result = _rollback_suspended(client, config, timeout_seconds=0.2, interval_seconds=0.05)
+
+    assert result["outcome"] == "rollback_unconfirmed"
+    assert result["rollback_deploy"]["id"] == "dep-new0001"
+    assert result["discarded_reads"]["last"] == {"http_status": 503}
+
+
+def test_a_suspended_rollback_keeps_its_outcome_when_the_build_log_cannot_be_read(fake) -> None:
+    state, config, client = _ready(fake)
+    _suspended(state)
+    state.unavailable = {("GET", "/v1/logs"): 10_000}
+
+    result = _rollback_suspended(client, config)
+
+    assert result["outcome"] == "rolled_back"
+    assert "unavailable" in result["build_log"]
+
+
+def test_the_cli_rollback_opts_into_a_suspended_service_only_explicitly(monkeypatch) -> None:
+    monkeypatch.delenv("ALLOW_SUSPENDED", raising=False)
+    assert ops_cli.parser().parse_args(["rollback"]).allow_suspended is False
+    monkeypatch.setenv("ALLOW_SUSPENDED", "1")
+    assert ops_cli.parser().parse_args(["rollback"]).allow_suspended is True
+
+
+def test_a_suspended_rollback_sets_aside_a_read_naming_another_deploy(fake) -> None:
+    state, config, client = _ready(fake)
+    _suspended(state)
+    remaining = [2]
+
+    def other_deploy(method, path, sent):
+        if method == "GET" and path.endswith("/deploys/dep-new0001") and remaining[0] > 0:
+            remaining[0] -= 1
+            return 200, {"id": "dep-other0001", "status": "live", "commit": {"id": EARLIER_COMMIT}}
+        return sent
+
+    _rewrite(state, other_deploy)
+
+    result = _rollback_suspended(client, config)
+
+    assert result["outcome"] == "rolled_back"
+    assert result["discarded_reads"]["count"] == 2

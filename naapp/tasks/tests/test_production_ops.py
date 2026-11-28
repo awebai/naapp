@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 from aweb_naapp.ops.jobs import JobAllowlist
-from aweb_naapp.ops.render import ProductionConfig, canonical_git_repo
+from aweb_naapp.ops.render import OpsError, ProductionConfig, canonical_git_repo
 
 _TASKS_ROOT = Path(__file__).resolve().parents[1]
 _REPO_ROOT = _TASKS_ROOT.parents[1]
@@ -62,10 +62,29 @@ def _image_python() -> str:
     return f"{match.group(1)}/bin/python"
 
 
-def test_the_one_off_jobs_are_exactly_the_reviewed_board_move_help() -> None:
+def test_the_one_off_jobs_are_exactly_the_reviewed_board_move_jobs() -> None:
     allowlist = JobAllowlist.load(_TASKS_ROOT / "ops" / "one-off-jobs.json")
+    installation = "0b5e8a4c-6a1f-4d2e-9c3b-7f8e1d2a3b4c"
 
-    assert sorted(allowlist.jobs) == ["board-move-help"]
+    assert sorted(allowlist.jobs) == ["board-move-help", "board-move-list-live"]
     assert allowlist.argv("board-move-help", {}) == [
         _image_python(), "-m", "aweb_tasks.board_move", "--help",
     ]
+    # The rollback compare, with the installation id from the approved listing.
+    assert allowlist.argv("board-move-list-live", {"installation_id": installation}) == [
+        _image_python(), "-m", "aweb_tasks.board_move", "list-live", "--installation-id", installation,
+    ]
+
+
+@pytest.mark.parametrize("args", [
+    pytest.param({"installation_id": "not-a-uuid"}, id="not a uuid"),
+    pytest.param({"installation_id": "0b5e8a4c-6a1f-4d2e-9c3b-7f8e1d2a3b4c; true"}, id="a shell suffix"),
+    pytest.param({}, id="no installation id"),
+    pytest.param({"installation_id": "0b5e8a4c-6a1f-4d2e-9c3b-7f8e1d2a3b4c", "platform_roles": "x"},
+                 id="a slot the job does not take"),
+])
+def test_the_list_live_job_refuses_anything_but_one_installation_uuid(args: dict[str, str]) -> None:
+    allowlist = JobAllowlist.load(_TASKS_ROOT / "ops" / "one-off-jobs.json")
+
+    with pytest.raises(OpsError):
+        allowlist.argv("board-move-list-live", args)

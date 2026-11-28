@@ -41,6 +41,7 @@ from pgdbm.core import TransactionManager
 
 from aweb_secrets import derived_lineage, records
 from aweb_secrets.admission import Admission as UseAdmitted
+from aweb_secrets.approval_integrity import ApprovalDecisionCheck
 from aweb_secrets.approvers import approvers_for_secrets
 from aweb_secrets.derived_capture import DEFAULT_MAX_TTL_S
 from aweb_secrets.owners import OwnerDirectory, approver_scope, is_owner_scope, owner_scope
@@ -426,6 +427,7 @@ async def admit_approved_use(
     intent_id: str,
     dispatch_id: uuid.UUID,
     max_ttl_s: int = DEFAULT_MAX_TTL_S,
+    check_decision: ApprovalDecisionCheck | None = None,
 ) -> UseAdmission:
     """Admit the approved use's one dispatch, in the caller's transaction.
 
@@ -435,7 +437,8 @@ async def admit_approved_use(
     an already admitted dispatch. A changed grant, policy or approver voids
     any approval that has not yet been dispatched. Caller holds the installation
     fence and any role hold first; ancestry, grants, covering records, then B2
-    are locked in that order. max_ttl_s is the deployment's current derived cap."""
+    are locked in that order. max_ttl_s is the deployment's current derived cap.
+    Verify any configured decision evidence with the B2 row held before admitting."""
     link = await tx.fetch_one(
         "SELECT * FROM {{tables.use_approvals}} WHERE intent_id = $1 FOR UPDATE", intent_id
     )
@@ -508,6 +511,12 @@ async def admit_approved_use(
         if refusal is not None:
             await _void(tx, approvals, approval_id, refusal)
             return UseAdmission(admission=None, refusal=refusal)
+        if (
+            check_decision is not None
+            and approval.state in (ApprovalState.APPROVED, ApprovalState.CONSUMED)
+            and approval.revoked_at is None
+        ):
+            await check_decision(tx, approval)
         # B2 awaits its own policy/decider/dispatch reads. Its consumption,
         # outcome and audit writes remain tentative until ancestry is checked
         # after that work; expiry rolls them back before the outer tx voids.

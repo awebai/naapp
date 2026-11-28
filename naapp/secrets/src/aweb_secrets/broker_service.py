@@ -51,13 +51,23 @@ from aweb_naapp.runtime.installation import (
     InstallationFence,
     InstallationRefused,
 )
+from aweb_naapp.runtime.passkeys import Passkeys
 from aweb_naapp.runtime.team_auth import Principal
 from pgdbm import AsyncDatabaseManager
 from pgdbm.core import TransactionManager
 
 from aweb_secrets import derived_lineage, tool_results
 from aweb_secrets.admission import Admission, AdmissionRefused, admit_use
-from aweb_secrets.authority_integrity import AuthorityIntegrityKey
+from aweb_secrets.approval_integrity import (
+    approval_effect_body,
+    publish_approval_effect,
+    require_approval_decision,
+)
+from aweb_secrets.authority_integrity import (
+    AuthorityEvidenceInvalid,
+    AuthorityIntegrityKey,
+    AuthorityRecords,
+)
 from aweb_secrets.broker import BrokerInspectionCancelled, broker_operation
 from aweb_secrets.broker_audit import (
     BrokerAudit,
@@ -136,6 +146,11 @@ class _PublicationFence:
         self._tx: TransactionManager | None = None
         self._approval: PreparedDispatch | None = None
         self._retry_deadline: datetime | None = None
+        self._approval_records = (
+            AuthorityRecords(service._integrity_key, use.admission.installation)
+            if use.admission.approval_required and service._integrity_key is not None
+            else None
+        )
         self.may_send = True
         self.refusal: str | None = None
         self.authority = (
@@ -176,6 +191,7 @@ class _PublicationFence:
                 intent_id=self.use.admission.intent_id,
                 dispatch_id=self.use.dispatch_id,
                 max_ttl_s=self.service._derived_max_ttl_s,
+                check_decision=self._check_decision if self._approval_records is not None else None,
             )
             if admitted.admission is None:
                 self.refusal = admitted.refusal or "approval_revoked"
@@ -202,6 +218,25 @@ class _PublicationFence:
             await self._audit_available(tx)
         self._tx = tx
 
+    async def _check_decision(self, tx: TransactionManager, approval: Approval) -> None:
+        assert self._approval_records is not None and self.service._approval_passkeys is not None
+        try:
+            await require_approval_decision(
+                tx, self._approval_records, self.service._approval_passkeys, approval
+            )
+            await self._approval_records.require(
+                tx,
+                "approval_effect",
+                (approval.approval_id,),
+                approval_effect_body(
+                    approval,
+                    dispatch_id=str(self.use.dispatch_id),
+                    prepared_sha256=self.use.inputs.request.request_sha256.hex(),
+                ),
+            )
+        except AuthorityEvidenceInvalid as refused:
+            raise AdmissionRefused(refused.code, 503) from None
+
     async def _audit_available(self, tx: TransactionManager) -> None:
         scope = self.use.admission.installation
         await self.service._producer(
@@ -224,6 +259,11 @@ class _PublicationFence:
         if self._approval is not None:
             approvals, _ = self.service._approval_services()
             await approvals.check_dispatch(tx, self._approval)
+            if self._approval_records is not None:
+                decision = await approvals.get(self._approval.approval_id, tx=tx)
+                if decision is None:
+                    raise AdmissionRefused(AuthorityEvidenceInvalid.code, 503)
+                await self._check_decision(tx, decision)
         # F6/forest/window are checked after the B2 awaits. The aggregate
         # approval deadline below is sampled after that final awaited read.
         await self.broker.check(tx, dispatch)
@@ -270,6 +310,7 @@ class BrokerRequests:
         reconciler: BackendReconciler | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         integrity_key: AuthorityIntegrityKey | None = None,
+        approval_passkeys: Passkeys | None = None,
     ) -> None:
         if not isinstance(response_key, ResponseKey):
             raise ValueError("broker requests require the independent response key")
@@ -277,6 +318,8 @@ class BrokerRequests:
             raise ValueError("approvals and their dispatch authority must be composed together")
         if (approvals is None) != (use_audit is None):
             raise ValueError("approvals require their shared use lifecycle audit branch")
+        if integrity_key is not None and approvals is not None and approval_passkeys is None:
+            raise ValueError("approval integrity requires the passkey evidence service")
         if (
             min(max_backlog_age, max_dispatch, sweep_margin) <= timedelta(0)
             or type(derived_max_ttl_s) is not int
@@ -309,6 +352,7 @@ class BrokerRequests:
         self._status = UseStatus(db, fence=fence, approvals=approvals)
         self._use_audit = use_audit
         self._integrity_key = integrity_key
+        self._approval_passkeys = approval_passkeys
 
     def _approval_services(
         self,
@@ -575,6 +619,17 @@ class BrokerRequests:
                                     reason=inputs.reason,
                                     max_ttl_s=self._derived_max_ttl_s,
                                 )
+                            if self._integrity_key is not None:
+                                try:
+                                    await publish_approval_effect(
+                                        attempt,
+                                        AuthorityRecords(self._integrity_key, scope),
+                                        pending.pending.approval,
+                                        dispatch_id=str(dispatch_id),
+                                        prepared_sha256=inputs.request.request_sha256.hex(),
+                                    )
+                                except AuthorityEvidenceInvalid as exc:
+                                    raise AdmissionRefused(exc.code, 503) from None
                         # Deferred context FK permits B2 mint/audit before any
                         # S3 row lock. S3 always follows the complete B2 phase.
                         await self._machine(view).create(

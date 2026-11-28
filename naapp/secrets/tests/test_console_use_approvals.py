@@ -2,6 +2,7 @@
 
 from contextlib import asynccontextmanager
 from copy import deepcopy
+from hashlib import sha256
 
 import httpx
 import pytest
@@ -11,6 +12,8 @@ from aweb_naapp.runtime.origins import split_origins
 from aweb_naapp_testing.owner_acts import INSTALLATION_ID
 from fastapi import FastAPI
 
+from aweb_secrets.approval_integrity import require_approval_decision
+from aweb_secrets.authority_integrity import AuthorityIntegrityKey, AuthorityRecords
 from aweb_secrets.console import OwnerConsole, owner_console_router
 from aweb_secrets.console_ui import console_ui_router
 from aweb_secrets.console_use_approvals import (
@@ -18,6 +21,7 @@ from aweb_secrets.console_use_approvals import (
     console_run_approvals_router,
     console_use_approvals_router,
 )
+from aweb_secrets.revisions import bump_config_revision
 from tests.console_home import no_banner
 from tests.console_use_world import audit_for, mint
 from tests.human_owner import fixture_member_admission
@@ -33,7 +37,9 @@ from tests.test_use_audit import targets
 uses = _uses
 
 
-async def application(uses, *, origin=ORIGIN, agent_origin=API, registration_view=None):
+async def application(
+    uses, *, origin=ORIGIN, agent_origin=API, registration_view=None, integrity_key=None
+):
     w = uses.world
     await apply_console_migrations(w.db)
 
@@ -74,6 +80,7 @@ async def application(uses, *, origin=ORIGIN, agent_origin=API, registration_vie
         approvals=uses.approvals,
         use_audit=audit,
         registration_view=registration_view or registrations,
+        integrity_key=integrity_key,
     )
     app.include_router(console_use_approvals_router(services=services))
     app.include_router(console_run_approvals_router(services=services))
@@ -81,8 +88,10 @@ async def application(uses, *, origin=ORIGIN, agent_origin=API, registration_vie
 
 
 @asynccontextmanager
-async def clients(uses, *, registration_view=None):
-    app = await application(uses, registration_view=registration_view)
+async def clients(uses, *, registration_view=None, integrity_key=None):
+    app = await application(
+        uses, registration_view=registration_view, integrity_key=integrity_key
+    )
     async with (
         httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=ORIGIN) as human,
         httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=API) as agent,
@@ -99,6 +108,61 @@ async def pending_use(uses):
     assert actual_id == approval_id
     [candidate] = (await uses.approvals.get(approval_id)).candidates
     return approval_id, token, candidate.scope
+
+
+async def test_decision_evidence_requires_an_authenticated_credential(uses):
+    w = uses.world
+    approval_id, token, scope = await pending_use(uses)
+    key = AuthorityIntegrityKey(b"\x01" * 32)
+    authority = AuthorityRecords(key, w.admitted)
+    async with clients(uses, integrity_key=key) as (human, _):
+        headers = await sign_in(w, human, scope, "finance@acme.com")
+
+        async def decide():
+            options = await human.post(
+                "/use-approvals/decision-options",
+                json={"token": token, "decision": "approve"},
+                headers=headers,
+            )
+            assert options.status_code == 200
+            return await human.post(
+                "/use-approvals/decide",
+                json={
+                    "token": token,
+                    "decision": "approve",
+                    "assertion": w.devices["finance@acme.com"].get(options.json()),
+                },
+                headers=headers,
+            )
+
+        refused = await decide()
+        assert refused.status_code == 503
+        pending = await uses.approvals.get(approval_id)
+        assert pending.state is ApprovalState.PENDING
+        [candidate] = pending.candidates
+        async with w.db.transaction() as tx:
+            [credential] = await tx.fetch_all(
+                "SELECT credential_id, public_key FROM {{tables.passkey_credentials}} WHERE subject=$1",
+                candidate.subject,
+            )
+            revision = await bump_config_revision(tx, INSTALLATION_ID, team_id=TEAM)
+            await authority.publish(
+                tx,
+                "passkey_credential",
+                (credential["credential_id"].hex(),),
+                {
+                    "scope": scope,
+                    "subject": candidate.subject,
+                    "public_key_sha256": sha256(credential["public_key"]).hexdigest(),
+                },
+                revision=revision,
+            )
+        accepted = await decide()
+        assert accepted.status_code == 200
+    async with w.db.transaction() as tx:
+        approval = await uses.approvals.get(approval_id, tx=tx)
+        assert approval.state is ApprovalState.APPROVED
+        await require_approval_decision(tx, authority, w.passkeys, approval)
 
 
 @pytest.mark.parametrize("decision", ["approve", "reject"])

@@ -52,6 +52,12 @@ from pgdbm.core import TransactionManager
 
 from aweb_secrets import jobs, records, run_pin_store, runners, tool_results
 from aweb_secrets.admission import IDEMPOTENCY_RETENTION, AdmissionRefused, _charges, mint_intent_id
+from aweb_secrets.approval_integrity import publish_approval_effect
+from aweb_secrets.authority_integrity import (
+    AuthorityEvidenceInvalid,
+    AuthorityIntegrityKey,
+    AuthorityRecords,
+)
 from aweb_secrets.broker_audit import mint_refusal_ref, record_use_refusal
 from aweb_secrets.containment_state import ContainmentRefused, require_enabled
 from aweb_secrets.custody import (
@@ -162,7 +168,11 @@ class _RunFence:
     ) -> None:
         self.service, self.original, self.view, self.opened = service, original, view, opened
         self.authority = RunDispatchAuthority(
-            original=original, planner=service._planner, grant=grant, passkeys=service._passkeys
+            original=original,
+            planner=service._planner,
+            grant=grant,
+            passkeys=service._passkeys,
+            integrity_key=service._integrity_key,
         )
         self._tx: TransactionManager | None = None
         self._checks: tuple[PreparedDispatch, ...] = ()
@@ -252,6 +262,7 @@ class RunDispatch:
         derived_max_ttl_s: int,
         internal_destinations: InternalDestinations,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        integrity_key: AuthorityIntegrityKey | None = None,
     ) -> None:
         if (
             not isinstance(response_key, ResponseKey)
@@ -271,6 +282,7 @@ class RunDispatch:
         )
         self._origin, self._producer, self._registration_view = origin, producer, registration_view
         self._approvals, self._use_audit, self._passkeys = approvals, use_audit, passkeys
+        self._integrity_key = integrity_key
         self.status = RunStatus(approvals=approvals, use_audit=use_audit)
         self._max_backlog_age, self._assignment_ttl = max_backlog_age, assignment_ttl
         self._sweep_margin, self._claim_wait, self._clock = sweep_margin, claim_wait, clock
@@ -509,13 +521,19 @@ class RunDispatch:
                     planner=self._planner,
                     grant=auth.grant,
                     passkeys=self._passkeys,
+                    integrity_key=self._integrity_key,
                 )
                 original_approvals = await self._use_audit.dispatch_approvals(
                     tx, original.dispatch_id
                 )
                 await authority.prepare(tx, original_approvals)
                 admitted = await admit_run_approvals(
-                    tx, self._approvals, prepared=authority.prepared
+                    tx,
+                    self._approvals,
+                    prepared=authority.prepared,
+                    check_decision=(
+                        authority.check_decision if self._integrity_key is not None else None
+                    ),
                 )
                 if admitted.refusal is not None:
                     if admitted.refusal in _CLOSING:
@@ -587,6 +605,21 @@ class RunDispatch:
                         principal=auth.principal,
                         reason=inputs.reason,
                     )
+                if self._integrity_key is not None:
+                    authority_records = AuthorityRecords(self._integrity_key, scope)
+                    for item in pending:
+                        if item.pending is not None:
+                            try:
+                                await publish_approval_effect(
+                                    tx,
+                                    authority_records,
+                                    item.pending.approval,
+                                    dispatch_id=str(dispatch_id),
+                                    prepared_sha256=prepared.plan.digest,
+                                    slot=item.ordinal,
+                                )
+                            except AuthorityEvidenceInvalid as exc:
+                                raise AdmissionRefused(exc.code, 503) from None
                 original = await original_run(tx, dispatch_id)
                 if original is None:
                     raise UseAuditUnavailable()

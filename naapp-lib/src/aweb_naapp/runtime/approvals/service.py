@@ -22,7 +22,7 @@ import hashlib
 import json
 import logging
 import uuid
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import AsyncExitStack
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -757,6 +757,7 @@ class Approvals:
         subject: str | None = None,
         tx: TransactionManager | None = None,
         fence: ApprovalDecisionFence | None = None,
+        publish_decision: Callable[[TransactionManager, Approval], Awaitable[None]] | None = None,
     ) -> Approval:
         """Record one candidate's verified decision; the first decision is the
         only one. A link presentation uses its link and revokes every other
@@ -770,8 +771,11 @@ class Approvals:
         decision/audit in the same effect transaction. No owned transaction is
         acquired across the verifier's separate checkout. A final refusal
         rolls back the decision/audit, even when a caller catches it in tx;
-        the fresh assertion stays spent.
+        the fresh assertion stays spent. The publisher receives the freshly
+        verified decision in that same savepoint, before the final fence.
         """
+        if publish_decision is not None and fence is None:
+            raise ValueError("decision publication requires an effect fence")
         approval, candidate, link_id = await self._presented(
             await self._store.get(approval_id),
             link_token,
@@ -802,11 +806,39 @@ class Approvals:
                 # whatever the approval's state, never revealing the decision.
                 await self._usable_link(link_token, tx=locked.transaction)
             current = self._check_pending(locked.approval)
+            # Authentication covered the original request, policy and candidate.
+            # Keep that binding through the wait for the effect lock.
+            if (
+                current.approval_id,
+                current.request_ref,
+                current.request_sha256,
+                current.policy_ref,
+                current.policy_version,
+                current.requested_by,
+                current.presentation_kind,
+                current.presentation_ref,
+                current.expires_at,
+            ) != (
+                approval.approval_id,
+                approval.request_ref,
+                approval.request_sha256,
+                approval.policy_ref,
+                approval.policy_version,
+                approval.requested_by,
+                approval.presentation_kind,
+                approval.presentation_ref,
+                approval.expires_at,
+            ):
+                raise ApprovalRefused(Refusal.REQUEST_MISMATCH)
             # Eligibility again under the lock: a retirement serialises with
             # this decision on the approval row, so one committed during the
             # ceremony is seen here.
             locked_candidate = current.candidate(candidate.subject)
-            if locked_candidate is None:
+            if locked_candidate is None or (
+                locked_candidate.scope,
+                locked_candidate.subject_type,
+                locked_candidate.principal_did,
+            ) != (candidate.scope, candidate.subject_type, candidate.principal_did):
                 raise ApprovalRefused(Refusal.APPROVER_MISMATCH)
             await self._check_candidate(
                 current,
@@ -834,6 +866,8 @@ class Approvals:
                 authenticator=decided_by.assurance.value,
                 evidence_ref=decided_by.evidence_ref,
             )
+            if publish_decision is not None:
+                await publish_decision(locked.transaction, decided)
             if fence is not None:
                 assert effect_tx is not None
                 await fence.check(effect_tx)

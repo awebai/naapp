@@ -17,7 +17,13 @@ from aweb_naapp.runtime.authorization import Grant
 from aweb_naapp.runtime.passkeys import Passkeys
 from pgdbm.core import TransactionManager
 
+from aweb_secrets.approval_integrity import approval_effect_body, require_approval_decision
 from aweb_secrets.approvers import approvers_for_secrets
+from aweb_secrets.authority_integrity import (
+    AuthorityEvidenceInvalid,
+    AuthorityIntegrityKey,
+    AuthorityRecords,
+)
 from aweb_secrets.containment_state import require_enabled
 from aweb_secrets.grant import is_secrets_role
 from aweb_secrets.owners import OWNER_ROLE, has_owner, hold_owner, is_owner_scope, owner_binding
@@ -33,13 +39,22 @@ if TYPE_CHECKING:
 
 class RunDispatchAuthority:
     def __init__(
-        self, *, original: OriginalRun, planner: RunPlanner, grant: Grant, passkeys: Passkeys
+        self,
+        *,
+        original: OriginalRun,
+        planner: RunPlanner,
+        grant: Grant,
+        passkeys: Passkeys,
+        integrity_key: AuthorityIntegrityKey | None = None,
     ) -> None:
         self._original, self._planner, self._grant, self._passkeys = (
             original,
             planner,
             grant,
             passkeys,
+        )
+        self._authority = (
+            None if integrity_key is None else AuthorityRecords(integrity_key, original.installation)
         )
         self.installation_fence = planner.fence.for_installation(original.installation)
         self._tx: TransactionManager | None = None
@@ -155,6 +170,26 @@ class RunDispatchAuthority:
         self._owners, self._slot_for, self._policy_for = owners, slots, policies
         self._current, self._prepared, self._tx, self._ids = current, prepared, tx, ids
 
+    async def check_decision(self, tx: TransactionManager, approval: Approval) -> None:
+        if self._authority is not None:
+            if self._tx is not tx or approval.approval_id not in self._ids:
+                raise UseAuditUnavailable()
+            try:
+                await require_approval_decision(tx, self._authority, self._passkeys, approval)
+                await self._authority.require(
+                    tx,
+                    "approval_effect",
+                    (approval.approval_id,),
+                    approval_effect_body(
+                        approval,
+                        dispatch_id=str(self._original.dispatch_id),
+                        prepared_sha256=self.prepared.plan.digest,
+                        slot=self._slot_for[approval.approval_id],
+                    ),
+                )
+            except AuthorityEvidenceInvalid:
+                raise UseAuditUnavailable() from None
+
     async def read(self, tx: TransactionManager, approval: Approval) -> DispatchAuthorityState:
         if (
             self._tx is not tx
@@ -163,6 +198,7 @@ class RunDispatchAuthority:
             or approval.policy_ref != self._policy_for[approval.approval_id]
         ):
             raise UseAuditUnavailable()
+        await self.check_decision(tx, approval)
         policy = await current_run_policy(tx, approval.policy_ref)
         decider = approval.decided_by
         current = False

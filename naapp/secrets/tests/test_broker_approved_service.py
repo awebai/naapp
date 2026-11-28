@@ -10,6 +10,7 @@ from aweb_naapp.dispatch import apply_dispatch_migrations
 from aweb_naapp.egress import InternalDestinations
 from aweb_naapp.hooks.commitment import CommitmentKey, Purpose, RequestBytes
 from aweb_naapp.hooks.producer import HookProducer, ServerProducer
+from aweb_naapp.roles import principal_key
 from aweb_naapp.runtime.approvals import (
     Approvals,
     ApprovalState,
@@ -22,6 +23,13 @@ from aweb_naapp.runtime.authorization import Authorization
 from fastapi import Request, Response
 
 from aweb_secrets import records
+from aweb_secrets.approval_integrity import approval_decision_body
+from aweb_secrets.authority_integrity import (
+    AuthorityEvidenceInvalid,
+    AuthorityIntegrityKey,
+    AuthorityRecords,
+    invalidate_authority,
+)
 from aweb_secrets.broker_service import BrokerRequests
 from aweb_secrets.custody import apply_custody_migrations, encode_value
 from aweb_secrets.custody.opening import UseSecretOpener
@@ -54,6 +62,7 @@ async def setup(
     sweep_margin=timedelta(seconds=5),
     availability=None,
     response_budget_bytes=None,
+    integrity_key=None,
 ):
     if owner:
         await install(uses, approvers=[f"owner:{ALICE.principal_did}"])
@@ -138,6 +147,27 @@ async def setup(
                 internal_destinations=InternalDestinations.ALLOWED,
             ),
         )
+        if integrity_key is not None:
+            secret_id = SECRET["secret_id"]
+            [grant] = await records.active_grants(
+                tx,
+                scope.installation_id,
+                secret_id,
+                principal_did=principal_key(REQUESTER).principal_did,
+                roles=[],
+            )
+            policy = await records.policy(tx, scope.installation_id, grant.policy_digest, team_id=TEAM)
+            [destination] = await records.destinations(tx, scope.installation_id, secret_id)
+            evidence = AuthorityRecords(integrity_key, scope)
+            for kind, identity, value in (
+                ("secret", (secret_id,), SECRET),
+                ("secret_state", (secret_id,), {"state": "active"}),
+                ("secret_version", (secret_id,), {"version": version}),
+                ("grant", (grant.grant_id,), grant.after),
+                ("policy", (policy.digest,), policy.body),
+                ("destination", (destination.destination_id,), destination.after),
+            ):
+                await evidence.publish(tx, kind, identity, value, revision=1)
     view = targets(uses.clock())
 
     async def registration_view(team_id):
@@ -170,6 +200,8 @@ async def setup(
         ),
         use_audit=audit,
         clock=uses.clock,
+        integrity_key=integrity_key,
+        approval_passkeys=uses.world.passkeys,
         **(
             {}
             if response_budget_bytes is None
@@ -189,6 +221,55 @@ async def setup(
         RequestBytes("POST", b"/v1/secrets/staging-api/requests", (b"application/json",), body),
     )
     return service, audit, view, submission
+
+
+@pytest.mark.parametrize("missing", ["approval_decision", "approval_effect", None])
+async def test_broker_consumes_only_after_verifying_decision_evidence(uses, tmp_path, missing):
+    key = AuthorityIntegrityKey(b"\x01" * 32)
+    w = uses.world
+    async with running_upstream(tmp_path) as upstream:
+        service, audit, view, submission = await setup(
+            uses, tmp_path, upstream, integrity_key=key
+        )
+        pending = await service.submit(secret=SECRET["ref"], submission=submission)
+        assert pending.status == 202 and pending.body["state"] == "awaiting_approval"
+        [(approval_id, token)] = w.inbox.links["finance@acme.com"]
+        challenge = await uses.approvals.challenge(
+            approval_id, Decision.APPROVE, Assurance.PASSKEY, link_token=token
+        )
+        with audit.prepared_view(view):
+            approval = await uses.approvals.decide(
+                approval_id,
+                Decision.APPROVE,
+                Assurance.PASSKEY,
+                w.devices["finance@acme.com"].get(dict(challenge)),
+                link_token=token,
+            )
+        if missing != "approval_decision":
+            evidence = AuthorityRecords(key, w.admitted)
+            async with w.db.transaction() as tx:
+                proof = await w.passkeys.retained_proof(approval.decided_by.evidence_ref, tx=tx)
+                await evidence.publish(
+                    tx,
+                    "approval_decision",
+                    (approval_id,),
+                    approval_decision_body(w.admitted, approval, proof),
+                    revision=1,
+                )
+                if missing == "approval_effect":
+                    await invalidate_authority(
+                        tx, w.admitted.installation_id, TEAM, missing, (approval_id,)
+                    )
+        dispatched = await service.submit(secret=SECRET["ref"], submission=submission)
+        current = await uses.approvals.get(approval_id)
+        if missing is None:
+            assert dispatched.status == 200 and dispatched.body["state"] == "completed"
+            assert current.consumed_operation_id is not None
+            assert upstream.paths == ["/bearer/echo"]
+        else:
+            assert (dispatched.status, dispatched.body["code"]) == (503, AuthorityEvidenceInvalid.code)
+            assert current.consumed_operation_id is None
+            assert upstream.paths == []
 
 
 @pytest.mark.parametrize(

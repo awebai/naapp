@@ -2,6 +2,9 @@
 # ruff: noqa: F811 -- pw is the imported real owner/passkey composition fixture.
 
 import asyncio
+from contextlib import asynccontextmanager
+from dataclasses import replace
+from datetime import timedelta
 
 import pytest
 
@@ -98,6 +101,36 @@ async def test_decision_prepares_and_checks_the_same_effect_transaction(pw, call
     assert fence.calls == ["prepare", "check"]
     assert decided.state is ApprovalState.APPROVED
     assert (await pw.approvals.get(approval.approval_id)).state is ApprovalState.APPROVED
+
+
+@pytest.mark.parametrize("changed", ["request_sha256", "requested_by", "expires_at"])
+async def test_decision_requires_the_verified_binding_after_locking(pw, monkeypatch, changed):
+    _, device = await enrol(pw)
+    approval = await mint(pw)
+    proof = await ceremony(pw, approval, device)
+    store = pw.approvals._store
+    real_locked = store.locked
+    observed = replace(
+        approval,
+        **{
+            changed: {
+                "request_sha256": "1" * 64,
+                "requested_by": "different-test-subject",
+                "expires_at": approval.expires_at + timedelta(seconds=1),
+            }[changed]
+        },
+    )
+
+    @asynccontextmanager
+    async def locked_with_other_binding(approval_id, tx=None):
+        async with real_locked(approval_id, tx) as locked:
+            assert locked.approval == approval
+            locked.approval = observed
+            yield locked
+
+    monkeypatch.setattr(store, "locked", locked_with_other_binding)
+    assert await refusal(decision(pw, approval, proof)) is Refusal.REQUEST_MISMATCH
+    assert (await pw.approvals.get(approval.approval_id)).state is ApprovalState.PENDING
 
 
 @pytest.mark.parametrize("caller_tx", [False, True], ids=["owned-tx", "caller-tx"])

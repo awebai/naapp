@@ -13,6 +13,7 @@ from collections.abc import Awaitable, Callable
 from contextlib import nullcontext
 from dataclasses import asdict
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlsplit
@@ -26,6 +27,12 @@ from aweb_naapp.runtime.approvals import Approvals, Assurance, Decision
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, Response
 
+from aweb_secrets.approval_integrity import publish_approval_decision
+from aweb_secrets.authority_integrity import (
+    AuthorityEvidenceInvalid,
+    AuthorityIntegrityKey,
+    AuthorityRecords,
+)
 from aweb_secrets.console import OwnerConsole, _body, _require_json, _text
 from aweb_secrets.console_approval_authority import ConsoleApprovalAuthority
 from aweb_secrets.console_changes import _errors
@@ -46,9 +53,11 @@ class ConsoleUseApprovals:
         approvals: Approvals,
         use_audit: UseApprovalAudit,
         registration_view: Callable[[str], Awaitable[RegistrationView | None]],
+        integrity_key: AuthorityIntegrityKey | None = None,
     ) -> None:
         self.console, self.approvals = console, approvals
         self.use_audit, self.registration_view = use_audit, registration_view
+        self._integrity_key = integrity_key
 
     async def _linked(self, token: str, kind: Kind):
         linked = await self.approvals.open_link(token)
@@ -146,6 +155,15 @@ class ConsoleUseApprovals:
             authority = ConsoleApprovalAuthority(
                 console=self.console, current=current, scope=admitted, require_owner=False
             )
+            publish = (
+                partial(
+                    publish_approval_decision,
+                    authority=AuthorityRecords(self._integrity_key, admitted),
+                    passkeys=self.console.passkeys,
+                )
+                if self._integrity_key is not None and decision is Decision.APPROVE
+                else None
+            )
             # The shared service verifies first and opens the effect transaction
             # afterward. The retained audit context performs no remote work.
             with prepared:
@@ -156,12 +174,13 @@ class ConsoleUseApprovals:
                     proof,
                     link_token=token,
                     fence=authority.for_decision(),
+                    publish_decision=publish,
                 )
         except asyncpg.LockNotAvailableError:
             # The effect transaction has rolled back. Contention is a bounded
             # refusal, never a reason to replay the mutation or expose SQL.
             raise HTTPException(503, "approval_busy") from None
-        except (UseAuditUnavailable, Refused) as refused:
+        except (AuthorityEvidenceInvalid, UseAuditUnavailable, Refused) as refused:
             # The transaction has rolled back; submitted details never become
             # an error message. Other database failures still propagate.
             raise HTTPException(503, refused.code) from None

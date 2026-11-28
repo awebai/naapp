@@ -13,6 +13,12 @@ import pytest
 from awid.signing import canonical_json_bytes
 
 from aweb_secrets import derived_lineage, records, run_approvals, use_approvals
+from aweb_secrets.approval_integrity import approval_decision_body, require_approval_decision
+from aweb_secrets.authority_integrity import (
+    AuthorityEvidenceInvalid,
+    AuthorityIntegrityKey,
+    AuthorityRecords,
+)
 from aweb_secrets.derived_grants import GrantSnapshot
 from aweb_secrets.derived_lineage import LineageNode
 from aweb_secrets.grant import GrantTemplate
@@ -244,6 +250,46 @@ async def admit(context, plan):
     async with context.world.db.transaction() as tx:
         prepared = await prepare(context, tx, plan)
         return await run_approvals.admit_run_approvals(tx, context.approvals, prepared=prepared)
+
+
+async def test_joint_admission_checks_all_decisions_before_consuming_any(uses):  # noqa: F811
+    plan = await plan_for(uses)
+    pending = await request(uses, plan)
+    for slot in pending:
+        await approve(uses, slot, "finance@acme.com")
+    w = uses.world
+    authority = AuthorityRecords(AuthorityIntegrityKey(b"\x01" * 32), w.admitted)
+
+    async def check_decision(tx, approval):
+        await require_approval_decision(tx, authority, w.passkeys, approval)
+
+    async with w.db.transaction() as tx:
+        prepared = await prepare(uses, tx, plan)
+        decisions = [await uses.approvals.get(slot.approval_id, tx=tx) for slot in pending]
+
+        async def publish(approval):
+            proof = await w.passkeys.retained_proof(approval.decided_by.evidence_ref, tx=tx)
+            await authority.publish(
+                tx,
+                "approval_decision",
+                (approval.approval_id,),
+                approval_decision_body(w.admitted, approval, proof),
+                revision=1,
+            )
+
+        await publish(decisions[0])
+        with pytest.raises(AuthorityEvidenceInvalid):
+            await run_approvals.admit_run_approvals(
+                tx, uses.approvals, prepared=prepared, check_decision=check_decision
+            )
+        for slot in pending:
+            decision = await uses.approvals.get(slot.approval_id, tx=tx)
+            assert decision.consumed_operation_id is None
+        await publish(decisions[1])
+        admitted = await run_approvals.admit_run_approvals(
+            tx, uses.approvals, prepared=prepared, check_decision=check_decision
+        )
+        assert admitted.may_send
 
 
 async def test_joint_admission_rolls_back_partial_decisions_then_admits_once(uses):  # noqa: F811

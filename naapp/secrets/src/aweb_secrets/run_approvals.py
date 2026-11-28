@@ -20,6 +20,7 @@ from aweb_naapp.runtime.approvals import (
     ActionPolicy,
     ApprovalRefused,
     Approvals,
+    ApprovalState,
     PendingApproval,
     Refusal,
 )
@@ -27,6 +28,7 @@ from aweb_naapp.runtime.team_auth import Principal
 from pgdbm.core import TransactionManager
 
 from aweb_secrets import records
+from aweb_secrets.approval_integrity import ApprovalDecisionCheck
 from aweb_secrets.approvers import approvers_for_secrets
 from aweb_secrets.owners import is_owner_scope
 from aweb_secrets.run_plan import FrozenRunPlan, FrozenRunSlot, PreparedRun, RunPlanRefused
@@ -426,7 +428,11 @@ def _result(record: RunApprovalRecord, *, may_send=False, refusal=None) -> RunAp
 
 
 async def admit_run_approvals(
-    tx: TransactionManager, approvals: Approvals, *, prepared: PreparedRun
+    tx: TransactionManager,
+    approvals: Approvals,
+    *,
+    prepared: PreparedRun,
+    check_decision: ApprovalDecisionCheck | None = None,
 ) -> RunApprovalAdmission:
     refusal = await _authority_refusal(tx, prepared)
     await _locked_plan(tx, prepared)
@@ -444,6 +450,7 @@ async def admit_run_approvals(
     ids = sorted(s.approval_id for s in record.slots if s.approval_id is not None)
     await approvals.lock_many(tx, ids)
     rows = await _slots(tx, record.installation_id, record.team_id, record.run_id)
+    decisions = []
     for row in rows:
         if row["approval_id"] is None:
             continue
@@ -458,9 +465,18 @@ async def admit_run_approvals(
             and not any(c.scope in eligible for c in approval.candidates)
         ):
             refusal = refusal or "approval_revoked"
+        if (
+            check_decision is not None
+            and approval.state in (ApprovalState.APPROVED, ApprovalState.CONSUMED)
+            and approval.revoked_at is None
+        ):
+            decisions.append(approval)
     if refusal:
         await approvals.revoke_many(ids, revoked_by="secrets", reason=refusal, tx=tx)
         return _result(record, refusal=refusal)
+    if check_decision is not None:
+        for approval in decisions:
+            await check_decision(tx, approval)
     failed_id = None
     try:
         async with tx.transaction() as joint:

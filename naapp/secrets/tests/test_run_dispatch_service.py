@@ -17,10 +17,17 @@ from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
 from nacl.signing import SigningKey
 
 from aweb_secrets import runners
+from aweb_secrets.approval_integrity import approval_decision_body
+from aweb_secrets.authority_integrity import (
+    AuthorityIntegrityKey,
+    AuthorityRecords,
+    invalidate_authority,
+)
 from aweb_secrets.custody import decode_value
 from aweb_secrets.run_service import RunDispatch
 from aweb_secrets.runner_protocol import RunnerRefused, canonical
 from aweb_secrets.secret import SecretRecord
+from aweb_secrets.use_audit import UseAuditUnavailable
 from tests.harness import oauth_certificate
 from tests.run_world import RunWorld
 from tests.run_world import setup as setup_world
@@ -439,6 +446,46 @@ async def test_real_run_approval_requires_explicit_resubmission_before_runner_re
         "admitted",
         "dispatching",
     ]
+
+
+@pytest.mark.parametrize("withdrawn", ["approval_decision", "approval_effect"])
+async def test_run_approval_evidence_is_required_at_admission_and_assignment(uses, withdrawn):
+    context = await setup(uses, approval_required=True)
+    key = AuthorityIntegrityKey(b"\x01" * 32)
+    context.arguments["integrity_key"] = key
+    pending = await context.service.submit(job=context.job.job_id, submission=context.submission)
+    assert pending.status == 202 and pending.body["state"] == "awaiting_approval"
+    approval_id = await decide(context, pending, Decision.APPROVE)
+    approvals = context.arguments["approvals"]
+
+    refused = await context.service.submit(job=context.job.job_id, submission=context.submission)
+    assert (refused.status, refused.body["code"]) == (503, UseAuditUnavailable.code)
+    approval = await approvals.get(approval_id)
+    assert approval.consumed_operation_id is None
+
+    w = uses.world
+    scope = w.admitted
+    evidence = AuthorityRecords(key, scope)
+    async with w.db.transaction() as tx:
+        proof = await w.passkeys.retained_proof(approval.decided_by.evidence_ref, tx=tx)
+        await evidence.publish(
+            tx,
+            "approval_decision",
+            (approval_id,),
+            approval_decision_body(scope, approval, proof),
+            revision=1,
+        )
+    admitted = await context.service.submit(job=context.job.job_id, submission=context.submission)
+    assert admitted.status == 202 and admitted.body["state"] == "admitted"
+    assert (await approvals.get(approval_id)).consumed_operation_id is not None
+
+    async with w.db.transaction() as tx:
+        await invalidate_authority(
+            tx, scope.installation_id, scope.team_id, withdrawn, (approval_id,)
+        )
+    with pytest.raises(RunnerRefused, match="runner_unavailable"):
+        await context.service.claim(context.signed("/runner/v1/claim"))
+    assert await w.db.fetch_value("SELECT assignment FROM {{tables.run_deliveries}}") is None
 
 
 async def test_rejected_run_closes_without_a_target_or_any_assignment(uses):

@@ -187,7 +187,11 @@ Then grant `tasks.write` and `tasks.override`; our agents switch to `aw tasks`.
      - To name platform roles, add `-c board_move.platform_roles=<name,...>` to PGOPTIONS.
      - It must be shown to refuse while another session is connected to the database, and to pass without one. The listing itself still needs the job.
 5. **Return the agents to the old board,** which is untouched.
-6. **Resume** with `aweb_naapp.ops prod-resume`, which also waits on its own task. Then check:
+6. **Resume** with `make prod-resume PROD_COMMIT=<this commit>`. Render's resume builds the configured branch's tip, not the suspended deploy, so prod-resume refuses, with nothing sent, unless that tip is this commit. Two limits it cannot cover, which it also prints:
+   - **Keep a merge freeze on naapp main for the whole window.** A merge after the check and before Render's build would still be built, and its startup would run.
+   - **A same-commit rebuild can resolve newer base layers,** that is, the base image tag and system packages. It is the same source, not necessarily the same image.
+
+   Then check:
    - `/live` answers;
    - the build SHA is this commit;
    - one probe write (`aw tasks create`) is refused with `scope_denied`.

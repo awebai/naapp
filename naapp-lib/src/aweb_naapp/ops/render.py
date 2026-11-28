@@ -428,6 +428,11 @@ def _fetched_tip(repo_root: Path, url: str, branch: str, *, which: str) -> str:
         raise OpsError(f"failed to read {remote_ref} from the {which} remote") from exc
 
 
+def read_branch_tip(repo_root: Path, config: ProductionConfig) -> str:
+    """The configured branch's tip as the configured remote has it now."""
+    return _fetched_tip(repo_root, config.repo, config.branch, which="configured")
+
+
 def _on_branch(repo_root: Path, commit: str, tip: str) -> bool:
     return _git_ok(repo_root, "merge-base", "--is-ancestor", commit, tip)
 

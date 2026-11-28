@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 from aweb_naapp.ops.render import (
@@ -37,6 +38,7 @@ from aweb_naapp.ops.render import (
     deploy_commit,
     deploy_status,
     probe,
+    read_branch_tip,
     require_commit,
     safe_deploy,
     safe_service,
@@ -169,14 +171,27 @@ def redeploy_observation(before: list[dict[str, Any]], live_after: dict[str, Any
     }
 
 
+# Render rebuilds the configured branch's tip on resume (observed in R3; its docs
+# describe no option that restores the suspended deploy), so resume runs only when
+# that tip is the expected commit, and says what that guard cannot cover.
+RESUME_LIMITS = [
+    "Render rebuilds the branch tip on resume: keep a merge freeze on the branch for the "
+    "whole window, because a merge after this check and before Render's build would be built.",
+    "A rebuild of the same commit can resolve newer base layers (the base image tag and system "
+    "packages): it is the same source, not necessarily the same image.",
+]
+
+
 def resume(
     client: RenderClient,
     config: ProductionConfig,
     *,
     commit: str,
+    repo_root: Path,
     timeout_seconds: float = 900,
     interval_seconds: float = 10.0,
     sleep: Callable[[float], None] = time.sleep,
+    branch_tip: Callable[[Path, ProductionConfig], str] = read_branch_tip,
 ) -> dict[str, Any]:
     """Resume the pinned service and wait until it serves the app at ``commit``.
 
@@ -185,10 +200,17 @@ def resume(
     identity at ``commit``. It records whether Render made a new deploy to resume."""
     require_commit(commit)
     validate_service(client.service(config.service_id), config, suspended="suspended")
+    tip = branch_tip(repo_root, config)
+    if tip != commit:
+        raise OpsError(
+            f"resume refused, nothing was sent: Render rebuilds the branch tip on resume, and "
+            f"{config.branch}'s tip is {tip}, not the expected commit {commit}"
+        )
     before = client.deploys(config.service_id)
     request = send(lambda: client.resume(config.service_id))
+    guard = {"branch_tip": tip, "limits": RESUME_LIMITS}
     if definite_refusal(request):
-        return {"outcome": "refused", "request": request}
+        return {"outcome": "refused", "request": request, **guard}
     reads = ReadBack()
     service: dict[str, Any] | None = None
     deploys: list[dict[str, Any]] | None = None
@@ -229,6 +251,7 @@ def resume(
             return {
                 "outcome": "resume_unconfirmed",
                 "request": request,
+                **guard,
                 "waiting_for": waiting,
                 "service": safe_service(service) if service is not None else None,
                 "live_deploy": safe_deploy(live) if live is not None else None,
@@ -241,6 +264,7 @@ def resume(
     return {
         "outcome": "resumed",
         "request": request,
+        **guard,
         "service": safe_service(service),
         **redeploy_observation(before, live),
         "live_deploy": safe_deploy(live),

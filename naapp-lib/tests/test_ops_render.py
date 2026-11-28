@@ -798,6 +798,15 @@ def test_cli_reports_a_missing_key_file_as_one_error(tmp_path: Path) -> None:
 # Suspend and resume.
 
 
+def _resume(client, config, *, commit, **kwargs):
+    """resume with the configured branch's remote tip at ``commit``: the tip guard
+    passes, and the test exercises what follows it. The guard itself is tested
+    against a real remote below."""
+    return suspension.resume(
+        client, config, commit=commit, repo_root=Path("."), branch_tip=lambda _root, _config: commit, **kwargs
+    )
+
+
 def _suspended(state: FakeRender) -> None:
     state.service["suspended"] = "suspended"
 
@@ -856,7 +865,7 @@ def test_resume_reads_back_not_suspended_and_the_app_at_the_expected_commit(fake
     _suspended(state)
     state.suspend_reads_before_change = 1
 
-    result = suspension.resume(client, config, commit=LIVE_COMMIT, timeout_seconds=10, interval_seconds=0)
+    result = _resume(client, config, commit=LIVE_COMMIT, timeout_seconds=10, interval_seconds=0)
 
     assert state.posts() == [(f"/v1/services/{SERVICE_ID}/resume", None)]
     assert result["service"]["suspended"] == "not_suspended"
@@ -873,7 +882,7 @@ def test_resume_records_a_redeploy_when_render_makes_one(fake) -> None:
     _suspended(state)
     state.resume_redeploys = True
 
-    result = suspension.resume(client, config, commit=LIVE_COMMIT, timeout_seconds=10, interval_seconds=0)
+    result = _resume(client, config, commit=LIVE_COMMIT, timeout_seconds=10, interval_seconds=0)
 
     assert result["redeployed"] is True
     assert [deploy["commit"] for deploy in result["new_deploys"]] == [LIVE_COMMIT]
@@ -883,7 +892,7 @@ def test_resume_records_a_redeploy_when_render_makes_one(fake) -> None:
 def test_resume_refuses_a_service_that_is_not_suspended(fake) -> None:
     state, config, client = _ready(fake)
     with pytest.raises(OpsError, match="suspended"):
-        suspension.resume(client, config, commit=LIVE_COMMIT, timeout_seconds=10, interval_seconds=0)
+        _resume(client, config, commit=LIVE_COMMIT, timeout_seconds=10, interval_seconds=0)
     assert state.posts() == []
 
 
@@ -891,7 +900,7 @@ def test_resume_requires_the_expected_commit_in_full(fake) -> None:
     state, config, client = _ready(fake)
     _suspended(state)
     with pytest.raises(OpsError, match="40-character"):
-        suspension.resume(client, config, commit=LIVE_COMMIT[:12], timeout_seconds=10, interval_seconds=0)
+        _resume(client, config, commit=LIVE_COMMIT[:12], timeout_seconds=10, interval_seconds=0)
     assert state.posts() == []
 
 
@@ -911,7 +920,7 @@ def test_resume_never_passes_a_page_that_is_not_the_app(fake, page) -> None:
     state, config, client = _ready(fake)
     _suspended(state)
     state.health_page = page
-    result = suspension.resume(client, config, commit=LIVE_COMMIT, timeout_seconds=0.2, interval_seconds=0.05)
+    result = _resume(client, config, commit=LIVE_COMMIT, timeout_seconds=0.2, interval_seconds=0.05)
     assert result["outcome"] == "resume_unconfirmed"
     assert "does not serve the app" in result["waiting_for"]
 
@@ -920,7 +929,7 @@ def test_resume_fails_when_the_app_serves_another_service(fake) -> None:
     state, config, client = _ready(fake)
     _suspended(state)
     state.app_service_id = "srv-other0000000000000"
-    result = suspension.resume(client, config, commit=LIVE_COMMIT, timeout_seconds=0.2, interval_seconds=0.05)
+    result = _resume(client, config, commit=LIVE_COMMIT, timeout_seconds=0.2, interval_seconds=0.05)
     assert result["outcome"] == "resume_unconfirmed"
     assert "does not serve the app" in result["waiting_for"]
 
@@ -929,7 +938,7 @@ def test_resume_fails_when_the_app_serves_another_commit(fake) -> None:
     state, config, client = _ready(fake)
     _suspended(state)
     state.app_git_sha = EARLIER_COMMIT
-    result = suspension.resume(client, config, commit=LIVE_COMMIT, timeout_seconds=0.2, interval_seconds=0.05)
+    result = _resume(client, config, commit=LIVE_COMMIT, timeout_seconds=0.2, interval_seconds=0.05)
     assert result["outcome"] == "resume_unconfirmed"
     assert "git_sha" in result["waiting_for"]
 
@@ -937,7 +946,7 @@ def test_resume_fails_when_the_app_serves_another_commit(fake) -> None:
 def test_resume_fails_when_render_names_another_live_commit(fake) -> None:
     state, config, client = _ready(fake)
     _suspended(state)
-    result = suspension.resume(client, config, commit=EARLIER_COMMIT, timeout_seconds=0.2, interval_seconds=0.05)
+    result = _resume(client, config, commit=EARLIER_COMMIT, timeout_seconds=0.2, interval_seconds=0.05)
     assert result["outcome"] == "resume_unconfirmed"
     assert "live deploy" in result["waiting_for"]
 
@@ -1244,7 +1253,7 @@ def test_an_unrelated_deploy_after_resume_is_not_a_redeploy(fake) -> None:
 
     state.handle = handle  # type: ignore[method-assign]
 
-    result = suspension.resume(client, config, commit=LIVE_COMMIT, timeout_seconds=10, interval_seconds=0)
+    result = _resume(client, config, commit=LIVE_COMMIT, timeout_seconds=10, interval_seconds=0)
 
     assert result["redeployed"] is False
     assert result["live_deploy_before"]["id"] == result["live_deploy"]["id"] == LIVE_DEPLOY
@@ -1275,7 +1284,7 @@ def test_resume_never_follows_a_redirect_to_a_valid_identity(fake) -> None:
     state, config, client = _ready(fake)
     _suspended(state)
     state.health_redirect = f"{config.origin_url}/elsewhere"
-    result = suspension.resume(client, config, commit=LIVE_COMMIT, timeout_seconds=0.2, interval_seconds=0.05)
+    result = _resume(client, config, commit=LIVE_COMMIT, timeout_seconds=0.2, interval_seconds=0.05)
     assert result["outcome"] == "resume_unconfirmed"
     assert "does not serve the app" in result["waiting_for"]
 
@@ -1718,9 +1727,12 @@ def test_a_resume_render_refuses_is_reported_refused(fake) -> None:
     state.unavailable = {("POST", "/resume"): 1}
     state.unavailable_status = 400
 
-    result = suspension.resume(client, config, commit=LIVE_COMMIT, timeout_seconds=10, interval_seconds=0)
+    result = _resume(client, config, commit=LIVE_COMMIT, timeout_seconds=10, interval_seconds=0)
 
-    assert result == {"outcome": "refused", "request": {"http_status": 400}}
+    assert result == {
+        "outcome": "refused", "request": {"http_status": 400}, "branch_tip": LIVE_COMMIT,
+        "limits": suspension.RESUME_LIMITS,
+    }
 
 
 @pytest.mark.parametrize("answer", [(503, {}), (200, {"deploys": []}), (200, [["not", "an", "object"]])], ids=["503", "object", "nested"])
@@ -1738,7 +1750,7 @@ def test_resume_read_back_sets_aside_an_unusable_deploy_list(fake, answer) -> No
 
     _rewrite(state, flaky)
 
-    result = suspension.resume(client, config, commit=LIVE_COMMIT, timeout_seconds=10, interval_seconds=0)
+    result = _resume(client, config, commit=LIVE_COMMIT, timeout_seconds=10, interval_seconds=0)
 
     assert result["outcome"] == "resumed"
     assert result["discarded_reads"]["count"] == 2
@@ -1758,7 +1770,7 @@ def test_resume_that_never_confirms_keeps_the_last_good_observation(fake) -> Non
 
     _rewrite(state, after_resume)
 
-    result = suspension.resume(client, config, commit=LIVE_COMMIT, timeout_seconds=0.2, interval_seconds=0.05)
+    result = _resume(client, config, commit=LIVE_COMMIT, timeout_seconds=0.2, interval_seconds=0.05)
 
     assert result["outcome"] == "resume_unconfirmed"
     assert result["waiting_for"] == "the service could not be read"
@@ -1810,7 +1822,7 @@ def test_a_resume_acknowledged_with_a_plain_text_body_is_sent(fake) -> None:
     _suspended(state)
     _ack_as(state, "/resume", PLAIN_ACCEPTED)
 
-    result = suspension.resume(client, config, commit=LIVE_COMMIT, timeout_seconds=10, interval_seconds=0)
+    result = _resume(client, config, commit=LIVE_COMMIT, timeout_seconds=10, interval_seconds=0)
 
     assert result["request"] == "sent"
     assert result["outcome"] == "resumed"
@@ -1874,7 +1886,7 @@ def test_resume_names_the_deploy_stage_when_the_deploy_list_cannot_be_read(fake)
     _suspended(state)
     _deploy_reads_after_resume(state, lambda n, sent: (503, {}))
 
-    result = suspension.resume(client, config, commit=LIVE_COMMIT, timeout_seconds=0.2, interval_seconds=0.05)
+    result = _resume(client, config, commit=LIVE_COMMIT, timeout_seconds=0.2, interval_seconds=0.05)
 
     assert result["outcome"] == "resume_unconfirmed"
     assert "deploy list" in result["waiting_for"]
@@ -1889,7 +1901,7 @@ def test_resume_keeps_the_last_usable_deploy_while_a_later_stage_fails(fake) -> 
     state.health_page = (200, RawBody("text/html", b"<html>starting</html>"))
     _deploy_reads_after_resume(state, lambda n, sent: sent if n == 1 else (503, {}))
 
-    result = suspension.resume(client, config, commit=LIVE_COMMIT, timeout_seconds=0.2, interval_seconds=0.05)
+    result = _resume(client, config, commit=LIVE_COMMIT, timeout_seconds=0.2, interval_seconds=0.05)
 
     assert result["outcome"] == "resume_unconfirmed"
     assert result["live_deploy"]["id"] == LIVE_DEPLOY
@@ -1921,7 +1933,7 @@ def test_resume_keeps_each_url_s_last_identity_and_needs_both_in_one_round(fake)
 
     _rewrite(state, alternating)
 
-    result = suspension.resume(client, config, commit=LIVE_COMMIT, timeout_seconds=0.3, interval_seconds=0.05)
+    result = _resume(client, config, commit=LIVE_COMMIT, timeout_seconds=0.3, interval_seconds=0.05)
 
     identity = {"status": 200, "service_id": SERVICE_ID, "git_sha": LIVE_COMMIT}
     assert result["outcome"] == "resume_unconfirmed"
@@ -1934,7 +1946,7 @@ def test_resume_confirms_when_both_urls_serve_the_app_in_the_same_round(fake) ->
     config = _two_urls(config)
     _suspended(state)
 
-    result = suspension.resume(client, config, commit=LIVE_COMMIT, timeout_seconds=10, interval_seconds=0)
+    result = _resume(client, config, commit=LIVE_COMMIT, timeout_seconds=10, interval_seconds=0)
 
     assert result["outcome"] == "resumed"
     assert set(result["app"]) == {config.origin_url + "/health", config.public_url + "/health"}
@@ -2034,7 +2046,7 @@ def test_a_deploy_list_with_an_ill_typed_field_is_set_aside_during_resume(fake, 
 
     _rewrite(state, ill_typed)
 
-    result = suspension.resume(client, config, commit=LIVE_COMMIT, timeout_seconds=10, interval_seconds=0)
+    result = _resume(client, config, commit=LIVE_COMMIT, timeout_seconds=10, interval_seconds=0)
 
     assert result["outcome"] == "resumed"
     assert result["discarded_reads"] == {
@@ -2118,7 +2130,7 @@ def test_resume_passes_with_a_historical_image_deploy_that_has_no_commit(fake) -
     _suspended(state)
     state.deploys.append({"id": "dep-image0001", "status": "deactivated", "image": {"ref": "x"}})
 
-    result = suspension.resume(client, config, commit=LIVE_COMMIT, timeout_seconds=10, interval_seconds=0)
+    result = _resume(client, config, commit=LIVE_COMMIT, timeout_seconds=10, interval_seconds=0)
 
     assert result["outcome"] == "resumed"
     assert result["discarded_reads"]["count"] == 0
@@ -2141,7 +2153,7 @@ def test_a_historical_row_with_an_ill_typed_commit_still_sets_the_list_aside(fak
 
     _rewrite(state, ill_typed)
 
-    result = suspension.resume(client, config, commit=LIVE_COMMIT, timeout_seconds=10, interval_seconds=0)
+    result = _resume(client, config, commit=LIVE_COMMIT, timeout_seconds=10, interval_seconds=0)
 
     assert result["outcome"] == "resumed"
     assert result["discarded_reads"]["count"] == 1
@@ -2152,7 +2164,7 @@ def test_resume_tolerates_ill_typed_deploy_ids_in_the_history(fake) -> None:
     _suspended(state)
     state.deploys[1]["id"] = ["dep-earlier01"]
 
-    result = suspension.resume(client, config, commit=LIVE_COMMIT, timeout_seconds=10, interval_seconds=0)
+    result = _resume(client, config, commit=LIVE_COMMIT, timeout_seconds=10, interval_seconds=0)
 
     assert result["outcome"] == "resumed"
     assert result["redeployed"] is False
@@ -2164,3 +2176,65 @@ def test_the_active_deploy_diagnostic_never_echoes_an_unvalidated_id(fake) -> No
     with pytest.raises(OpsError) as raised:
         render.status(client, config)
     assert MARKER not in str(raised.value)
+
+
+# R3 (naapps 98b17aa7): Render's resume rebuilds the branch tip, so resume requires
+# the tip to be the expected commit, read from the configured remote.
+
+
+def _suspended_history(history):
+    state, config, client, work, live, approved, tip = history
+    _suspended(state)
+    return state, config, client, work, live, tip
+
+
+def test_resume_refuses_when_the_branch_tip_is_not_the_expected_commit(history) -> None:
+    state, config, client, work, live, tip = _suspended_history(history)
+
+    with pytest.raises(OpsError) as raised:
+        suspension.resume(client, config, commit=live, repo_root=work, timeout_seconds=10, interval_seconds=0)
+
+    assert live in str(raised.value) and tip in str(raised.value)
+    assert state.posts() == []
+
+
+def test_resume_reads_the_tip_from_the_remote_not_a_stale_local_ref(history, tmp_path) -> None:
+    state, config, client, work, live, tip = _suspended_history(history)
+    other = tmp_path / "other"
+    _git(tmp_path, "clone", config.repo, str(other))
+    moved = _commit(other, "merged during the window")
+    _push(other)
+
+    with pytest.raises(OpsError, match=moved):
+        suspension.resume(client, config, commit=tip, repo_root=work, timeout_seconds=10, interval_seconds=0)
+    assert state.posts() == []
+
+
+def test_resume_proceeds_when_the_tip_is_the_expected_commit_and_states_its_limits(history) -> None:
+    state, config, client, work, live, tip = _suspended_history(history)
+    _live(state, tip)
+
+    result = suspension.resume(client, config, commit=tip, repo_root=work, timeout_seconds=10, interval_seconds=0)
+
+    assert result["outcome"] == "resumed"
+    assert result["branch_tip"] == tip
+    limits = " ".join(result["limits"])
+    assert "merge" in limits and "freeze" in limits
+    assert "base" in limits and "layers" in limits
+
+
+def test_resume_fails_closed_when_the_remote_cannot_be_read(fake, checkout) -> None:
+    state, config, client = _ready(fake)
+    work, live = checkout
+    config = replace(config, repo=str(work.parent / "missing.git"))
+    state.service["repo"] = config.repo
+    _suspended(state)
+
+    with pytest.raises(OpsError, match="failed to read"):
+        suspension.resume(client, config, commit=live, repo_root=work, timeout_seconds=10, interval_seconds=0)
+    assert state.posts() == []
+
+
+def test_the_cli_resume_target_names_the_repository_root() -> None:
+    cli = ops_cli.parser().parse_args(["resume", "--repo-root", "/x", "--commit", LIVE_COMMIT])
+    assert cli.repo_root == "/x"

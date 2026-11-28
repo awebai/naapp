@@ -148,7 +148,7 @@ def run(args: argparse.Namespace) -> dict:
     if args.command == "resume":
         render.require_commit(args.commit)
     if args.command == "job":
-        argv = JobAllowlist.load(Path(args.jobs_file)).argv(args.name, parse_slot_args(args.args))
+        listed = JobAllowlist.load(Path(args.jobs_file)).job(args.name, parse_slot_args(args.args))
     if getattr(args, "timeout", 1) <= 0:
         raise render.OpsError("timeout must be positive")
     evidence = _evidence_run(args, config)
@@ -184,7 +184,7 @@ def run(args: argparse.Namespace) -> dict:
     if args.command == "resume":
         return suspension.resume(client, config, commit=args.commit, timeout_seconds=args.timeout)
     if args.command == "job":
-        return jobs.run_job(client, config, argv, timeout_seconds=args.timeout)
+        return jobs.run_job(client, config, listed, timeout_seconds=args.timeout)
     if args.allow_suspended:
         return suspension.rollback_suspended(
             client,

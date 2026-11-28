@@ -196,7 +196,9 @@ Then grant `tasks.write` and `tasks.override`; our agents switch to `aw tasks`.
    - It succeeds only on `outcome: resumed`. That means Render reads the service as not suspended, its single live deploy is that commit, and every configured health URL serves the app at that commit.
    - A SHA seen on `/live` alone doesn't clear the step. Another build can go live before the tool reports `resume_unconfirmed`.
    - **Resume doesn't restore the suspended build.** In rehearsal R3, `prod-resume` built a new deploy from the branch tip (dep-dc5haqki at 546598cd), not the suspended 09ebfb89, with autoDeploy off.
-   - So the production resume is pending a fix proposed for the ops tool, a precondition or pinned images, which settles which build is approved and how resume ensures it.
+   - **So prod-resume refuses unless the configured branch's tip is `PROD_COMMIT`,** read from the remote with nothing sent. Render's rebuild is then of the approved commit. Two limits it cannot cover, which it also prints:
+     - **Keep a merge freeze on naapp main for the whole window.** A merge after the check and before Render's build would still be built, and its startup would run.
+     - **A same-commit rebuild can resolve newer base layers,** that is, the base image tag and system packages. It is the same source, not necessarily the same image. Pinned images (aweb-advk.10) are the lasting fix.
 
    Then one probe write (`aw tasks create`) must be refused with `scope_denied`. The installation stays read-only.
 

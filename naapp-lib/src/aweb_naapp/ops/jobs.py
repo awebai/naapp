@@ -42,6 +42,8 @@ from aweb_naapp.ops.render import (
     RenderAPIError,
     RenderClient,
     api_failure,
+    iso,
+    log_summary,
     send,
     start_command,
     text,
@@ -175,56 +177,6 @@ def _bound_job(
     return job
 
 
-def _iso(moment: datetime) -> str:
-    return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-def job_log_summary(
-    client: RenderClient, owner_id: str, job_id: str, *, start_time: str
-) -> dict[str, Any]:
-    """How many lines the job logged, and when. A job inherits the service's
-    environment, so its log text can carry a secret; the text is never kept.
-    A page that cannot be read makes the summary unavailable; more pages than the
-    cap make it truncated, with what was counted."""
-    lines = 0
-    timestamps: list[str] = []
-    start, end = start_time, _iso(datetime.now(UTC) + timedelta(minutes=1))
-    for _page in range(JOB_LOG_MAX_PAGES):
-        try:
-            page = client.logs(owner_id, job_id, start_time=start, end_time=end)
-        except (RenderAPIError, RenderAnswerLost) as exc:
-            return _unavailable(api_failure(exc), lines)
-        entries, more = page.get("logs"), page.get("hasMore")
-        if not isinstance(entries, list) or not isinstance(more, bool):
-            return _unavailable({"unusable": "a log page is not a list of entries"}, lines)
-        lines += len(entries)
-        for entry in entries:
-            stamp = token(entry.get("timestamp"), TIMESTAMP_RE) if isinstance(entry, dict) else None
-            if stamp is not None:
-                timestamps.append(stamp)
-        if not more:
-            return _counted(lines, timestamps, truncated=False)
-        next_start, next_end = page.get("nextStartTime"), page.get("nextEndTime")
-        if token(next_start, TIMESTAMP_RE) is None or token(next_end, TIMESTAMP_RE) is None:
-            return _unavailable({"unusable": "a log page has no usable next window"}, lines)
-        start, end = str(next_start), str(next_end)
-    return _counted(lines, timestamps, truncated=True)
-
-
-def _unavailable(reason: dict[str, Any], lines: int) -> dict[str, Any]:
-    return {"unavailable": reason, "lines_before": lines}
-
-
-def _counted(lines: int, timestamps: list[str], *, truncated: bool) -> dict[str, Any]:
-    ordered = sorted(timestamps)
-    return {
-        "lines": lines,
-        "first_at": ordered[0] if ordered else None,
-        "last_at": ordered[-1] if ordered else None,
-        "truncated": truncated,
-    }
-
-
 NO_LOG = {"lines": 0, "first_at": None, "last_at": None, "truncated": False}
 
 
@@ -296,7 +248,7 @@ def run_job(
         "start_command": command,
         "service_suspended": service.get("suspended"),
     }
-    log_start = _iso(datetime.now(UTC) - timedelta(minutes=1))
+    log_start = iso(datetime.now(UTC) - timedelta(minutes=1))
     try:
         created = client.create_job(config.service_id, command)
     except RenderAPIError as exc:
@@ -351,7 +303,7 @@ def run_job(
     attempts = JOB_LOG_ATTEMPTS if outcome in ran else 1
     log: dict[str, Any] = NO_LOG
     for attempt in range(attempts):
-        log = job_log_summary(client, owner_id, job_id, start_time=log_start)
+        log = log_summary(client, owner_id, job_id, start_time=log_start, max_pages=JOB_LOG_MAX_PAGES)
         if log.get("lines") or "unavailable" in log or attempt == attempts - 1:
             break
         sleep(interval_seconds)

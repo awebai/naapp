@@ -65,6 +65,11 @@ def parser() -> argparse.ArgumentParser:
     rollback.add_argument("--current-deploy-id", default=os.environ.get("CURRENT_DEPLOY_ID", ""))
     rollback.add_argument("--current-commit", default=os.environ.get("CURRENT_COMMIT", ""))
     rollback.add_argument("--confirm-service-id", default=os.environ.get("CONFIRM_SERVICE_ID", ""))
+    # Only to observe or restore while suspended: the rollback runs on a suspended
+    # service and reads back what Render did, with a structured result.
+    rollback.add_argument(
+        "--allow-suspended", action="store_true", default=os.environ.get("ALLOW_SUSPENDED") == "1"
+    )
     rollback.add_argument("--timeout", type=int, default=900)
     rollback.add_argument("--apply", action="store_true", default=os.environ.get("APPLY") == "1")
     suspend = sub.add_parser("suspend")
@@ -179,6 +184,16 @@ def run(args: argparse.Namespace) -> dict:
         return suspension.resume(client, config, commit=args.commit, timeout_seconds=args.timeout)
     if args.command == "job":
         return jobs.run_job(client, config, argv, timeout_seconds=args.timeout)
+    if args.allow_suspended:
+        return suspension.rollback_suspended(
+            client,
+            config,
+            rollback_deploy_id=args.rollback_deploy_id,
+            rollback_commit=args.rollback_commit,
+            current_deploy_id=args.current_deploy_id,
+            current_commit=args.current_commit,
+            timeout_seconds=args.timeout,
+        )
     return render.rollback(
         client,
         config,
@@ -191,7 +206,7 @@ def run(args: argparse.Namespace) -> dict:
     )
 
 
-SUCCESS_OUTCOMES = {"suspended", "resumed", "succeeded"}
+SUCCESS_OUTCOMES = {"suspended", "resumed", "succeeded", "rolled_back"}
 
 
 def exit_status(result: dict) -> int:

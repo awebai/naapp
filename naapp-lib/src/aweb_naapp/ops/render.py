@@ -20,7 +20,7 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import MISSING, dataclass, field, fields
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from http.client import HTTPException
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -278,17 +278,26 @@ class RenderClient:
         """Ask Render to cancel; the answer's body is not read, the job is read back instead."""
         self.acknowledge("POST", f"/services/{service_id}/jobs/{job_id}/cancel")
 
-    def logs(self, owner_id: str, resource: str, *, start_time: str, end_time: str) -> dict[str, Any]:
-        query = urlencode(
-            {
-                "ownerId": owner_id,
-                "resource": resource,
-                "startTime": start_time,
-                "endTime": end_time,
-                "direction": "forward",
-                "limit": 100,
-            }
-        )
+    def logs(
+        self,
+        owner_id: str,
+        resource: str,
+        *,
+        start_time: str,
+        end_time: str,
+        log_type: str | None = None,
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {
+            "ownerId": owner_id,
+            "resource": resource,
+            "startTime": start_time,
+            "endTime": end_time,
+            "direction": "forward",
+            "limit": 100,
+        }
+        if log_type is not None:
+            params["type"] = log_type
+        query = urlencode(params)
         return self._object("GET", f"/logs?{query}")
 
 
@@ -447,6 +456,30 @@ def _fetched_tip(repo_root: Path, url: str, branch: str, *, which: str) -> str:
         ).stdout.strip()
     except subprocess.CalledProcessError as exc:
         raise OpsError(f"failed to read {remote_ref} from the {which} remote") from exc
+
+
+def read_branch_tip(config: ProductionConfig) -> str:
+    """The configured branch's tip as the configured remote has it now, read in one
+    step from the remote itself: no local repository or shared FETCH_HEAD is
+    involved, so a concurrent fetch cannot change the answer."""
+    remote_ref = f"refs/heads/{config.branch}"
+    try:
+        listed = _run_git(
+            ["ls-remote", config.repo, remote_ref], check=True, text=True, capture_output=True
+        ).stdout
+    except subprocess.CalledProcessError as exc:
+        raise OpsError(f"failed to read {remote_ref} from the configured remote") from exc
+    # ls-remote matches a pattern by its tail, so keep only the exact ref.
+    tips = [
+        parts[0]
+        for parts in (line.split("\t") for line in listed.splitlines())
+        if len(parts) == 2 and parts[1] == remote_ref
+    ]
+    if len(tips) != 1 or not COMMIT_RE.fullmatch(tips[0]):
+        raise OpsError(
+            f"failed to read {remote_ref} from the configured remote: expected exactly one full commit"
+        )
+    return tips[0]
 
 
 def _on_branch(repo_root: Path, commit: str, tip: str) -> bool:
@@ -1083,3 +1116,62 @@ class ReadBack:
 def start_command(argv: list[str]) -> str:
     """The one string Render runs as a job's command; it splits back into ``argv``."""
     return shlex.join(argv)
+
+
+LOG_MAX_PAGES = 50
+
+
+def iso(moment: datetime) -> str:
+    return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def log_summary(
+    client: RenderClient,
+    owner_id: str,
+    resource: str,
+    *,
+    start_time: str,
+    log_type: str | None = None,
+    max_pages: int = LOG_MAX_PAGES,
+) -> dict[str, Any]:
+    """How many lines ``resource`` logged since ``start_time``, and when. Log text
+    can carry a secret (a job inherits the service's environment), so it is never
+    kept. A page that cannot be read makes the summary unavailable; more pages than
+    the cap make it truncated, with what was counted."""
+    lines = 0
+    timestamps: list[str] = []
+    start, end = start_time, iso(datetime.now(UTC) + timedelta(minutes=1))
+    for _page in range(max_pages):
+        try:
+            page = client.logs(owner_id, resource, start_time=start, end_time=end, log_type=log_type)
+        except (RenderAPIError, RenderAnswerLost) as exc:
+            return _unavailable(api_failure(exc), lines)
+        entries, more = page.get("logs"), page.get("hasMore")
+        if not isinstance(entries, list) or not isinstance(more, bool):
+            return _unavailable({"unusable": "a log page is not a list of entries"}, lines)
+        lines += len(entries)
+        for entry in entries:
+            stamp = token(entry.get("timestamp"), TIMESTAMP_RE) if isinstance(entry, dict) else None
+            if stamp is not None:
+                timestamps.append(stamp)
+        if not more:
+            return _counted(lines, timestamps, truncated=False)
+        next_start, next_end = page.get("nextStartTime"), page.get("nextEndTime")
+        if token(next_start, TIMESTAMP_RE) is None or token(next_end, TIMESTAMP_RE) is None:
+            return _unavailable({"unusable": "a log page has no usable next window"}, lines)
+        start, end = str(next_start), str(next_end)
+    return _counted(lines, timestamps, truncated=True)
+
+
+def _unavailable(reason: dict[str, Any], lines: int) -> dict[str, Any]:
+    return {"unavailable": reason, "lines_before": lines}
+
+
+def _counted(lines: int, timestamps: list[str], *, truncated: bool) -> dict[str, Any]:
+    ordered = sorted(timestamps)
+    return {
+        "lines": lines,
+        "first_at": ordered[0] if ordered else None,
+        "last_at": ordered[-1] if ordered else None,
+        "truncated": truncated,
+    }

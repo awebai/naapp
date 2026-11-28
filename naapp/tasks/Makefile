@@ -22,6 +22,7 @@ lint:
 # only a job listed in ops/one-off-jobs.json. Inputs come from the environment:
 # PROD_COMMIT, PROD_DEPLOY_ID, ROLLBACK_DEPLOY_ID, ROLLBACK_COMMIT,
 # CURRENT_DEPLOY_ID, CURRENT_COMMIT, JOB_NAME, JOB_ARGS (slot=value pairs),
+# ALLOW_SUSPENDED=1 (prod-rollback on a suspended service, observed and read back),
 # RENDER_ENV_FILE.
 prod-status:
 	uv run python -m aweb_naapp.ops status

@@ -87,6 +87,11 @@ class FakeRender:
     # (method, path suffix) whose connection is dropped without an answer.
     drop_connection: tuple[str, str] | None = None
     _cancel_pending: int | None = None
+    # A rollback on a suspended service: whether it lifts the suspension, and how
+    # many build-log lines it produces.
+    rollback_resumes: bool = False
+    rollback_build_lines: int = 0
+    build_logs: list[str] = field(default_factory=list)
     _counter: int = 0
     _pending_suspend: tuple[str, int] | None = None
 
@@ -175,7 +180,12 @@ class FakeRender:
             target = self._find(str(body["deployId"]))
             if target is None:
                 return 404, {}
-            return 201, self._create(target["commit"]["id"])
+            created = self._create(target["commit"]["id"])
+            created["trigger"] = "rollback"
+            if self.rollback_resumes:
+                self._pending_suspend = ("not_suspended", 0)
+            self.build_logs.extend(f"building line {n}" for n in range(self.rollback_build_lines))
+            return 201, created
         return 404, {}
 
     def _advance_suspension(self) -> None:
@@ -201,6 +211,15 @@ class FakeRender:
     def _logs(self, path: str) -> dict[str, Any]:
         query = parse_qs(urlsplit(path).query)
         assert query["ownerId"] == [OWNER_ID]
+        if query["resource"] == [SERVICE_ID]:
+            assert query["type"] == ["build"]
+            return {
+                "hasMore": False, "nextStartTime": None, "nextEndTime": None,
+                "logs": [
+                    {"id": f"b-{n}", "message": line, "timestamp": "2026-11-28T10:00:01Z", "labels": []}
+                    for n, line in enumerate(self.build_logs)
+                ],
+            }
         assert query["resource"] == [JOB_ID]
         if self.log_reads_before_lines > 0:
             self.log_reads_before_lines -= 1
@@ -798,6 +817,15 @@ def test_cli_reports_a_missing_key_file_as_one_error(tmp_path: Path) -> None:
 # Suspend and resume.
 
 
+def _resume(client, config, *, commit, **kwargs):
+    """resume with the configured branch's remote tip at ``commit``: the tip guard
+    passes, and the test exercises what follows it. The guard itself is tested
+    against a real remote below."""
+    return suspension.resume(
+        client, config, commit=commit, branch_tip=lambda _config: commit, **kwargs
+    )
+
+
 def _suspended(state: FakeRender) -> None:
     state.service["suspended"] = "suspended"
 
@@ -856,7 +884,7 @@ def test_resume_reads_back_not_suspended_and_the_app_at_the_expected_commit(fake
     _suspended(state)
     state.suspend_reads_before_change = 1
 
-    result = suspension.resume(client, config, commit=LIVE_COMMIT, timeout_seconds=10, interval_seconds=0)
+    result = _resume(client, config, commit=LIVE_COMMIT, timeout_seconds=10, interval_seconds=0)
 
     assert state.posts() == [(f"/v1/services/{SERVICE_ID}/resume", None)]
     assert result["service"]["suspended"] == "not_suspended"
@@ -873,7 +901,7 @@ def test_resume_records_a_redeploy_when_render_makes_one(fake) -> None:
     _suspended(state)
     state.resume_redeploys = True
 
-    result = suspension.resume(client, config, commit=LIVE_COMMIT, timeout_seconds=10, interval_seconds=0)
+    result = _resume(client, config, commit=LIVE_COMMIT, timeout_seconds=10, interval_seconds=0)
 
     assert result["redeployed"] is True
     assert [deploy["commit"] for deploy in result["new_deploys"]] == [LIVE_COMMIT]
@@ -883,7 +911,7 @@ def test_resume_records_a_redeploy_when_render_makes_one(fake) -> None:
 def test_resume_refuses_a_service_that_is_not_suspended(fake) -> None:
     state, config, client = _ready(fake)
     with pytest.raises(OpsError, match="suspended"):
-        suspension.resume(client, config, commit=LIVE_COMMIT, timeout_seconds=10, interval_seconds=0)
+        _resume(client, config, commit=LIVE_COMMIT, timeout_seconds=10, interval_seconds=0)
     assert state.posts() == []
 
 
@@ -891,7 +919,7 @@ def test_resume_requires_the_expected_commit_in_full(fake) -> None:
     state, config, client = _ready(fake)
     _suspended(state)
     with pytest.raises(OpsError, match="40-character"):
-        suspension.resume(client, config, commit=LIVE_COMMIT[:12], timeout_seconds=10, interval_seconds=0)
+        _resume(client, config, commit=LIVE_COMMIT[:12], timeout_seconds=10, interval_seconds=0)
     assert state.posts() == []
 
 
@@ -911,7 +939,7 @@ def test_resume_never_passes_a_page_that_is_not_the_app(fake, page) -> None:
     state, config, client = _ready(fake)
     _suspended(state)
     state.health_page = page
-    result = suspension.resume(client, config, commit=LIVE_COMMIT, timeout_seconds=0.2, interval_seconds=0.05)
+    result = _resume(client, config, commit=LIVE_COMMIT, timeout_seconds=0.2, interval_seconds=0.05)
     assert result["outcome"] == "resume_unconfirmed"
     assert "does not serve the app" in result["waiting_for"]
 
@@ -920,7 +948,7 @@ def test_resume_fails_when_the_app_serves_another_service(fake) -> None:
     state, config, client = _ready(fake)
     _suspended(state)
     state.app_service_id = "srv-other0000000000000"
-    result = suspension.resume(client, config, commit=LIVE_COMMIT, timeout_seconds=0.2, interval_seconds=0.05)
+    result = _resume(client, config, commit=LIVE_COMMIT, timeout_seconds=0.2, interval_seconds=0.05)
     assert result["outcome"] == "resume_unconfirmed"
     assert "does not serve the app" in result["waiting_for"]
 
@@ -929,7 +957,7 @@ def test_resume_fails_when_the_app_serves_another_commit(fake) -> None:
     state, config, client = _ready(fake)
     _suspended(state)
     state.app_git_sha = EARLIER_COMMIT
-    result = suspension.resume(client, config, commit=LIVE_COMMIT, timeout_seconds=0.2, interval_seconds=0.05)
+    result = _resume(client, config, commit=LIVE_COMMIT, timeout_seconds=0.2, interval_seconds=0.05)
     assert result["outcome"] == "resume_unconfirmed"
     assert "git_sha" in result["waiting_for"]
 
@@ -937,7 +965,7 @@ def test_resume_fails_when_the_app_serves_another_commit(fake) -> None:
 def test_resume_fails_when_render_names_another_live_commit(fake) -> None:
     state, config, client = _ready(fake)
     _suspended(state)
-    result = suspension.resume(client, config, commit=EARLIER_COMMIT, timeout_seconds=0.2, interval_seconds=0.05)
+    result = _resume(client, config, commit=EARLIER_COMMIT, timeout_seconds=0.2, interval_seconds=0.05)
     assert result["outcome"] == "resume_unconfirmed"
     assert "live deploy" in result["waiting_for"]
 
@@ -1244,7 +1272,7 @@ def test_an_unrelated_deploy_after_resume_is_not_a_redeploy(fake) -> None:
 
     state.handle = handle  # type: ignore[method-assign]
 
-    result = suspension.resume(client, config, commit=LIVE_COMMIT, timeout_seconds=10, interval_seconds=0)
+    result = _resume(client, config, commit=LIVE_COMMIT, timeout_seconds=10, interval_seconds=0)
 
     assert result["redeployed"] is False
     assert result["live_deploy_before"]["id"] == result["live_deploy"]["id"] == LIVE_DEPLOY
@@ -1275,7 +1303,7 @@ def test_resume_never_follows_a_redirect_to_a_valid_identity(fake) -> None:
     state, config, client = _ready(fake)
     _suspended(state)
     state.health_redirect = f"{config.origin_url}/elsewhere"
-    result = suspension.resume(client, config, commit=LIVE_COMMIT, timeout_seconds=0.2, interval_seconds=0.05)
+    result = _resume(client, config, commit=LIVE_COMMIT, timeout_seconds=0.2, interval_seconds=0.05)
     assert result["outcome"] == "resume_unconfirmed"
     assert "does not serve the app" in result["waiting_for"]
 
@@ -1718,9 +1746,12 @@ def test_a_resume_render_refuses_is_reported_refused(fake) -> None:
     state.unavailable = {("POST", "/resume"): 1}
     state.unavailable_status = 400
 
-    result = suspension.resume(client, config, commit=LIVE_COMMIT, timeout_seconds=10, interval_seconds=0)
+    result = _resume(client, config, commit=LIVE_COMMIT, timeout_seconds=10, interval_seconds=0)
 
-    assert result == {"outcome": "refused", "request": {"http_status": 400}}
+    assert result == {
+        "outcome": "refused", "request": {"http_status": 400}, "branch_tip": LIVE_COMMIT,
+        "limits": suspension.RESUME_LIMITS,
+    }
 
 
 @pytest.mark.parametrize("answer", [(503, {}), (200, {"deploys": []}), (200, [["not", "an", "object"]])], ids=["503", "object", "nested"])
@@ -1738,7 +1769,7 @@ def test_resume_read_back_sets_aside_an_unusable_deploy_list(fake, answer) -> No
 
     _rewrite(state, flaky)
 
-    result = suspension.resume(client, config, commit=LIVE_COMMIT, timeout_seconds=10, interval_seconds=0)
+    result = _resume(client, config, commit=LIVE_COMMIT, timeout_seconds=10, interval_seconds=0)
 
     assert result["outcome"] == "resumed"
     assert result["discarded_reads"]["count"] == 2
@@ -1758,7 +1789,7 @@ def test_resume_that_never_confirms_keeps_the_last_good_observation(fake) -> Non
 
     _rewrite(state, after_resume)
 
-    result = suspension.resume(client, config, commit=LIVE_COMMIT, timeout_seconds=0.2, interval_seconds=0.05)
+    result = _resume(client, config, commit=LIVE_COMMIT, timeout_seconds=0.2, interval_seconds=0.05)
 
     assert result["outcome"] == "resume_unconfirmed"
     assert result["waiting_for"] == "the service could not be read"
@@ -1810,7 +1841,7 @@ def test_a_resume_acknowledged_with_a_plain_text_body_is_sent(fake) -> None:
     _suspended(state)
     _ack_as(state, "/resume", PLAIN_ACCEPTED)
 
-    result = suspension.resume(client, config, commit=LIVE_COMMIT, timeout_seconds=10, interval_seconds=0)
+    result = _resume(client, config, commit=LIVE_COMMIT, timeout_seconds=10, interval_seconds=0)
 
     assert result["request"] == "sent"
     assert result["outcome"] == "resumed"
@@ -1874,7 +1905,7 @@ def test_resume_names_the_deploy_stage_when_the_deploy_list_cannot_be_read(fake)
     _suspended(state)
     _deploy_reads_after_resume(state, lambda n, sent: (503, {}))
 
-    result = suspension.resume(client, config, commit=LIVE_COMMIT, timeout_seconds=0.2, interval_seconds=0.05)
+    result = _resume(client, config, commit=LIVE_COMMIT, timeout_seconds=0.2, interval_seconds=0.05)
 
     assert result["outcome"] == "resume_unconfirmed"
     assert "deploy list" in result["waiting_for"]
@@ -1889,7 +1920,7 @@ def test_resume_keeps_the_last_usable_deploy_while_a_later_stage_fails(fake) -> 
     state.health_page = (200, RawBody("text/html", b"<html>starting</html>"))
     _deploy_reads_after_resume(state, lambda n, sent: sent if n == 1 else (503, {}))
 
-    result = suspension.resume(client, config, commit=LIVE_COMMIT, timeout_seconds=0.2, interval_seconds=0.05)
+    result = _resume(client, config, commit=LIVE_COMMIT, timeout_seconds=0.2, interval_seconds=0.05)
 
     assert result["outcome"] == "resume_unconfirmed"
     assert result["live_deploy"]["id"] == LIVE_DEPLOY
@@ -1921,7 +1952,7 @@ def test_resume_keeps_each_url_s_last_identity_and_needs_both_in_one_round(fake)
 
     _rewrite(state, alternating)
 
-    result = suspension.resume(client, config, commit=LIVE_COMMIT, timeout_seconds=0.3, interval_seconds=0.05)
+    result = _resume(client, config, commit=LIVE_COMMIT, timeout_seconds=0.3, interval_seconds=0.05)
 
     identity = {"status": 200, "service_id": SERVICE_ID, "git_sha": LIVE_COMMIT}
     assert result["outcome"] == "resume_unconfirmed"
@@ -1934,7 +1965,7 @@ def test_resume_confirms_when_both_urls_serve_the_app_in_the_same_round(fake) ->
     config = _two_urls(config)
     _suspended(state)
 
-    result = suspension.resume(client, config, commit=LIVE_COMMIT, timeout_seconds=10, interval_seconds=0)
+    result = _resume(client, config, commit=LIVE_COMMIT, timeout_seconds=10, interval_seconds=0)
 
     assert result["outcome"] == "resumed"
     assert set(result["app"]) == {config.origin_url + "/health", config.public_url + "/health"}
@@ -2034,7 +2065,7 @@ def test_a_deploy_list_with_an_ill_typed_field_is_set_aside_during_resume(fake, 
 
     _rewrite(state, ill_typed)
 
-    result = suspension.resume(client, config, commit=LIVE_COMMIT, timeout_seconds=10, interval_seconds=0)
+    result = _resume(client, config, commit=LIVE_COMMIT, timeout_seconds=10, interval_seconds=0)
 
     assert result["outcome"] == "resumed"
     assert result["discarded_reads"] == {
@@ -2118,7 +2149,7 @@ def test_resume_passes_with_a_historical_image_deploy_that_has_no_commit(fake) -
     _suspended(state)
     state.deploys.append({"id": "dep-image0001", "status": "deactivated", "image": {"ref": "x"}})
 
-    result = suspension.resume(client, config, commit=LIVE_COMMIT, timeout_seconds=10, interval_seconds=0)
+    result = _resume(client, config, commit=LIVE_COMMIT, timeout_seconds=10, interval_seconds=0)
 
     assert result["outcome"] == "resumed"
     assert result["discarded_reads"]["count"] == 0
@@ -2141,7 +2172,7 @@ def test_a_historical_row_with_an_ill_typed_commit_still_sets_the_list_aside(fak
 
     _rewrite(state, ill_typed)
 
-    result = suspension.resume(client, config, commit=LIVE_COMMIT, timeout_seconds=10, interval_seconds=0)
+    result = _resume(client, config, commit=LIVE_COMMIT, timeout_seconds=10, interval_seconds=0)
 
     assert result["outcome"] == "resumed"
     assert result["discarded_reads"]["count"] == 1
@@ -2152,7 +2183,7 @@ def test_resume_tolerates_ill_typed_deploy_ids_in_the_history(fake) -> None:
     _suspended(state)
     state.deploys[1]["id"] = ["dep-earlier01"]
 
-    result = suspension.resume(client, config, commit=LIVE_COMMIT, timeout_seconds=10, interval_seconds=0)
+    result = _resume(client, config, commit=LIVE_COMMIT, timeout_seconds=10, interval_seconds=0)
 
     assert result["outcome"] == "resumed"
     assert result["redeployed"] is False
@@ -2164,3 +2195,307 @@ def test_the_active_deploy_diagnostic_never_echoes_an_unvalidated_id(fake) -> No
     with pytest.raises(OpsError) as raised:
         render.status(client, config)
     assert MARKER not in str(raised.value)
+
+
+# R3 (naapps 98b17aa7): Render's resume rebuilds the branch tip, so resume requires
+# the tip to be the expected commit, read from the configured remote.
+
+
+def _suspended_history(history):
+    state, config, client, work, live, approved, tip = history
+    _suspended(state)
+    return state, config, client, work, live, tip
+
+
+def test_resume_refuses_when_the_branch_tip_is_not_the_expected_commit(history) -> None:
+    state, config, client, work, live, tip = _suspended_history(history)
+
+    with pytest.raises(OpsError) as raised:
+        suspension.resume(client, config, commit=live, timeout_seconds=10, interval_seconds=0)
+
+    assert live in str(raised.value) and tip in str(raised.value)
+    assert state.posts() == []
+
+
+def test_resume_reads_the_tip_from_the_remote_not_a_stale_local_ref(history, tmp_path) -> None:
+    state, config, client, work, live, tip = _suspended_history(history)
+    other = tmp_path / "other"
+    _git(tmp_path, "clone", config.repo, str(other))
+    moved = _commit(other, "merged during the window")
+    _push(other)
+
+    with pytest.raises(OpsError, match=moved):
+        suspension.resume(client, config, commit=tip, timeout_seconds=10, interval_seconds=0)
+    assert state.posts() == []
+
+
+def test_resume_proceeds_when_the_tip_is_the_expected_commit_and_states_its_limits(history) -> None:
+    state, config, client, work, live, tip = _suspended_history(history)
+    _live(state, tip)
+
+    result = suspension.resume(client, config, commit=tip, timeout_seconds=10, interval_seconds=0)
+
+    assert result["outcome"] == "resumed"
+    assert result["branch_tip"] == tip
+    limits = " ".join(result["limits"])
+    assert "merge" in limits and "freeze" in limits
+    assert "base" in limits and "layers" in limits
+
+
+def test_resume_fails_closed_when_the_remote_cannot_be_read(fake, checkout) -> None:
+    state, config, client = _ready(fake)
+    work, live = checkout
+    config = replace(config, repo=str(work.parent / "missing.git"))
+    state.service["repo"] = config.repo
+    _suspended(state)
+
+    with pytest.raises(OpsError, match="failed to read"):
+        suspension.resume(client, config, commit=live, timeout_seconds=10, interval_seconds=0)
+    assert state.posts() == []
+
+
+
+# (d): a reviewed rollback on a suspended service (naapps 8c0a4439).
+
+
+def _rollback_suspended(client, config, **kwargs):
+    kwargs.setdefault("timeout_seconds", 10)
+    kwargs.setdefault("interval_seconds", 0)
+    return suspension.rollback_suspended(
+        client, config, rollback_deploy_id=EARLIER_DEPLOY, rollback_commit=EARLIER_COMMIT,
+        current_deploy_id=LIVE_DEPLOY, current_commit=LIVE_COMMIT, **kwargs,
+    )
+
+
+def test_a_rollback_on_a_suspended_service_reads_back_trigger_commit_build_and_suspension(fake) -> None:
+    state, config, client = _ready(fake)
+    _suspended(state)
+
+    result = _rollback_suspended(client, config)
+
+    assert state.posts() == [(f"/v1/services/{SERVICE_ID}/rollback", {"deployId": EARLIER_DEPLOY})]
+    assert result["outcome"] == "rolled_back"
+    assert result["target"]["commit"] == EARLIER_COMMIT
+    assert result["rollback_deploy"]["commit"] == EARLIER_COMMIT
+    assert result["rollback_deploy"]["status"] == "live"
+    assert result["trigger"] == "rollback"
+    assert result["build_log"]["lines"] == 0
+    assert result["suspended_before"] == "suspended"
+    assert result["suspended_after"] == "suspended"
+    assert ops_cli.exit_status(result) == 0
+
+
+def test_a_rollback_that_lifts_the_suspension_says_so(fake) -> None:
+    state, config, client = _ready(fake)
+    _suspended(state)
+    state.rollback_resumes = True
+
+    result = _rollback_suspended(client, config)
+
+    assert result["suspended_after"] == "not_suspended"
+
+
+def test_a_rollback_that_builds_reports_its_build_lines(fake) -> None:
+    state, config, client = _ready(fake)
+    _suspended(state)
+    state.rollback_build_lines = 3
+
+    result = _rollback_suspended(client, config)
+
+    assert result["build_log"]["lines"] == 3
+    assert "building line" not in json.dumps(result)
+
+
+def test_the_ordinary_rollback_still_refuses_a_suspended_service(fake) -> None:
+    state, config, client = _ready(fake)
+    _suspended(state)
+    with pytest.raises(OpsError, match="suspended"):
+        render.rollback(
+            client, config, rollback_deploy_id=EARLIER_DEPLOY, rollback_commit=EARLIER_COMMIT,
+            current_deploy_id=LIVE_DEPLOY, current_commit=LIVE_COMMIT, timeout_seconds=10, interval_seconds=0,
+        )
+    assert state.posts() == []
+
+
+def test_a_suspended_rollback_refuses_a_target_whose_commit_differs_before_sending(fake) -> None:
+    state, config, client = _ready(fake)
+    _suspended(state)
+    with pytest.raises(OpsError, match="approved artifact"):
+        suspension.rollback_suspended(
+            client, config, rollback_deploy_id=EARLIER_DEPLOY, rollback_commit="e" * 40,
+            current_deploy_id=LIVE_DEPLOY, current_commit=LIVE_COMMIT, timeout_seconds=10, interval_seconds=0,
+        )
+    assert state.posts() == []
+
+
+def test_a_suspended_rollback_render_refuses_is_reported_refused(fake) -> None:
+    state, config, client = _ready(fake)
+    _suspended(state)
+    state.unavailable = {("POST", "/rollback"): 1}
+    state.unavailable_status = 409
+
+    result = _rollback_suspended(client, config)
+
+    assert result["outcome"] == "refused"
+    assert result["request"] == {"http_status": 409}
+    assert ops_cli.exit_status(result) == 3
+
+
+def test_a_suspended_rollback_whose_answer_is_lost_is_indeterminate(fake) -> None:
+    state, config, client = _ready(fake)
+    _suspended(state)
+    state.unavailable = {("POST", "/rollback"): 1}
+
+    result = _rollback_suspended(client, config)
+
+    assert result["outcome"] == "rollback_indeterminate"
+    assert "list the service's deploys" in result["next_step"]
+    assert sum(1 for path, _ in state.posts() if path.endswith("/rollback")) == 1
+
+
+def test_a_suspended_rollback_created_for_another_commit_is_reported(fake) -> None:
+    state, config, client = _ready(fake)
+    _suspended(state)
+
+    def other_commit(method, path, sent):
+        status, payload = sent
+        if method == "POST" and path.endswith("/rollback"):
+            return status, {**payload, "commit": {"id": "f" * 40}}
+        return sent
+
+    _rewrite(state, other_commit)
+
+    result = _rollback_suspended(client, config)
+
+    assert result["outcome"] == "rollback_mismatch"
+    assert result["rollback_deploy"]["id"] == "dep-new0001"
+
+
+def test_a_suspended_rollback_sets_aside_failed_reads_and_keeps_the_created_id(fake) -> None:
+    state, config, client = _ready(fake)
+    _suspended(state)
+    state.unavailable = {("GET", "/deploys/dep-new0001"): 10_000}
+
+    result = _rollback_suspended(client, config, timeout_seconds=0.2, interval_seconds=0.05)
+
+    assert result["outcome"] == "rollback_unconfirmed"
+    assert result["rollback_deploy"]["id"] == "dep-new0001"
+    assert result["discarded_reads"]["last"] == {"http_status": 503}
+
+
+def test_a_suspended_rollback_keeps_its_outcome_when_the_build_log_cannot_be_read(fake) -> None:
+    state, config, client = _ready(fake)
+    _suspended(state)
+    state.unavailable = {("GET", "/v1/logs"): 10_000}
+
+    result = _rollback_suspended(client, config)
+
+    assert result["outcome"] == "rolled_back"
+    assert "unavailable" in result["build_log"]
+
+
+def test_the_cli_rollback_opts_into_a_suspended_service_only_explicitly(monkeypatch) -> None:
+    monkeypatch.delenv("ALLOW_SUSPENDED", raising=False)
+    assert ops_cli.parser().parse_args(["rollback"]).allow_suspended is False
+    monkeypatch.setenv("ALLOW_SUSPENDED", "1")
+    assert ops_cli.parser().parse_args(["rollback"]).allow_suspended is True
+
+
+def test_a_suspended_rollback_sets_aside_a_read_naming_another_deploy(fake) -> None:
+    state, config, client = _ready(fake)
+    _suspended(state)
+    remaining = [2]
+
+    def other_deploy(method, path, sent):
+        if method == "GET" and path.endswith("/deploys/dep-new0001") and remaining[0] > 0:
+            remaining[0] -= 1
+            return 200, {"id": "dep-other0001", "status": "live", "commit": {"id": EARLIER_COMMIT}}
+        return sent
+
+    _rewrite(state, other_deploy)
+
+    result = _rollback_suspended(client, config)
+
+    assert result["outcome"] == "rolled_back"
+    assert result["discarded_reads"]["count"] == 2
+
+
+# naapp#80 review round 1: the tip is read from the remote in one step; the
+# suspended rollback decides only on a bound read of the created deploy.
+
+
+def test_the_branch_tip_is_read_from_the_remote_without_any_local_repository(history, tmp_path, monkeypatch) -> None:
+    state, config, client, work, live, approved, tip = history
+    outside = tmp_path / "not-a-repository"
+    outside.mkdir()
+    monkeypatch.chdir(outside)
+
+    assert render.read_branch_tip(config) == tip
+
+
+def test_the_branch_tip_is_exactly_the_configured_ref_not_one_ending_like_it(history, tmp_path) -> None:
+    state, config, client, work, live, approved, tip = history
+    _git(work, "push", "origin", f"{live}:refs/heads/other/refs/heads/main")
+
+    assert render.read_branch_tip(config) == tip
+
+
+def test_an_unreadable_branch_fails_closed(history, tmp_path) -> None:
+    state, config, client, work, live, approved, tip = history
+    with pytest.raises(OpsError, match="failed to read"):
+        render.read_branch_tip(replace(config, branch="absent"))
+
+
+def _ack(state: FakeRender, rewrite_ack) -> None:
+    def rewrite(method, path, sent):
+        status, payload = sent
+        if method == "POST" and path.endswith("/rollback") and status == 201:
+            return status, rewrite_ack(dict(payload))
+        return sent
+
+    _rewrite(state, rewrite)
+
+
+def test_an_acknowledgement_with_only_the_id_is_followed_by_reads(fake) -> None:
+    state, config, client = _ready(fake)
+    _suspended(state)
+    _ack(state, lambda ack: {"id": ack["id"]})
+
+    result = _rollback_suspended(client, config)
+
+    assert result["outcome"] == "rolled_back"
+    assert result["rollback_deploy"]["commit"] == EARLIER_COMMIT
+
+
+def test_a_read_showing_another_commit_live_is_a_mismatch_despite_the_acknowledgement(fake) -> None:
+    state, config, client = _ready(fake)
+    _suspended(state)
+
+    def other_live(method, path, sent):
+        if method == "GET" and path.endswith("/deploys/dep-new0001"):
+            return 200, {"id": "dep-new0001", "status": "live", "commit": {"id": "f" * 40}}
+        return sent
+
+    _rewrite(state, other_live)
+
+    result = _rollback_suspended(client, config)
+
+    assert result["outcome"] == "rollback_mismatch"
+    assert ops_cli.exit_status(result) == 3
+
+
+def test_a_live_read_without_a_commit_stays_unconfirmed(fake) -> None:
+    state, config, client = _ready(fake)
+    _suspended(state)
+
+    def no_commit(method, path, sent):
+        if method == "GET" and path.endswith("/deploys/dep-new0001"):
+            return 200, {"id": "dep-new0001", "status": "live"}
+        return sent
+
+    _rewrite(state, no_commit)
+
+    result = _rollback_suspended(client, config, timeout_seconds=0.2, interval_seconds=0.05)
+
+    assert result["outcome"] == "rollback_unconfirmed"
+    assert sum(1 for path, _ in state.posts() if path.endswith("/rollback")) == 1

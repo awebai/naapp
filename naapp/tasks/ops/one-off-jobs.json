@@ -1,3 +1,7 @@
 {
-  "board-move-help": ["/app/.venv/bin/python", "-m", "aweb_tasks.board_move", "--help"]
+  "board-move-help": ["/app/.venv/bin/python", "-m", "aweb_tasks.board_move", "--help"],
+  "board-move-list-live": [
+    "/app/.venv/bin/python", "-m", "aweb_tasks.board_move", "list-live",
+    "--installation-id", {"slot": "installation_id", "type": "uuid"}
+  ]
 }

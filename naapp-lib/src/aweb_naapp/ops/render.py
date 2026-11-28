@@ -285,6 +285,19 @@ def deploy_commit(deploy: dict[str, Any]) -> str:
     return text(_mapping(deploy.get("commit")).get("id")) or text(deploy.get("commitId")) or ""
 
 
+def commit_ill_typed(deploy: dict[str, Any]) -> bool:
+    """The deploy carries commit metadata of another type. Absent metadata is not
+    ill-typed: an image-backed deploy in the history has none."""
+    commit, commit_id = deploy.get("commit"), deploy.get("commitId")
+    if commit_id is not None and text(commit_id) is None:
+        return True
+    if commit is None:
+        return False
+    if not isinstance(commit, dict):
+        return True
+    return commit.get("id") is not None and text(commit.get("id")) is None
+
+
 def deploy_status(deploy: dict[str, Any]) -> str | None:
     """The deploy's status when it is one Render documents, else None."""
     status = text(deploy.get("status"))
@@ -481,7 +494,7 @@ def current_live(deploys: list[dict[str, Any]]) -> dict[str, Any]:
         )
     active = [deploy for deploy in deploys if deploy_status(deploy) in IN_PROGRESS_STATUSES]
     if active:
-        raise OpsError(f"another deploy is active: {active[0].get('id')}")
+        raise OpsError(f"another deploy is active: {token(active[0].get('id'), DEPLOY_RE)}")
     live = [deploy for deploy in deploys if deploy_status(deploy) == "live"]
     if len(live) != 1:
         raise OpsError(f"expected exactly one live deploy, found {len(live)}")

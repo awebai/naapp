@@ -31,6 +31,7 @@ from aweb_naapp.ops.render import (
     ReadBack,
     RenderClient,
     app_identity,
+    commit_ill_typed,
     current_live,
     definite_refusal,
     deploy_commit,
@@ -67,10 +68,10 @@ def _settled_live(reads: ReadBack, client: RenderClient, config: ProductionConfi
     deploys = reads.read(lambda: client.deploys(config.service_id))
     if deploys is None:
         return None
-    if any(
-        deploy_status(deploy) is None or token(deploy_commit(deploy), COMMIT_RE) is None
-        for deploy in deploys
-    ):
+    # Every row needs a documented status and well-typed commit metadata, but not a
+    # commit: a historical image row has none. Resume then requires the live
+    # deploy's commit to be the expected one.
+    if any(deploy_status(deploy) is None or commit_ill_typed(deploy) for deploy in deploys):
         reads.discard({"unusable": "a deploy has an unknown or ill-typed field"})
         return None
     try:
@@ -236,14 +237,16 @@ def resume(
             }
         sleep(interval_seconds)
     assert live is not None and deploys is not None and service is not None
-    known = {deploy.get("id") for deploy in before}
+    known = {token(deploy.get("id"), DEPLOY_RE) for deploy in before}
     return {
         "outcome": "resumed",
         "request": request,
         "service": safe_service(service),
         **redeploy_observation(before, live),
         "live_deploy": safe_deploy(live),
-        "new_deploys": [safe_deploy(deploy) for deploy in deploys if deploy.get("id") not in known],
+        "new_deploys": [
+            safe_deploy(deploy) for deploy in deploys if token(deploy.get("id"), DEPLOY_RE) not in known
+        ],
         "app": app,
         "discarded_reads": reads.summary(),
     }

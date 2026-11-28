@@ -2108,3 +2108,59 @@ def test_suspend_records_a_health_media_type_only_from_the_approved_vocabulary(f
 
     assert result["while_suspended"][config.origin_url + "/health"]["content_type"] == recorded
     assert MARKER.lower() not in json.dumps(result).lower()
+
+
+# aweb-aebm review round 1 (naapp#77): historical rows may lack a commit; ids are typed.
+
+
+def test_resume_passes_with_a_historical_image_deploy_that_has_no_commit(fake) -> None:
+    state, config, client = _ready(fake)
+    _suspended(state)
+    state.deploys.append({"id": "dep-image0001", "status": "deactivated", "image": {"ref": "x"}})
+
+    result = suspension.resume(client, config, commit=LIVE_COMMIT, timeout_seconds=10, interval_seconds=0)
+
+    assert result["outcome"] == "resumed"
+    assert result["discarded_reads"]["count"] == 0
+
+
+def test_a_historical_row_with_an_ill_typed_commit_still_sets_the_list_aside(fake) -> None:
+    state, config, client = _ready(fake)
+    _suspended(state)
+    reads = [0]
+
+    def ill_typed(method, path, sent):
+        status, payload = sent
+        resumed = any(p.endswith("/resume") for p, _ in state.posts())
+        if resumed and method == "GET" and "/deploys?" in path:
+            reads[0] += 1
+            if reads[0] == 1:
+                old = {**payload[1]["deploy"], "commit": ["x"]}
+                return 200, [payload[0], {"deploy": old, "cursor": "x"}]
+        return sent
+
+    _rewrite(state, ill_typed)
+
+    result = suspension.resume(client, config, commit=LIVE_COMMIT, timeout_seconds=10, interval_seconds=0)
+
+    assert result["outcome"] == "resumed"
+    assert result["discarded_reads"]["count"] == 1
+
+
+def test_resume_tolerates_ill_typed_deploy_ids_in_the_history(fake) -> None:
+    state, config, client = _ready(fake)
+    _suspended(state)
+    state.deploys[1]["id"] = ["dep-earlier01"]
+
+    result = suspension.resume(client, config, commit=LIVE_COMMIT, timeout_seconds=10, interval_seconds=0)
+
+    assert result["outcome"] == "resumed"
+    assert result["redeployed"] is False
+
+
+def test_the_active_deploy_diagnostic_never_echoes_an_unvalidated_id(fake) -> None:
+    state, config, client = _ready(fake)
+    state.deploys.insert(0, {"id": MARKER, "status": "build_in_progress", "commit": {"id": LIVE_COMMIT}})
+    with pytest.raises(OpsError) as raised:
+        render.status(client, config)
+    assert MARKER not in str(raised.value)

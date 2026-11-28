@@ -1440,6 +1440,21 @@ def test_cli_refuses_a_required_evidence_directory_before_reading_any_key(
     assert "Render env file" not in result.stderr
 
 
+def test_cli_a_suspended_rollback_probes_no_health_and_takes_no_evidence_directory(
+    tmp_path: Path,
+) -> None:
+    result = _cli(
+        "--config", str(_write_config(tmp_path, evidence="required")),
+        "--env-file", str(tmp_path / "absent"), "rollback",
+        env={
+            "PROD_EVIDENCE_DIR": "", "ALLOW_SUSPENDED": "1", "APPLY": "1",
+            "CONFIRM_SERVICE_ID": SERVICE_ID,
+        },
+    )
+    assert result.returncode == 2
+    assert result.stderr.startswith("ERROR: Render env file not found")
+
+
 def test_cli_reports_a_missing_key_file_as_one_error(tmp_path: Path) -> None:
     result = _cli("--config", str(_write_config(tmp_path)), "--env-file", str(tmp_path / "absent"), "status")
     assert result.returncode == 2

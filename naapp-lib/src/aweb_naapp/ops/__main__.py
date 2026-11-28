@@ -100,7 +100,8 @@ def _evidence_run(
 ) -> HealthEvidenceRun | None:
     """The command's evidence directory (PROD_EVIDENCE_DIR), named before any Render
     call or key read, with the executing verifier's identity as its metadata."""
-    if args.command not in EVIDENCE_LABELS:
+    # A suspended rollback reads back what Render did and probes no health surface.
+    if args.command not in EVIDENCE_LABELS or getattr(args, "allow_suspended", False):
         return None
     value = str(args.evidence_dir or "").strip()
     if not value:

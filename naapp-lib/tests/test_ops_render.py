@@ -2805,3 +2805,97 @@ def test_an_unreadable_last_read_keeps_the_earlier_receipts(fake) -> None:
     assert result["outcome"] == "receipts_incomplete"
     assert [receipt["template"] for receipt in result["log"]["receipts"]] == [LIST_LIVE_RECEIPTS[0]]
     assert result["log"]["last_read"] == {"unavailable": {"http_status": 503}}
+
+
+# aweb-aebu: receipts parsed from a later read's readable prefix are kept.
+
+
+def _log_reads(state: FakeRender, answers: list) -> None:
+    """Each log read gets the next answer: a list of lines (one whole page), an HTTP
+    status, or ("partial", lines): a first page of ``lines`` that says more follows,
+    whose next page answers 503."""
+    reads = [0]
+    next_start = "2026-11-28T10:00:05Z"
+
+    def page(lines, more):
+        return 200, {
+            "hasMore": more,
+            "nextStartTime": next_start if more else None,
+            "nextEndTime": "2026-11-28T11:00:00Z" if more else None,
+            "logs": [{"id": f"l{n}", "message": line, "timestamp": "2026-11-28T10:00:01Z", "labels": []}
+                     for n, line in enumerate(lines)],
+        }
+
+    def rewrite(method, path, sent):
+        if not (method == "GET" and path.startswith("/v1/logs?")):
+            return sent
+        if parse_qs(urlsplit(path).query)["startTime"] == [next_start]:
+            return 503, {}
+        answer = answers[min(reads[0], len(answers) - 1)]
+        reads[0] += 1
+        if isinstance(answer, int):
+            return answer, {}
+        if isinstance(answer, tuple):
+            return page(answer[1], True)
+        return page(answer, False)
+
+    _rewrite(state, rewrite)
+
+
+def test_a_completing_receipt_from_a_later_partial_read_completes_the_result(fake) -> None:
+    state, config, client = _ready(fake)
+    _log_reads(state, [["platform roles: none"], ("partial", ["platform roles: none", DIGEST_LINE]), 503])
+
+    result = jobs.run_job(client, config, _completing(), timeout_seconds=10, interval_seconds=0)
+
+    assert result["outcome"] == "succeeded"
+    assert result["log"]["partial"] is True
+    assert result["log"]["last_read"] == {"unavailable": {"http_status": 503}}
+    assert [r["template"] for r in result["log"]["prefix_receipts"]] == [
+        LIST_LIVE_RECEIPTS[0], LIST_LIVE_RECEIPTS[2],
+    ]
+    assert _creates(state) == 1
+
+
+def test_a_later_partial_read_without_a_completing_receipt_keeps_both_reads(fake) -> None:
+    state, config, client = _ready(fake)
+    _log_reads(state, [["platform roles: none"], ("partial", ["platform roles: app_owner"]), 503])
+
+    result = jobs.run_job(client, config, _completing(), timeout_seconds=10, interval_seconds=0)
+
+    assert result["outcome"] == "receipts_incomplete"
+    assert [r["template"] for r in result["log"]["receipts"]] == [LIST_LIVE_RECEIPTS[0]]
+    assert [r["fields"] for r in result["log"]["prefix_receipts"]] == [{"roles": ["app_owner"]}]
+
+
+def test_a_whole_read_is_not_marked_partial(fake) -> None:
+    state, config, client = _ready(fake)
+    _log_reads(state, [["platform roles: none", DIGEST_LINE]])
+
+    result = jobs.run_job(client, config, _completing(), timeout_seconds=10, interval_seconds=0)
+
+    assert result["outcome"] == "succeeded"
+    assert result["log"].get("partial", False) is False
+
+
+def test_a_prefix_survives_later_failed_reads_with_no_whole_read(fake) -> None:
+    state, config, client = _ready(fake)
+    _log_reads(state, [("partial", ["platform roles: app_owner"]), 503])
+
+    result = jobs.run_job(client, config, _completing(), timeout_seconds=10, interval_seconds=0)
+
+    assert result["outcome"] == "receipts_incomplete"
+    assert [r["fields"] for r in result["log"]["prefix_receipts"]] == [{"roles": ["app_owner"]}]
+    assert result["log"]["unavailable"] == {"http_status": 503}
+
+
+def test_a_prefix_survives_later_whole_reads_without_receipts(fake) -> None:
+    state, config, client = _ready(fake)
+    _log_reads(state, [("partial", ["platform roles: app_owner"]), []])
+
+    result = jobs.run_job(client, config, _completing(), timeout_seconds=10, interval_seconds=0)
+
+    assert result["outcome"] == "receipts_incomplete"
+    assert [r["fields"] for r in result["log"]["prefix_receipts"]] == [{"roles": ["app_owner"]}]
+    assert result["log"]["receipts"] == []
+    assert "last_read" not in result["log"]

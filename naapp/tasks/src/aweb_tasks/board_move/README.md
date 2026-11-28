@@ -151,7 +151,7 @@ Then grant `tasks.write` and `tasks.override`; our agents switch to `aw tasks`.
 
    Its line, `sha256 <hex> bytes <n> lines <m>`, must equal the `dataset` line from step 5. If it does, no write committed.
    - **It reads no grant and starts no app runtime,** so no drain runs. Its one transaction, run as the owner, runs the writer check and then lists:
-     1. `lock.sql` takes the seven dataset tables' EXCLUSIVE locks and holds them. It waits at most 10 s, so a transaction that has written the dataset makes it refuse with `lock_timeout`. It also turns JIT off for the transaction.
+     1. `lock.sql` takes the seven dataset tables' EXCLUSIVE locks and holds them. It waits at most 10 s for each table's lock in turn, so a transaction that has written the dataset makes it refuse with `lock_timeout`. It also turns JIT off for the transaction.
      2. `writer_authority.sql` reads S and A3, the dataset's shape and every principal's write authority, as [the write-authority preflight](#the-write-authority-preflight) describes.
      3. `sessions.sql` first checks that this transaction holds the EXCLUSIVE lock on each of the seven tables, as their names resolve now (`lock_not_held`). `lock.sql` skips a name that was missing when it ran, so a table that appeared later would otherwise pass S unlocked. A held lock keeps its table from being renamed or dropped until the listing ends. Then it reads P and C3:
         - **P:** no prepared transaction in the database.
@@ -167,7 +167,10 @@ Then grant `tasks.write` and `tasks.override`; our agents switch to `aw tasks`.
      - The job first echoes them, as `platform roles: <names>` or `platform roles: none`.
      - Each must be an existing login role, neither the owner nor a superuser, so A3 checks it as a principal.
      - **On Render the set is empty.** In four reads of tasks-db's sessions, no platform role kept a session there.
-   - **How long the locks are held,** once taken: the time of the check and the listing. On tasks-db the check took about 36 s with JIT, almost all of it compiling its plan, and 318 ms without. So the check's transaction runs with JIT off. This is apart from the at most 10 s it may wait to take the locks.
+   - **How long the locks are held,** once taken, is the time of the check and the listing. That is apart from the wait to take them.
+     - On tasks-db, before JIT was turned off, the check held the locks for about 36 s a run.
+     - A read-only EXPLAIN of `writer_authority.sql` then spent 36.1 s of its 36.5 s compiling the plan (JIT), and the read-only preflight without JIT took 318 ms. So the check's transaction runs with JIT off.
+     - The hold with JIT off is the next rehearsal's to measure.
    - **A refusal** prints one `refused: code|principal|role|object` line for each reason, and the job exits with status 3. A refusal changes nothing.
    - **A superuser's session makes it refuse at random.** On Render one comes and goes in tasks-db. Refusing is right, because a superuser can write. Rerun the whole command while the hold of steps 1 to 3 remains in effect.
    - **The installation id is taken from the approved listing, not from the grant.** Every dataset row of that listing carries it, so another installation's listing can never equal the baseline. A wrong id can only fail the comparison, never pass it.

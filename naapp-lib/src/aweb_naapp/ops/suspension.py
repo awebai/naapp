@@ -22,7 +22,6 @@ from __future__ import annotations
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 from typing import Any
 
 from aweb_naapp.ops.render import (
@@ -198,11 +197,10 @@ def resume(
     config: ProductionConfig,
     *,
     commit: str,
-    repo_root: Path,
     timeout_seconds: float = 900,
     interval_seconds: float = 10.0,
     sleep: Callable[[float], None] = time.sleep,
-    branch_tip: Callable[[Path, ProductionConfig], str] = read_branch_tip,
+    branch_tip: Callable[[ProductionConfig], str] = read_branch_tip,
 ) -> dict[str, Any]:
     """Resume the pinned service and wait until it serves the app at ``commit``.
 
@@ -211,7 +209,7 @@ def resume(
     identity at ``commit``. It records whether Render made a new deploy to resume."""
     require_commit(commit)
     validate_service(client.service(config.service_id), config, suspended="suspended")
-    tip = branch_tip(repo_root, config)
+    tip = branch_tip(config)
     if tip != commit:
         raise OpsError(
             f"resume refused, nothing was sent: Render rebuilds the branch tip on resume, and "
@@ -363,23 +361,29 @@ def rollback_suspended(
     result["request"] = "sent"
     reads = ReadBack()
     deploy = created
-    if deploy_commit(created) != rollback_commit:
+    # The acknowledgement can only show a mismatch: its commit is optional, and only a
+    # bound read of the created deploy can show it live at the expected commit.
+    acknowledged = deploy_commit(created)
+    if acknowledged and acknowledged != rollback_commit:
         outcome = "rollback_mismatch"
     else:
+        outcome = "rollback_unconfirmed"
         deadline = time.monotonic() + timeout_seconds
         while True:
             observed = _bound_deploy(reads, client, config, created_id)
             if observed is not None:
                 deploy = observed
-            status = deploy_status(deploy)
-            if status == "live":
-                outcome = "rolled_back"
-                break
-            if status in FAILURE_STATUSES or status == "deactivated":
-                outcome = "rollback_failed"
-                break
+                commit, status = deploy_commit(observed), deploy_status(observed)
+                if commit and commit != rollback_commit:
+                    outcome = "rollback_mismatch"
+                    break
+                if status in FAILURE_STATUSES or status == "deactivated":
+                    outcome = "rollback_failed"
+                    break
+                if status == "live" and commit == rollback_commit:
+                    outcome = "rolled_back"
+                    break
             if time.monotonic() >= deadline:
-                outcome = "rollback_unconfirmed"
                 break
             sleep(interval_seconds)
     after = _pinned_service(reads, client, config)

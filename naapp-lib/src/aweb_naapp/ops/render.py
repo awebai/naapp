@@ -438,9 +438,28 @@ def _fetched_tip(repo_root: Path, url: str, branch: str, *, which: str) -> str:
         raise OpsError(f"failed to read {remote_ref} from the {which} remote") from exc
 
 
-def read_branch_tip(repo_root: Path, config: ProductionConfig) -> str:
-    """The configured branch's tip as the configured remote has it now."""
-    return _fetched_tip(repo_root, config.repo, config.branch, which="configured")
+def read_branch_tip(config: ProductionConfig) -> str:
+    """The configured branch's tip as the configured remote has it now, read in one
+    step from the remote itself: no local repository or shared FETCH_HEAD is
+    involved, so a concurrent fetch cannot change the answer."""
+    remote_ref = f"refs/heads/{config.branch}"
+    try:
+        listed = _run_git(
+            ["ls-remote", config.repo, remote_ref], check=True, text=True, capture_output=True
+        ).stdout
+    except subprocess.CalledProcessError as exc:
+        raise OpsError(f"failed to read {remote_ref} from the configured remote") from exc
+    # ls-remote matches a pattern by its tail, so keep only the exact ref.
+    tips = [
+        parts[0]
+        for parts in (line.split("\t") for line in listed.splitlines())
+        if len(parts) == 2 and parts[1] == remote_ref
+    ]
+    if len(tips) != 1 or not COMMIT_RE.fullmatch(tips[0]):
+        raise OpsError(
+            f"failed to read {remote_ref} from the configured remote: expected exactly one full commit"
+        )
+    return tips[0]
 
 
 def _on_branch(repo_root: Path, commit: str, tip: str) -> bool:

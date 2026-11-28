@@ -822,7 +822,7 @@ def _resume(client, config, *, commit, **kwargs):
     passes, and the test exercises what follows it. The guard itself is tested
     against a real remote below."""
     return suspension.resume(
-        client, config, commit=commit, repo_root=Path("."), branch_tip=lambda _root, _config: commit, **kwargs
+        client, config, commit=commit, branch_tip=lambda _config: commit, **kwargs
     )
 
 
@@ -2211,7 +2211,7 @@ def test_resume_refuses_when_the_branch_tip_is_not_the_expected_commit(history) 
     state, config, client, work, live, tip = _suspended_history(history)
 
     with pytest.raises(OpsError) as raised:
-        suspension.resume(client, config, commit=live, repo_root=work, timeout_seconds=10, interval_seconds=0)
+        suspension.resume(client, config, commit=live, timeout_seconds=10, interval_seconds=0)
 
     assert live in str(raised.value) and tip in str(raised.value)
     assert state.posts() == []
@@ -2225,7 +2225,7 @@ def test_resume_reads_the_tip_from_the_remote_not_a_stale_local_ref(history, tmp
     _push(other)
 
     with pytest.raises(OpsError, match=moved):
-        suspension.resume(client, config, commit=tip, repo_root=work, timeout_seconds=10, interval_seconds=0)
+        suspension.resume(client, config, commit=tip, timeout_seconds=10, interval_seconds=0)
     assert state.posts() == []
 
 
@@ -2233,7 +2233,7 @@ def test_resume_proceeds_when_the_tip_is_the_expected_commit_and_states_its_limi
     state, config, client, work, live, tip = _suspended_history(history)
     _live(state, tip)
 
-    result = suspension.resume(client, config, commit=tip, repo_root=work, timeout_seconds=10, interval_seconds=0)
+    result = suspension.resume(client, config, commit=tip, timeout_seconds=10, interval_seconds=0)
 
     assert result["outcome"] == "resumed"
     assert result["branch_tip"] == tip
@@ -2250,13 +2250,9 @@ def test_resume_fails_closed_when_the_remote_cannot_be_read(fake, checkout) -> N
     _suspended(state)
 
     with pytest.raises(OpsError, match="failed to read"):
-        suspension.resume(client, config, commit=live, repo_root=work, timeout_seconds=10, interval_seconds=0)
+        suspension.resume(client, config, commit=live, timeout_seconds=10, interval_seconds=0)
     assert state.posts() == []
 
-
-def test_the_cli_resume_target_names_the_repository_root() -> None:
-    cli = ops_cli.parser().parse_args(["resume", "--repo-root", "/x", "--commit", LIVE_COMMIT])
-    assert cli.repo_root == "/x"
 
 
 # (d): a reviewed rollback on a suspended service (naapps 8c0a4439).
@@ -2422,3 +2418,84 @@ def test_a_suspended_rollback_sets_aside_a_read_naming_another_deploy(fake) -> N
 
     assert result["outcome"] == "rolled_back"
     assert result["discarded_reads"]["count"] == 2
+
+
+# naapp#80 review round 1: the tip is read from the remote in one step; the
+# suspended rollback decides only on a bound read of the created deploy.
+
+
+def test_the_branch_tip_is_read_from_the_remote_without_any_local_repository(history, tmp_path, monkeypatch) -> None:
+    state, config, client, work, live, approved, tip = history
+    outside = tmp_path / "not-a-repository"
+    outside.mkdir()
+    monkeypatch.chdir(outside)
+
+    assert render.read_branch_tip(config) == tip
+
+
+def test_the_branch_tip_is_exactly_the_configured_ref_not_one_ending_like_it(history, tmp_path) -> None:
+    state, config, client, work, live, approved, tip = history
+    _git(work, "push", "origin", f"{live}:refs/heads/other/refs/heads/main")
+
+    assert render.read_branch_tip(config) == tip
+
+
+def test_an_unreadable_branch_fails_closed(history, tmp_path) -> None:
+    state, config, client, work, live, approved, tip = history
+    with pytest.raises(OpsError, match="failed to read"):
+        render.read_branch_tip(replace(config, branch="absent"))
+
+
+def _ack(state: FakeRender, rewrite_ack) -> None:
+    def rewrite(method, path, sent):
+        status, payload = sent
+        if method == "POST" and path.endswith("/rollback") and status == 201:
+            return status, rewrite_ack(dict(payload))
+        return sent
+
+    _rewrite(state, rewrite)
+
+
+def test_an_acknowledgement_with_only_the_id_is_followed_by_reads(fake) -> None:
+    state, config, client = _ready(fake)
+    _suspended(state)
+    _ack(state, lambda ack: {"id": ack["id"]})
+
+    result = _rollback_suspended(client, config)
+
+    assert result["outcome"] == "rolled_back"
+    assert result["rollback_deploy"]["commit"] == EARLIER_COMMIT
+
+
+def test_a_read_showing_another_commit_live_is_a_mismatch_despite_the_acknowledgement(fake) -> None:
+    state, config, client = _ready(fake)
+    _suspended(state)
+
+    def other_live(method, path, sent):
+        if method == "GET" and path.endswith("/deploys/dep-new0001"):
+            return 200, {"id": "dep-new0001", "status": "live", "commit": {"id": "f" * 40}}
+        return sent
+
+    _rewrite(state, other_live)
+
+    result = _rollback_suspended(client, config)
+
+    assert result["outcome"] == "rollback_mismatch"
+    assert ops_cli.exit_status(result) == 3
+
+
+def test_a_live_read_without_a_commit_stays_unconfirmed(fake) -> None:
+    state, config, client = _ready(fake)
+    _suspended(state)
+
+    def no_commit(method, path, sent):
+        if method == "GET" and path.endswith("/deploys/dep-new0001"):
+            return 200, {"id": "dep-new0001", "status": "live"}
+        return sent
+
+    _rewrite(state, no_commit)
+
+    result = _rollback_suspended(client, config, timeout_seconds=0.2, interval_seconds=0.05)
+
+    assert result["outcome"] == "rollback_unconfirmed"
+    assert sum(1 for path, _ in state.posts() if path.endswith("/rollback")) == 1

@@ -68,7 +68,6 @@ def parser() -> argparse.ArgumentParser:
     suspend.add_argument("--timeout", type=int, default=300)
     resume = sub.add_parser("resume")
     resume.add_argument("--commit", default=os.environ.get("PROD_COMMIT", ""))
-    resume.add_argument("--repo-root", default=".")
     resume.add_argument("--timeout", type=int, default=900)
     job = sub.add_parser("job")
     job.add_argument("--jobs-file", default=os.environ.get("JOBS_FILE", "ops/one-off-jobs.json"))
@@ -116,13 +115,7 @@ def run(args: argparse.Namespace) -> dict:
     if args.command == "suspend":
         return suspension.suspend(client, config, timeout_seconds=args.timeout)
     if args.command == "resume":
-        return suspension.resume(
-            client,
-            config,
-            commit=args.commit,
-            repo_root=Path(args.repo_root),
-            timeout_seconds=args.timeout,
-        )
+        return suspension.resume(client, config, commit=args.commit, timeout_seconds=args.timeout)
     if args.command == "job":
         return jobs.run_job(client, config, argv, timeout_seconds=args.timeout)
     if args.allow_suspended:

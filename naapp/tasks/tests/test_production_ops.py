@@ -70,8 +70,3 @@ def test_the_one_off_jobs_are_exactly_the_reviewed_board_move_help() -> None:
         _image_python(), "-m", "aweb_tasks.board_move", "--help",
     ]
 
-
-def test_prod_resume_reads_the_branch_tip_from_the_repository_root() -> None:
-    recipe = re.search(r"^prod-resume:\n((?:\t.*\n)+)", _MAKEFILE, re.MULTILINE)
-    assert recipe, "Makefile has no prod-resume target"
-    assert "--repo-root ../.." in recipe.group(1)

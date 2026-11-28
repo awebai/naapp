@@ -41,7 +41,7 @@ prod-suspend:
 	uv run python -m aweb_naapp.ops --config $(PROD_CONFIG) suspend
 
 prod-resume:
-	uv run python -m aweb_naapp.ops --config $(PROD_CONFIG) resume --repo-root ../..
+	uv run python -m aweb_naapp.ops --config $(PROD_CONFIG) resume
 
 prod-job:
 	uv run python -m aweb_naapp.ops --config $(PROD_CONFIG) job --jobs-file ops/one-off-jobs.json

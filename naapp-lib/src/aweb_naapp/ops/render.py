@@ -17,12 +17,12 @@ import re
 import shlex
 import subprocess
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, fields
 from datetime import UTC, datetime, timedelta
 from http.client import HTTPException
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, Protocol
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
@@ -849,6 +849,15 @@ def iso(moment: datetime) -> str:
     return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+class LineReceipt(Protocol):
+    """A reviewed whole-line template that parses a log line into typed fields."""
+
+    @property
+    def template(self) -> str: ...
+
+    def match(self, line: str) -> dict[str, Any] | None: ...
+
+
 def log_summary(
     client: RenderClient,
     owner_id: str,
@@ -857,45 +866,63 @@ def log_summary(
     start_time: str,
     log_type: str | None = None,
     max_pages: int = LOG_MAX_PAGES,
+    receipts: Sequence[LineReceipt] = (),
 ) -> dict[str, Any]:
     """How many lines ``resource`` logged since ``start_time``, and when. Log text
-    can carry a secret (a job inherits the service's environment), so it is never
-    kept. A page that cannot be read makes the summary unavailable; more pages than
-    the cap make it truncated, with what was counted."""
+    can carry a secret (a job inherits the service's environment), so no line is
+    kept unless one of ``receipts`` matches it whole; such a line is kept, in order,
+    as its typed fields. A page that cannot be read makes the summary unavailable;
+    more pages than the cap make it truncated, with what was counted."""
     lines = 0
     timestamps: list[str] = []
+    matched: list[dict[str, Any]] = []
     start, end = start_time, iso(datetime.now(UTC) + timedelta(minutes=1))
     for _page in range(max_pages):
         try:
             page = client.logs(owner_id, resource, start_time=start, end_time=end, log_type=log_type)
         except (RenderAPIError, RenderAnswerLost) as exc:
-            return _unavailable(api_failure(exc), lines)
+            return _unavailable(api_failure(exc), lines, matched)
         entries, more = page.get("logs"), page.get("hasMore")
         if not isinstance(entries, list) or not isinstance(more, bool):
-            return _unavailable({"unusable": "a log page is not a list of entries"}, lines)
+            return _unavailable({"unusable": "a log page is not a list of entries"}, lines, matched)
         lines += len(entries)
         for entry in entries:
             stamp = token(entry.get("timestamp"), TIMESTAMP_RE) if isinstance(entry, dict) else None
             if stamp is not None:
                 timestamps.append(stamp)
+            message = text(entry.get("message")) if isinstance(entry, dict) else None
+            if message is not None:
+                matched.extend(_receipt_for(message, receipts))
         if not more:
-            return _counted(lines, timestamps, truncated=False)
+            return _counted(lines, timestamps, matched, truncated=False)
         next_start, next_end = page.get("nextStartTime"), page.get("nextEndTime")
         if token(next_start, TIMESTAMP_RE) is None or token(next_end, TIMESTAMP_RE) is None:
-            return _unavailable({"unusable": "a log page has no usable next window"}, lines)
+            return _unavailable({"unusable": "a log page has no usable next window"}, lines, matched)
         start, end = str(next_start), str(next_end)
-    return _counted(lines, timestamps, truncated=True)
+    return _counted(lines, timestamps, matched, truncated=True)
 
 
-def _unavailable(reason: dict[str, Any], lines: int) -> dict[str, Any]:
-    return {"unavailable": reason, "lines_before": lines}
+def _receipt_for(message: str, receipts: Sequence[LineReceipt]) -> list[dict[str, Any]]:
+    """The first template that matches the line whole, as its parsed fields."""
+    for receipt in receipts:
+        fields = receipt.match(message)
+        if fields is not None:
+            return [{"template": receipt.template, "fields": fields}]
+    return []
 
 
-def _counted(lines: int, timestamps: list[str], *, truncated: bool) -> dict[str, Any]:
+def _unavailable(reason: dict[str, Any], lines: int, matched: list[dict[str, Any]]) -> dict[str, Any]:
+    return {"unavailable": reason, "lines_before": lines, "receipts_before": matched}
+
+
+def _counted(
+    lines: int, timestamps: list[str], matched: list[dict[str, Any]], *, truncated: bool
+) -> dict[str, Any]:
     ordered = sorted(timestamps)
     return {
         "lines": lines,
         "first_at": ordered[0] if ordered else None,
         "last_at": ordered[-1] if ordered else None,
         "truncated": truncated,
+        "receipts": matched,
     }

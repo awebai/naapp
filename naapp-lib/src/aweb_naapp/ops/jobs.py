@@ -19,7 +19,9 @@ the cancel are bound to the created job's ID. A read that fails, cannot be used,
 names another job or service, or has an unknown status is set aside; it never
 replaces the last good observation. The job ID and that observation always reach a
 structured result, nothing raises past it, and no text Render or the job sends is
-printed except values of an expected shape. The log is only counted.
+printed except values of an expected shape. The log is counted, and a line is
+printed only when an entry's reviewed receipt template matches it whole, parsed
+into typed fields. Render exposes no job exit code, only the job's status.
 """
 
 from __future__ import annotations
@@ -91,9 +93,85 @@ def _element(job: str, raw: object) -> Element:
     )
 
 
+# A receipt template's slot types: each matches only text of a known shape. Role
+# names are narrower than PostgreSQL allows, so an unusual name fails closed: its
+# line is only counted.
+_ROLE = r"[A-Za-z0-9_$-]{1,63}"
+RECEIPT_TYPES: dict[str, tuple[str, Callable[[str], Any]]] = {
+    "sha256": (r"[0-9a-f]{64}", str),
+    "uint": (r"0|[1-9][0-9]{0,18}", int),
+    "code": (r"[a-z_]{1,63}", str),
+    "role": (_ROLE, str),
+    "role_or_empty": (f"(?:{_ROLE})?", str),
+    "role_list": (f"{_ROLE}(?:, {_ROLE})*", lambda value: value.split(", ")),
+    "object": (r'[A-Za-z0-9_.(), "$-]{0,256}', str),
+}
+_TEMPLATE_PART = re.compile(r"\{([^{}]*)\}")
+_RECEIPT_FIELD = re.compile(r"^([a-z][a-z0-9_]*):([a-z_0-9]+)$")
+
+
+@dataclass(frozen=True)
+class Receipt:
+    """A reviewed whole-line template: fixed text and typed ``{name:type}`` slots."""
+
+    template: str
+    pattern: re.Pattern[str]
+    fields: tuple[tuple[str, str], ...]
+
+    def match(self, line: str) -> dict[str, Any] | None:
+        """The line's typed fields when it matches the template whole, else None."""
+        if line.endswith("\r\n"):
+            line = line[:-2]
+        elif line.endswith("\n"):
+            line = line[:-1]
+        found = self.pattern.fullmatch(line)
+        if found is None:
+            return None
+        return {name: RECEIPT_TYPES[kind][1](found.group(name)) for name, kind in self.fields}
+
+
+def _receipt(job: str, template: object) -> Receipt:
+    if not isinstance(template, str) or not template:
+        raise OpsError(f"one-off job {job!r} has a receipt template that is not nonempty text")
+    parts: list[str] = []
+    fields: list[tuple[str, str]] = []
+    position = 0
+    for found in _TEMPLATE_PART.finditer(template):
+        literal = template[position:found.start()]
+        slot = _RECEIPT_FIELD.fullmatch(found.group(1))
+        if "{" in literal or "}" in literal or slot is None or slot.group(2) not in RECEIPT_TYPES:
+            raise OpsError(f"one-off job {job!r} has a receipt template with a bad slot: {template!r}")
+        name, kind = slot.group(1), slot.group(2)
+        if name in dict(fields):
+            raise OpsError(f"one-off job {job!r} has a receipt template naming {name!r} twice")
+        parts += [re.escape(literal), f"(?P<{name}>{RECEIPT_TYPES[kind][0]})"]
+        fields.append((name, kind))
+        position = found.end()
+    tail = template[position:]
+    if "{" in tail or "}" in tail:
+        raise OpsError(f"one-off job {job!r} has a receipt template with a stray brace: {template!r}")
+    parts.append(re.escape(tail))
+    return Receipt(template, re.compile("".join(parts)), tuple(fields))
+
+
+def compile_receipts(job: str, templates: object) -> tuple[Receipt, ...]:
+    if not isinstance(templates, list):
+        raise OpsError(f"one-off job {job!r} must list its receipt templates")
+    return tuple(_receipt(job, template) for template in templates)
+
+
+@dataclass(frozen=True)
+class ListedJob:
+    """A listed job as it runs: its exact argv and its receipt templates."""
+
+    argv: list[str]
+    receipts: tuple[Receipt, ...] = ()
+
+
 @dataclass(frozen=True)
 class JobAllowlist:
     jobs: dict[str, tuple[Element, ...]]
+    receipts: dict[str, tuple[Receipt, ...]]
 
     @classmethod
     def load(cls, path: Path) -> JobAllowlist:
@@ -104,9 +182,18 @@ class JobAllowlist:
         if not isinstance(raw, dict) or not raw:
             raise OpsError("the one-off job file must map job names to argv lists")
         jobs: dict[str, tuple[Element, ...]] = {}
-        for name, argv in raw.items():
+        receipts: dict[str, tuple[Receipt, ...]] = {}
+        for name, entry in raw.items():
             if not JOB_NAME_RE.fullmatch(name):
                 raise OpsError(f"one-off job name {name!r} must be lowercase words joined by dashes")
+            # An entry is its argv, or an object with exactly argv and receipts.
+            argv: object = entry
+            receipts[name] = ()
+            if isinstance(entry, dict):
+                if set(entry) != {"argv", "receipts"}:
+                    raise OpsError(f"one-off job {name!r} must be an argv list or {{argv, receipts}}")
+                argv = entry["argv"]
+                receipts[name] = compile_receipts(name, entry["receipts"])
             if not isinstance(argv, list) or not argv:
                 raise OpsError(f"one-off job {name!r} must be a nonempty argv list")
             elements = tuple(_element(name, item) for item in argv)
@@ -114,7 +201,7 @@ class JobAllowlist:
             if len(slots) != len(set(slots)):
                 raise OpsError(f"one-off job {name!r} names a slot twice")
             jobs[name] = elements
-        return cls(jobs)
+        return cls(jobs, receipts)
 
     def argv(self, name: str, args: dict[str, str]) -> list[str]:
         """The listed job's argv with each slot filled by its typed value."""
@@ -131,6 +218,11 @@ class JobAllowlist:
             if not SLOT_TYPES[kind].fullmatch(value):
                 raise OpsError(f"slot {slot_name!r} must be a {kind}")
         return [element if isinstance(element, str) else args[element.name] for element in elements]
+
+
+    def job(self, name: str, args: dict[str, str]) -> ListedJob:
+        """The listed job with its slots filled, carrying its receipt templates."""
+        return ListedJob(self.argv(name, args), self.receipts[name])
 
 
 def parse_slot_args(text: str) -> dict[str, str]:
@@ -177,7 +269,9 @@ def _bound_job(
     return job
 
 
-NO_LOG = {"lines": 0, "first_at": None, "last_at": None, "truncated": False}
+def _no_log() -> dict[str, Any]:
+    """The log summary of a job that never ran: nothing counted, nothing printed."""
+    return {"lines": 0, "first_at": None, "last_at": None, "truncated": False, "receipts": []}
 
 
 def _indeterminate(config: ProductionConfig, failure: dict[str, Any]) -> dict[str, Any]:
@@ -188,7 +282,7 @@ def _indeterminate(config: ProductionConfig, failure: dict[str, Any]) -> dict[st
             "Render may have created the job. Do not run it again until you list the "
             f"service's jobs (GET /services/{config.service_id}/jobs) and find none."
         ),
-        "log": NO_LOG,
+        "log": _no_log(),
     }
 
 
@@ -221,7 +315,7 @@ def _cancel(
 def run_job(
     client: RenderClient,
     config: ProductionConfig,
-    argv: list[str],
+    listed: ListedJob,
     *,
     timeout_seconds: float = 600,
     interval_seconds: float = 10.0,
@@ -242,6 +336,7 @@ def run_job(
     owner_id = service.get("ownerId")
     if not isinstance(owner_id, str) or not owner_id:
         raise OpsError("Render service has no ownerId to read job logs with")
+    argv = listed.argv
     command = start_command(argv)
     result: dict[str, Any] = {
         "argv": argv,
@@ -257,7 +352,7 @@ def run_job(
                 **result,
                 "outcome": "refused_at_create",
                 "refusal": {"http_status": exc.status},
-                "log": NO_LOG,
+                "log": _no_log(),
             }
         return {**result, **_indeterminate(config, api_failure(exc))}
     except RenderAnswerLost as exc:
@@ -301,9 +396,12 @@ def run_job(
             sleep(interval_seconds)
     ran = {"succeeded", "failed", "running_at_timeout", "cancel_unconfirmed", "command_mismatch"}
     attempts = JOB_LOG_ATTEMPTS if outcome in ran else 1
-    log: dict[str, Any] = NO_LOG
+    log: dict[str, Any] = _no_log()
     for attempt in range(attempts):
-        log = log_summary(client, owner_id, job_id, start_time=log_start, max_pages=JOB_LOG_MAX_PAGES)
+        log = log_summary(
+            client, owner_id, job_id, start_time=log_start, max_pages=JOB_LOG_MAX_PAGES,
+            receipts=listed.receipts,
+        )
         if log.get("lines") or "unavailable" in log or attempt == attempts - 1:
             break
         sleep(interval_seconds)
@@ -312,6 +410,8 @@ def run_job(
         "outcome": outcome,
         "job": _safe_job(job),
         "log": log,
+        # Render's job object carries a status, never the command's exit code.
+        "exit_code": None,
         "discarded_reads": reads.summary(),
     }
     if cancel is not None:

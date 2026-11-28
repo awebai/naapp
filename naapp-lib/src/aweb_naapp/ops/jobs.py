@@ -421,18 +421,25 @@ def run_job(
             sleep(interval_seconds)
     ran = {"succeeded", "failed", "running_at_timeout", "cancel_unconfirmed", "command_mismatch"}
     attempts = JOB_LOG_ATTEMPTS if outcome in ran else 1
-    log: dict[str, Any] = _no_log()
     # Render indexes a job's log after the fact and not all at once, so the log is
     # read again, within the bounded attempts, until the result is there: any line,
-    # or for an entry that names completing receipts, one of those.
+    # or for an entry that names completing receipts, one of those. An unreadable
+    # read uses an attempt but never replaces the last readable one.
+    log: dict[str, Any] = _no_log()
+    readable: dict[str, Any] | None = None
     for attempt in range(attempts):
-        log = log_summary(
+        read = log_summary(
             client, owner_id, job_id, start_time=log_start, max_pages=JOB_LOG_MAX_PAGES,
             receipts=listed.receipts,
         )
-        if _logged(log, listed) or "unavailable" in log or attempt == attempts - 1:
-            break
-        sleep(interval_seconds)
+        if "unavailable" in read:
+            log = {**readable, "last_read": {"unavailable": read["unavailable"]}} if readable else read
+        else:
+            readable = log = read
+            if _logged(read, listed):
+                break
+        if attempt < attempts - 1:
+            sleep(interval_seconds)
     if listed.completes and outcome in JOB_TERMINAL_STATUSES - {"canceled"} and not _logged(log, listed):
         outcome = "receipts_incomplete"
     answer = {

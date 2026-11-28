@@ -2550,9 +2550,10 @@ def test_receipts_read_before_an_unreadable_page_are_kept(fake) -> None:
     pages = [0]
 
     def second_page_unavailable(method, path, sent):
+        # Every read's second page fails, so no read is ever whole.
         if method == "GET" and path.startswith("/v1/logs?"):
             pages[0] += 1
-            if pages[0] == 2:
+            if pages[0] % 2 == 0:
                 return 503, {}
         return sent
 
@@ -2757,3 +2758,50 @@ def test_an_entry_without_completing_receipts_stops_at_the_first_lines(fake) -> 
 
     assert result["outcome"] == "succeeded"
     assert [receipt["template"] for receipt in result["log"]["receipts"]] == LIST_LIVE_RECEIPTS[:1]
+
+
+# naapp#81 review round 2: a transient unreadable log read stays inside the budget.
+
+
+def _log_sequence(state: FakeRender, answers: list) -> None:
+    """Each log read gets the next answer: a list of lines, or an HTTP status."""
+    reads = [0]
+
+    def rewrite(method, path, sent):
+        if method == "GET" and path.startswith("/v1/logs?"):
+            answer = answers[min(reads[0], len(answers) - 1)]
+            reads[0] += 1
+            if isinstance(answer, int):
+                return answer, {}
+            return 200, {
+                "hasMore": False, "nextStartTime": None, "nextEndTime": None,
+                "logs": [{"id": f"l{n}", "message": line, "timestamp": "2026-11-28T10:00:01Z", "labels": []}
+                         for n, line in enumerate(answer)],
+            }
+        return sent
+
+    _rewrite(state, rewrite)
+
+
+def test_a_transient_log_read_failure_is_retried_and_completes(fake) -> None:
+    state, config, client = _ready(fake)
+    _log_sequence(state, [["platform roles: none"], 503, ["platform roles: none", DIGEST_LINE]])
+
+    result = jobs.run_job(client, config, _completing(), timeout_seconds=10, interval_seconds=0)
+
+    assert result["outcome"] == "succeeded"
+    assert [receipt["template"] for receipt in result["log"]["receipts"]] == [
+        LIST_LIVE_RECEIPTS[0], LIST_LIVE_RECEIPTS[2],
+    ]
+    assert _creates(state) == 1
+
+
+def test_an_unreadable_last_read_keeps_the_earlier_receipts(fake) -> None:
+    state, config, client = _ready(fake)
+    _log_sequence(state, [["platform roles: none"], 503])
+
+    result = jobs.run_job(client, config, _completing(), timeout_seconds=10, interval_seconds=0)
+
+    assert result["outcome"] == "receipts_incomplete"
+    assert [receipt["template"] for receipt in result["log"]["receipts"]] == [LIST_LIVE_RECEIPTS[0]]
+    assert result["log"]["last_read"] == {"unavailable": {"http_status": 503}}

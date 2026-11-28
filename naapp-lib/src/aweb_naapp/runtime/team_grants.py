@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 import time
 from dataclasses import dataclass, replace
@@ -28,8 +29,14 @@ from aweb_naapp.runtime.team_server import (
     TeamServerUnreachable,
 )
 
+logger = logging.getLogger(__name__)
+
 MAX_ANSWER_BYTES = 1 << 20
 MISSING_KEY_MAX_AGE_SECONDS = 5
+# The refusals whose traceback runs down to the step that was still waiting.
+# Every other refusal is logged by its code alone, so no part of an answer
+# reaches the log.
+_WAITED = frozenset({"grant_refresh_timeout", "grant_server_unreachable"})
 _AS_OF = re.compile(
     r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?(?:Z|\+00:00)"
 )
@@ -117,6 +124,23 @@ class TeamGrantSource:
         cancels a shared grant refresh that another caller is waiting on.
         Member calls pass their verified certificate ID for AWID discovery.
         """
+        started = time.monotonic()
+        try:
+            return await self._bounded_status_for(team_id, certificate_id)
+        except GrantUnavailable as unavailable:
+            code = str(unavailable)
+            logger.warning(
+                "Grant read for team %s unavailable after %.2f s: %s",
+                team_id,
+                time.monotonic() - started,
+                code,
+                exc_info=code in _WAITED,
+            )
+            raise
+
+    async def _bounded_status_for(
+        self, team_id: str, certificate_id: str | None
+    ) -> GrantStatus | None:
         try:
             return await asyncio.wait_for(self._status_for(team_id, certificate_id), self._timeout)
         except TeamServerUnavailable as exc:

@@ -11,6 +11,7 @@ import asyncio
 import base64
 import hashlib
 import json
+import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
@@ -422,11 +423,20 @@ async def test_an_event_before_the_registration_pad_is_refused(world):
     assert (response.status_code, _code(response)) == (403, "binding_required")
 
 
-async def test_unavailable_binding_authority_is_retryable(world):
+async def test_unavailable_binding_authority_is_retryable(world, caplog):
     world.coordination.site.stop_answering()
-    response = await world.send(world.delivery("core"))
+    with caplog.at_level(logging.WARNING, logger="aweb_naapp.runtime.hook_resolver"):
+        response = await world.send(world.delivery("core"))
     assert (response.status_code, _code(response)) == (503, "binding_authority_unavailable")
     assert await world.db.fetch_value("SELECT count(*) FROM {{tables.chain_events}}") == 0
+    # The log names the team, the read and why it failed, with the traceback
+    # of the step that failed, so an outage is told apart from a refusal.
+    [record] = [
+        record for record in caplog.records if record.name == "aweb_naapp.runtime.hook_resolver"
+    ]
+    message = record.getMessage()
+    assert world.member.team_id in message and message.endswith(": server_unreachable")
+    assert record.exc_info is not None
 
 
 async def test_a_team_server_logs_may_not_reach_is_a_permanent_refusal(world, monkeypatch):

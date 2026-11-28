@@ -32,6 +32,8 @@ JOB_ID = "job-" + "0" * 20
 class RawBody:
     content_type: str
     data: bytes
+    # A Content-Length longer than the data sent: the reader sees a truncated body.
+    declared_length: int | None = None
 
 
 @dataclass
@@ -249,13 +251,16 @@ def fake() -> Iterator[tuple[FakeRender, str]]:
                 self.send_header("Content-Length", "0")
                 self.end_headers()
                 return
+            declared = None
             if isinstance(payload, RawBody):
-                content_type, data = payload.content_type, payload.data
+                content_type, data, declared = payload.content_type, payload.data, payload.declared_length
             else:
                 content_type, data = "application/json", json.dumps(payload).encode()
+            if declared is not None:
+                self.close_connection = True
             self.send_response(status)
             self.send_header("Content-Type", content_type)
-            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Content-Length", str(declared if declared is not None else len(data)))
             self.end_headers()
             self.wfile.write(data)
 
@@ -1756,7 +1761,7 @@ def test_resume_that_never_confirms_keeps_the_last_good_observation(fake) -> Non
     result = suspension.resume(client, config, commit=LIVE_COMMIT, timeout_seconds=0.2, interval_seconds=0.05)
 
     assert result["outcome"] == "resume_unconfirmed"
-    assert result["waiting_for"] == "no read of the service yet"
+    assert result["waiting_for"] == "the service could not be read"
     assert result["discarded_reads"]["last"] == {"http_status": 503}
     assert ops_cli.exit_status(result) == 3
 
@@ -1769,3 +1774,124 @@ def test_a_confirmed_outcome_exits_zero(outcome) -> None:
 @pytest.mark.parametrize("outcome", ["refused", "suspend_unconfirmed", "resume_unconfirmed", "command_mismatch", "cancel_unconfirmed", "create_indeterminate"])
 def test_an_unconfirmed_or_refused_outcome_exits_three(outcome) -> None:
     assert ops_cli.exit_status({"outcome": outcome}) == 3
+
+
+# Review round 4 (naapp#74): acknowledgements and health bodies; the stage resume waits on.
+
+PLAIN_ACCEPTED = RawBody("text/plain", b"Accepted")
+
+
+def _ack_as(state: FakeRender, suffix: str, answer: RawBody) -> None:
+    def rewrite(method, path, sent):
+        status, payload = sent
+        if method == "POST" and path.endswith(suffix) and 200 <= status < 300:
+            return status, answer
+        return sent
+
+    _rewrite(state, rewrite)
+
+
+@pytest.mark.parametrize(
+    "answer", [PLAIN_ACCEPTED, RawBody("application/json", b"{truncated", declared_length=400)],
+    ids=["plain-text", "truncated"],
+)
+def test_a_suspend_acknowledged_with_any_body_is_sent(fake, answer) -> None:
+    state, config, client = _ready(fake)
+    _ack_as(state, "/suspend", answer)
+
+    result = suspension.suspend(client, config, timeout_seconds=10, interval_seconds=0)
+
+    assert result["request"] == "sent"
+    assert result["outcome"] == "suspended"
+
+
+def test_a_resume_acknowledged_with_a_plain_text_body_is_sent(fake) -> None:
+    state, config, client = _ready(fake)
+    _suspended(state)
+    _ack_as(state, "/resume", PLAIN_ACCEPTED)
+
+    result = suspension.resume(client, config, commit=LIVE_COMMIT, timeout_seconds=10, interval_seconds=0)
+
+    assert result["request"] == "sent"
+    assert result["outcome"] == "resumed"
+
+
+def test_a_cancel_acknowledged_with_a_plain_text_body_is_sent(fake) -> None:
+    state, config, client = _ready(fake)
+    state.job_statuses = ["pending"] * 1000
+    _ack_as(state, "/cancel", PLAIN_ACCEPTED)
+
+    result = _run_job(client, config, timeout_seconds=0.2, interval_seconds=0.05, cancel_timeout_seconds=10)
+
+    assert result["cancel"] == {"request": "sent", "confirmed": True}
+    assert result["outcome"] == "pending_at_timeout"
+
+
+@pytest.mark.parametrize(
+    "page",
+    [
+        (503, RawBody("text/html", b"<html>Service Suspended", declared_length=4000)),
+        (200, RawBody("application/json", b'{"status": "ok", "build"', declared_length=4000)),
+    ],
+    ids=["truncated-503", "truncated-200"],
+)
+def test_a_truncated_health_answer_never_costs_suspend_its_receipt(fake, page) -> None:
+    state, config, client = _ready(fake)
+    state.suspended_page = page
+
+    result = suspension.suspend(client, config, timeout_seconds=10, interval_seconds=0)
+
+    assert result["outcome"] == "suspended"
+    assert result["while_suspended"][config.origin_url + "/health"]["serves_app"] is False
+
+
+def test_a_rejected_health_answer_is_closed_without_reading_its_body(fake) -> None:
+    state, config, client = _ready(fake)
+    state.suspended_page = (503, RawBody("text/html", b"<html>Service Suspended", declared_length=4000))
+
+    result = suspension.suspend(client, config, timeout_seconds=10, interval_seconds=0)
+
+    assert result["while_suspended"][config.origin_url + "/health"] == {
+        "status": 503, "content_type": "text/html", "serves_app": False,
+    }
+
+
+def _deploy_reads_after_resume(state: FakeRender, answer_for):
+    count = [0]
+
+    def rewrite(method, path, sent):
+        resumed = any(p.endswith("/resume") for p, _ in state.posts())
+        if resumed and method == "GET" and "/deploys?" in path:
+            count[0] += 1
+            return answer_for(count[0], sent)
+        return sent
+
+    _rewrite(state, rewrite)
+
+
+def test_resume_names_the_deploy_stage_when_the_deploy_list_cannot_be_read(fake) -> None:
+    state, config, client = _ready(fake)
+    _suspended(state)
+    _deploy_reads_after_resume(state, lambda n, sent: (503, {}))
+
+    result = suspension.resume(client, config, commit=LIVE_COMMIT, timeout_seconds=0.2, interval_seconds=0.05)
+
+    assert result["outcome"] == "resume_unconfirmed"
+    assert "deploy list" in result["waiting_for"]
+    assert result["app"][config.origin_url + "/health"] == {
+        "status": 200, "service_id": SERVICE_ID, "git_sha": LIVE_COMMIT,
+    }
+
+
+def test_resume_keeps_the_last_usable_deploy_while_a_later_stage_fails(fake) -> None:
+    state, config, client = _ready(fake)
+    _suspended(state)
+    state.health_page = (200, RawBody("text/html", b"<html>starting</html>"))
+    _deploy_reads_after_resume(state, lambda n, sent: sent if n == 1 else (503, {}))
+
+    result = suspension.resume(client, config, commit=LIVE_COMMIT, timeout_seconds=0.2, interval_seconds=0.05)
+
+    assert result["outcome"] == "resume_unconfirmed"
+    assert result["live_deploy"]["id"] == LIVE_DEPLOY
+    assert "deploy list" in result["waiting_for"]
+    assert result["app"][config.origin_url + "/health"] is None

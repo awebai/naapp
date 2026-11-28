@@ -151,9 +151,9 @@ class RenderClient:
         self._base_url = base_url.rstrip("/")
         self._timeout = timeout
 
-    def request(self, method: str, path: str, payload: dict[str, Any] | None = None) -> Any:
+    def _request(self, method: str, path: str, payload: dict[str, Any] | None) -> Request:
         data = None if payload is None else json.dumps(payload).encode("utf-8")
-        request = Request(
+        return Request(
             f"{self._base_url}{path}",
             method=method,
             data=data,
@@ -163,6 +163,21 @@ class RenderClient:
                 "Content-Type": "application/json",
             },
         )
+
+    def acknowledge(self, method: str, path: str) -> None:
+        """Send a request whose answer is only an acknowledgement: its status counts,
+        its body is never read, and the response is closed."""
+        try:
+            with urlopen(self._request(method, path, None), timeout=self._timeout):
+                pass
+        except HTTPError as exc:
+            exc.close()
+            raise RenderAPIError(method, path, exc.code) from exc
+        except (URLError, OSError, HTTPException) as exc:
+            raise RenderAnswerLost(method, path, type(exc).__name__) from exc
+
+    def request(self, method: str, path: str, payload: dict[str, Any] | None = None) -> Any:
+        request = self._request(method, path, payload)
         try:
             with urlopen(request, timeout=self._timeout) as response:
                 body = response.read()
@@ -171,7 +186,6 @@ class RenderClient:
             raise RenderAPIError(method, path, exc.code) from exc
         except (URLError, OSError, HTTPException) as exc:
             raise RenderAnswerLost(method, path, type(exc).__name__) from exc
-        # Suspend and resume answer 202 with no body.
         if not body.strip():
             return None
         try:
@@ -221,11 +235,11 @@ class RenderClient:
 
     def suspend(self, service_id: str) -> None:
         """Ask Render to suspend; the answer's body, if any, is not read."""
-        self.request("POST", f"/services/{service_id}/suspend")
+        self.acknowledge("POST", f"/services/{service_id}/suspend")
 
     def resume(self, service_id: str) -> None:
         """Ask Render to resume; the answer's body, if any, is not read."""
-        self.request("POST", f"/services/{service_id}/resume")
+        self.acknowledge("POST", f"/services/{service_id}/resume")
 
     def create_job(self, service_id: str, start_command: str) -> dict[str, Any]:
         return self._object("POST", f"/services/{service_id}/jobs", {"startCommand": start_command})
@@ -235,7 +249,7 @@ class RenderClient:
 
     def cancel_job(self, service_id: str, job_id: str) -> None:
         """Ask Render to cancel; the answer's body is not read, the job is read back instead."""
-        self.request("POST", f"/services/{service_id}/jobs/{job_id}/cancel")
+        self.acknowledge("POST", f"/services/{service_id}/jobs/{job_id}/cancel")
 
     def logs(self, owner_id: str, resource: str, *, start_time: str, end_time: str) -> dict[str, Any]:
         query = urlencode(
@@ -664,21 +678,29 @@ class _NoRedirect(HTTPRedirectHandler):
 _DIRECT = build_opener(_NoRedirect)
 
 
+def _media_type(headers: Any) -> str:
+    return (headers.get("Content-Type") or "").split(";", 1)[0].strip()
+
+
 def probe(url: str) -> dict[str, Any]:
     """What ``url`` itself answers, without following redirects: its status,
-    content type and, if JSON, its body."""
+    content type and, for a 200 JSON answer, its body. A rejected answer (any
+    other status) is closed without reading its body, which the app check never
+    needs; a successful body is read inside the transport guard, so a truncated
+    answer is a transport failure, never an escape."""
     request = Request(
         url, method="GET", headers={"Accept": "application/json", "User-Agent": HEALTH_USER_AGENT}
     )
     try:
         with _DIRECT.open(request, timeout=HEALTH_TIMEOUT_SECONDS) as response:
-            status, headers, data = response.status, response.headers, response.read()
+            status, content_type = response.status, _media_type(response.headers)
+            data = response.read() if content_type == "application/json" else b""
     except HTTPError as exc:
-        with exc:
-            status, headers, data = exc.code, exc.headers, exc.read()
+        status, content_type = exc.code, _media_type(exc.headers)
+        exc.close()
+        return {"status": status, "content_type": content_type, "body": None}
     except (URLError, OSError, HTTPException) as exc:
         return {"status": None, "content_type": "", "body": None, "error": type(exc).__name__}
-    content_type = (headers.get("Content-Type") or "").split(";", 1)[0].strip()
     body = None
     if content_type == "application/json":
         try:

@@ -186,29 +186,34 @@ def resume(
     deploys: list[dict[str, Any]] | None = None
     live: dict[str, Any] | None = None
     app: dict[str, Any] = {}
-    waiting = "no read of the service yet"
     deadline = time.monotonic() + timeout_seconds
     while True:
+        waiting, confirmed = "the service could not be read", False
         observed = _pinned_service(reads, client, config)
         if observed is not None:
             service = observed
             waiting = "Render service did not read back 'not_suspended'"
-            if observed.get("suspended") == "not_suspended":
-                settled = _settled_live(reads, client, config)
-                if isinstance(settled, str):
-                    waiting = settled
-                elif settled is not None:
-                    deploys, live = settled
-                    if deploy_commit(live) != commit:
-                        waiting = (
-                            f"Render's live deploy {token(live.get('id'), DEPLOY_RE)} is commit "
-                            f"{token(deploy_commit(live), COMMIT_RE)}, expected {commit}"
-                        )
-                    else:
-                        app, reason = _app_at(config, commit)
-                        if reason is None:
-                            break
-                        waiting = reason
+        if observed is not None and observed.get("suspended") == "not_suspended":
+            # Each stage names itself before it reads, and keeps its last usable
+            # observation whatever a later stage finds.
+            waiting = "Render's deploy list could not be read"
+            settled = _settled_live(reads, client, config)
+            app, app_waiting = _app_at(config, commit)
+            if isinstance(settled, str):
+                waiting = settled
+            elif settled is not None:
+                deploys, live = settled
+                if deploy_commit(live) != commit:
+                    waiting = (
+                        f"Render's live deploy {token(live.get('id'), DEPLOY_RE)} is commit "
+                        f"{token(deploy_commit(live), COMMIT_RE)}, expected {commit}"
+                    )
+                elif app_waiting is not None:
+                    waiting = app_waiting
+                else:
+                    confirmed = True
+        if confirmed:
+            break
         if time.monotonic() >= deadline:
             return {
                 "outcome": "resume_unconfirmed",

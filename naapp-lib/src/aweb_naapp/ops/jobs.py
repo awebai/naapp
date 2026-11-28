@@ -160,18 +160,29 @@ def compile_receipts(job: str, templates: object) -> tuple[Receipt, ...]:
     return tuple(_receipt(job, template) for template in templates)
 
 
+def _completes(job: str, completes: object, receipts: tuple[Receipt, ...]) -> tuple[str, ...]:
+    listed = {receipt.template for receipt in receipts}
+    if not isinstance(completes, list) or not all(item in listed for item in completes):
+        raise OpsError(f"one-off job {job!r} must name completing receipts from its own receipts")
+    return tuple(completes)
+
+
 @dataclass(frozen=True)
 class ListedJob:
     """A listed job as it runs: its exact argv and its receipt templates."""
 
     argv: list[str]
     receipts: tuple[Receipt, ...] = ()
+    # The receipt templates whose line means the job's result has been logged;
+    # empty when any logged line will do.
+    completes: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
 class JobAllowlist:
     jobs: dict[str, tuple[Element, ...]]
     receipts: dict[str, tuple[Receipt, ...]]
+    completes: dict[str, tuple[str, ...]]
 
     @classmethod
     def load(cls, path: Path) -> JobAllowlist:
@@ -183,17 +194,22 @@ class JobAllowlist:
             raise OpsError("the one-off job file must map job names to argv lists")
         jobs: dict[str, tuple[Element, ...]] = {}
         receipts: dict[str, tuple[Receipt, ...]] = {}
+        completes: dict[str, tuple[str, ...]] = {}
         for name, entry in raw.items():
             if not JOB_NAME_RE.fullmatch(name):
                 raise OpsError(f"one-off job name {name!r} must be lowercase words joined by dashes")
-            # An entry is its argv, or an object with exactly argv and receipts.
+            # An entry is its argv, or an object with argv and receipts, and optionally
+            # the receipts that complete its result.
             argv: object = entry
-            receipts[name] = ()
+            receipts[name], completes[name] = (), ()
             if isinstance(entry, dict):
-                if set(entry) != {"argv", "receipts"}:
-                    raise OpsError(f"one-off job {name!r} must be an argv list or {{argv, receipts}}")
+                if set(entry) not in ({"argv", "receipts"}, {"argv", "receipts", "completes"}):
+                    raise OpsError(
+                        f"one-off job {name!r} must be an argv list or {{argv, receipts[, completes]}}"
+                    )
                 argv = entry["argv"]
                 receipts[name] = compile_receipts(name, entry["receipts"])
+                completes[name] = _completes(name, entry.get("completes", []), receipts[name])
             if not isinstance(argv, list) or not argv:
                 raise OpsError(f"one-off job {name!r} must be a nonempty argv list")
             elements = tuple(_element(name, item) for item in argv)
@@ -201,7 +217,7 @@ class JobAllowlist:
             if len(slots) != len(set(slots)):
                 raise OpsError(f"one-off job {name!r} names a slot twice")
             jobs[name] = elements
-        return cls(jobs, receipts)
+        return cls(jobs, receipts, completes)
 
     def argv(self, name: str, args: dict[str, str]) -> list[str]:
         """The listed job's argv with each slot filled by its typed value."""
@@ -222,7 +238,7 @@ class JobAllowlist:
 
     def job(self, name: str, args: dict[str, str]) -> ListedJob:
         """The listed job with its slots filled, carrying its receipt templates."""
-        return ListedJob(self.argv(name, args), self.receipts[name])
+        return ListedJob(self.argv(name, args), self.receipts[name], self.completes[name])
 
 
 def parse_slot_args(text: str) -> dict[str, str]:
@@ -286,6 +302,14 @@ def _indeterminate(config: ProductionConfig, failure: dict[str, Any]) -> dict[st
     }
 
 
+def _logged(log: dict[str, Any], listed: ListedJob) -> bool:
+    """The job's result is in the log: any line, or a completing receipt."""
+    if not listed.completes:
+        return bool(log.get("lines"))
+    seen = log.get("receipts", log.get("receipts_before", []))
+    return any(receipt["template"] in listed.completes for receipt in seen)
+
+
 def _cancel(
     reads: ReadBack,
     client: RenderClient,
@@ -329,8 +353,9 @@ def run_job(
     ``create_indeterminate``; ``pending_at_timeout``, ``running_at_timeout`` or
     ``unobserved_at_timeout`` for a job canceled at the timeout and confirmed;
     ``command_mismatch`` for a job Render created with another command, canceled
-    and confirmed; or ``cancel_unconfirmed`` when no read showed a canceled job
-    terminal within the cancellation budget."""
+    and confirmed; ``cancel_unconfirmed`` when no read showed a canceled job
+    terminal within the cancellation budget; or ``receipts_incomplete`` when the job
+    ended but no completing receipt reached its log within the read attempts."""
     service = client.service(config.service_id)
     validate_service(service, config, suspended=None)
     owner_id = service.get("ownerId")
@@ -397,14 +422,19 @@ def run_job(
     ran = {"succeeded", "failed", "running_at_timeout", "cancel_unconfirmed", "command_mismatch"}
     attempts = JOB_LOG_ATTEMPTS if outcome in ran else 1
     log: dict[str, Any] = _no_log()
+    # Render indexes a job's log after the fact and not all at once, so the log is
+    # read again, within the bounded attempts, until the result is there: any line,
+    # or for an entry that names completing receipts, one of those.
     for attempt in range(attempts):
         log = log_summary(
             client, owner_id, job_id, start_time=log_start, max_pages=JOB_LOG_MAX_PAGES,
             receipts=listed.receipts,
         )
-        if log.get("lines") or "unavailable" in log or attempt == attempts - 1:
+        if _logged(log, listed) or "unavailable" in log or attempt == attempts - 1:
             break
         sleep(interval_seconds)
+    if listed.completes and outcome in JOB_TERMINAL_STATUSES - {"canceled"} and not _logged(log, listed):
+        outcome = "receipts_incomplete"
     answer = {
         **result,
         "outcome": outcome,

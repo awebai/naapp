@@ -2662,3 +2662,98 @@ def test_a_live_read_without_a_commit_stays_unconfirmed(fake) -> None:
 
     assert result["outcome"] == "rollback_unconfirmed"
     assert sum(1 for path, _ in state.posts() if path.endswith("/rollback")) == 1
+
+
+# naapp#81 review round 1: an entry may declare which receipts complete its result,
+# and prod-job keeps reading the log until one appears.
+
+DIGEST_LINE = f"sha256 {DIGEST} bytes 1204 lines 7"
+
+
+def test_an_entry_may_declare_which_receipts_complete_it(tmp_path: Path) -> None:
+    path = _jobs(tmp_path, {"fixture": {
+        "argv": HELP_ARGV, "receipts": LIST_LIVE_RECEIPTS, "completes": LIST_LIVE_RECEIPTS[2:],
+    }})
+
+    job = JobAllowlist.load(path).job("fixture", {})
+
+    assert job.completes == tuple(LIST_LIVE_RECEIPTS[2:])
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        {"argv": HELP_ARGV, "receipts": LIST_LIVE_RECEIPTS[:1], "completes": ["not a listed template"]},
+        {"argv": HELP_ARGV, "receipts": LIST_LIVE_RECEIPTS, "completes": "x"},
+        {"argv": HELP_ARGV, "completes": []},
+    ],
+    ids=["not-a-receipt", "not-a-list", "without-receipts"],
+)
+def test_completing_receipts_must_be_listed_receipts(tmp_path: Path, entry) -> None:
+    with pytest.raises(OpsError, match="one-off job"):
+        JobAllowlist.load(_jobs(tmp_path, {"fixture": entry}))
+
+
+def _completing(receipts=LIST_LIVE_RECEIPTS, completes=LIST_LIVE_RECEIPTS[2:]):
+    return jobs.ListedJob(HELP_ARGV, jobs.compile_receipts("fixture", receipts), tuple(completes))
+
+
+def _log_grows(state: FakeRender, reads_before_rest: int, first: list[str], rest: list[str]) -> None:
+    """The log Render serves: ``first`` alone for the first reads, then ``first + rest``."""
+    reads = [0]
+
+    def rewrite(method, path, sent):
+        if method == "GET" and path.startswith("/v1/logs?"):
+            reads[0] += 1
+            lines = first if reads[0] <= reads_before_rest else first + rest
+            return 200, {
+                "hasMore": False, "nextStartTime": None, "nextEndTime": None,
+                "logs": [{"id": f"l{n}", "message": line, "timestamp": "2026-11-28T10:00:01Z", "labels": []}
+                         for n, line in enumerate(lines)],
+            }
+        return sent
+
+    _rewrite(state, rewrite)
+
+
+def test_prod_job_keeps_reading_until_a_completing_receipt_appears(fake) -> None:
+    state, config, client = _ready(fake)
+    _log_grows(state, 1, ["platform roles: none"], [DIGEST_LINE])
+
+    result = jobs.run_job(client, config, _completing(), timeout_seconds=10, interval_seconds=0)
+
+    assert result["outcome"] == "succeeded"
+    assert [receipt["template"] for receipt in result["log"]["receipts"]] == LIST_LIVE_RECEIPTS[:1] + LIST_LIVE_RECEIPTS[2:3]
+
+
+def test_a_refusal_line_completes_the_result(fake) -> None:
+    state, config, client = _ready(fake)
+    state.job_statuses = ["pending", "running", "failed"]
+    _log_grows(state, 2, ["platform roles: none"], ["refused: lock_not_held|app_role||maintained.analysed"])
+
+    result = jobs.run_job(client, config, _completing(), timeout_seconds=10, interval_seconds=0)
+
+    assert result["outcome"] == "failed"
+    assert result["log"]["receipts"][-1]["fields"]["code"] == "lock_not_held"
+
+
+def test_a_platform_roles_line_alone_never_completes(fake) -> None:
+    state, config, client = _ready(fake)
+    _log_grows(state, 10_000, ["platform roles: none"], [])
+
+    result = jobs.run_job(client, config, _completing(), timeout_seconds=10, interval_seconds=0)
+
+    assert result["outcome"] == "receipts_incomplete"
+    assert result["job"]["status"] == "succeeded"
+    assert [receipt["template"] for receipt in result["log"]["receipts"]] == LIST_LIVE_RECEIPTS[:1]
+    assert ops_cli.exit_status(result) == 3
+
+
+def test_an_entry_without_completing_receipts_stops_at_the_first_lines(fake) -> None:
+    state, config, client = _ready(fake)
+    _log_grows(state, 1, ["platform roles: none"], [DIGEST_LINE])
+
+    result = jobs.run_job(client, config, _completing(completes=()), timeout_seconds=10, interval_seconds=0)
+
+    assert result["outcome"] == "succeeded"
+    assert [receipt["template"] for receipt in result["log"]["receipts"]] == LIST_LIVE_RECEIPTS[:1]

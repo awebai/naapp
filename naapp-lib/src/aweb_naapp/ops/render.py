@@ -683,10 +683,11 @@ def health_identity(
     if sha != commit:
         raise HealthNotYet(f"health at {url} answers build {sha}, not {commit}")
     deployment = payload.get("deployment")
-    if deployment is not None and (
-        not isinstance(deployment, dict) or deployment.get("commit") != sha
-    ):
-        raise OpsError(f"health at {url} names a deployment of another build")
+    if deployment is not None:
+        if not isinstance(deployment, dict) or deployment.get("service_id") != config.service_id:
+            raise OpsError(f"health at {url} names a deployment of another service")
+        if deployment.get("commit") != sha:
+            raise OpsError(f"health at {url} names a deployment of another build")
     return {"service": config.app_id, "git_sha": sha}
 
 

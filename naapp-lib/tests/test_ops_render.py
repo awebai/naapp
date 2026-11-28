@@ -976,6 +976,7 @@ def test_the_health_payload_check_is_a_pure_function_of_the_answer() -> None:
         _payload(service="library"),
         _payload(checks={"database": "error"}),
         _payload(deployment={"service_id": SERVICE_ID, "commit": EARLIER_COMMIT}),
+        _payload(deployment={"service_id": "srv-another0000000000000", "commit": LIVE_COMMIT}),
     ):
         with pytest.raises(OpsError) as raised:
             render.health_identity(config, url, LIVE_COMMIT, 200, refused)

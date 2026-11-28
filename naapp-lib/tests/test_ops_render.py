@@ -34,6 +34,11 @@ class RawBody:
 
 
 @dataclass
+class Redirect:
+    location: str
+
+
+@dataclass
 class FakeRender:
     """The Render API and the deployed service, served over real HTTP on loopback."""
 
@@ -47,7 +52,7 @@ class FakeRender:
     requests: list[tuple[str, str, Any]] = field(default_factory=list)
     polls_until_live: int = 1
     # While suspended, what the service's URLs answer instead of the app.
-    suspended_page: tuple[int, RawBody] = (503, RawBody("text/html", b"<html>Service Suspended</html>"))
+    suspended_page: tuple[int, RawBody | Redirect] = (503, RawBody("text/html", b"<html>Service Suspended</html>"))
     # Service reads of the suspended field before a suspend or resume shows.
     suspend_reads_before_change: int = 0
     never_suspends: bool = False
@@ -57,20 +62,30 @@ class FakeRender:
     app_service_id: str = SERVICE_ID
     # A page that answers the health path in place of the app.
     health_page: tuple[int, RawBody] | None = None
+    # A health URL that redirects to another path serving the app's identity.
+    health_redirect: str | None = None
     job_create_refusal: tuple[int, dict[str, Any]] | None = None
     job_statuses: list[str] = field(default_factory=lambda: ["pending", "running", "succeeded"])
     job: dict[str, Any] | None = None
     job_logs: list[str] = field(default_factory=lambda: ["usage: board_move [-h]"])
     log_pages: int = 1
     log_reads_before_lines: int = 0
+    # Job reads after a cancel that still show the job's previous status.
+    reads_before_cancel_shows: int = 0
+    cancel_ignored: bool = False
+    _cancel_pending: int | None = None
     _counter: int = 0
     _pending_suspend: tuple[str, int] | None = None
 
     def handle(self, method: str, path: str, body: Any, user_agent: str = "") -> tuple[int, Any]:
         self.requests.append((method, path, body))
         base = f"/v1/services/{SERVICE_ID}"
+        if method == "GET" and path == "/elsewhere":
+            return 200, self._app_identity()
         if method == "GET" and path == "/health":
             self.health_agents.append(user_agent)
+            if self.health_redirect is not None:
+                return 302, Redirect(self.health_redirect)
             if self.edge_refuses_default_python_agent and user_agent.startswith("Python-urllib/"):
                 return 403, {"error": 1010}
             if self.service.get("suspended") == "suspended":
@@ -102,11 +117,17 @@ class FakeRender:
             }
             return 201, self.job
         if method == "GET" and path == f"{base}/jobs/{JOB_ID}" and self.job is not None:
-            if self.job["status"] != "canceled" and self.job_statuses:
+            if self._cancel_pending is not None:
+                if self._cancel_pending > 0:
+                    self._cancel_pending -= 1
+                else:
+                    self.job["status"] = "canceled"
+            elif self.job["status"] != "canceled" and self.job_statuses:
                 self.job["status"] = self.job_statuses.pop(0)
             return 200, self.job
         if method == "POST" and path == f"{base}/jobs/{JOB_ID}/cancel" and self.job is not None:
-            self.job["status"] = "canceled"
+            if not self.cancel_ignored:
+                self._cancel_pending = self.reads_before_cancel_shows
             return 200, self.job
         if method == "GET" and path.startswith("/v1/logs?"):
             return 200, self._logs(path)
@@ -197,6 +218,12 @@ def fake() -> Iterator[tuple[FakeRender, str]]:
             status, payload = state.handle(
                 self.command, self.path, body, self.headers.get("User-Agent", "")
             )
+            if isinstance(payload, Redirect):
+                self.send_response(status)
+                self.send_header("Location", payload.location)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
             if isinstance(payload, RawBody):
                 content_type, data = payload.content_type, payload.data
             else:
@@ -974,7 +1001,7 @@ def test_a_job_runs_to_its_terminal_status_and_returns_its_log(fake) -> None:
     assert result["service_suspended"] == "not_suspended"
     assert result["job"]["id"] == JOB_ID
     assert result["job"]["status"] == "succeeded"
-    assert [line["message"] for line in result["log"]] == ["usage: board_move [-h]"]
+    assert result["log"] == {"lines": 1, "first_at": "2026-11-28T10:00:00Z", "last_at": "2026-11-28T10:00:00Z"}
 
 
 def test_a_job_is_started_on_a_suspended_service(fake) -> None:
@@ -995,9 +1022,9 @@ def test_a_job_refused_at_create_is_recorded_with_render_s_answer(fake) -> None:
     result = _run_job(client, config)
 
     assert result["outcome"] == "refused_at_create"
-    assert result["refusal"] == {"http_status": 400, "message": "service is suspended"}
+    assert result["refusal"] == {"http_status": 400}
     assert "job" not in result
-    assert result["log"] == []
+    assert result["log"] == {"lines": 0, "first_at": None, "last_at": None}
 
 
 def test_a_job_that_stays_pending_is_canceled_at_the_timeout(fake) -> None:
@@ -1041,7 +1068,7 @@ def test_a_job_log_is_read_across_pages(fake) -> None:
 
     result = _run_job(client, config)
 
-    assert sorted(line["message"] for line in result["log"]) == ["four", "one", "three", "two"]
+    assert result["log"]["lines"] == 4
 
 
 def test_a_job_log_is_read_again_while_render_has_not_indexed_it(fake) -> None:
@@ -1050,7 +1077,7 @@ def test_a_job_log_is_read_again_while_render_has_not_indexed_it(fake) -> None:
 
     result = _run_job(client, config)
 
-    assert [line["message"] for line in result["log"]] == ["usage: board_move [-h]"]
+    assert result["log"]["lines"] == 1
 
 
 def test_a_job_refuses_a_service_that_differs_from_the_manifest(fake) -> None:
@@ -1110,3 +1137,117 @@ def test_cli_takes_job_slots_as_name_value_pairs(tmp_path: Path) -> None:
     )
     assert result.returncode == 2
     assert "uuid" in result.stderr
+
+
+# Review round 1 (naapp#74): cancel read-back, secrets in output, redeploy by live ID, redirects.
+
+SECRET = "rnd_SECRETMARKER0000"
+
+
+def test_a_cancel_is_followed_until_render_shows_the_job_canceled(fake) -> None:
+    state, config, client = _ready(fake)
+    state.job_statuses = ["pending"] * 1000
+    state.reads_before_cancel_shows = 3
+
+    result = _run_job(client, config, timeout_seconds=0.2, interval_seconds=0.05, cancel_timeout_seconds=10)
+
+    assert result["outcome"] == "pending_at_timeout"
+    assert result["job"]["status"] == "canceled"
+
+
+def test_a_cancel_render_never_confirms_is_reported_unconfirmed_with_the_job_id(fake) -> None:
+    state, config, client = _ready(fake)
+    state.job_statuses = ["pending"] * 1000
+    state.cancel_ignored = True
+
+    result = _run_job(client, config, timeout_seconds=0.2, interval_seconds=0.05, cancel_timeout_seconds=0.2)
+
+    assert result["outcome"] == "cancel_unconfirmed"
+    assert result["job"]["id"] == JOB_ID
+    assert result["job"]["status"] == "pending"
+    assert ops_cli.exit_status(result) == 3
+
+
+def test_a_job_log_never_reaches_the_output(fake) -> None:
+    state, config, client = _ready(fake)
+    state.job_logs = ["usage: board_move [-h]", f"TASKS_DATABASE_URL=postgres://u:{SECRET}@db/tasks"]
+
+    result = _run_job(client, config)
+
+    assert SECRET not in json.dumps(result)
+    assert result["log"]["lines"] == 2
+
+
+def test_a_refusal_s_text_never_reaches_the_output(fake) -> None:
+    state, config, client = _ready(fake)
+    state.job_create_refusal = (400, {"id": "invalid", "message": f"bad key Bearer {SECRET}"})
+
+    result = _run_job(client, config)
+
+    assert SECRET not in json.dumps(result)
+    assert result["refusal"] == {"http_status": 400}
+
+
+def test_an_unrelated_deploy_after_resume_is_not_a_redeploy(fake) -> None:
+    state, config, client = _ready(fake)
+    _suspended(state)
+    resume_post = state.handle
+
+    def handle(method, path, body, user_agent=""):
+        answer = resume_post(method, path, body, user_agent)
+        if path.endswith("/resume"):
+            state.deploys.insert(0, {"id": "dep-failed01", "status": "build_failed", "commit": {"id": "c" * 40}})
+        return answer
+
+    state.handle = handle  # type: ignore[method-assign]
+
+    result = render.resume(client, config, commit=LIVE_COMMIT, timeout_seconds=10, interval_seconds=0)
+
+    assert result["redeployed"] is False
+    assert result["live_deploy_before"]["id"] == result["live_deploy"]["id"] == LIVE_DEPLOY
+    assert [deploy["id"] for deploy in result["new_deploys"]] == ["dep-failed01"]
+
+
+def _deploy_record(deploy_id: str, status: str) -> dict[str, Any]:
+    return {"id": deploy_id, "status": status, "commit": {"id": LIVE_COMMIT}}
+
+
+def test_redeployed_compares_the_live_deploy_before_and_after() -> None:
+    live = _deploy_record(LIVE_DEPLOY, "live")
+    assert render.redeploy_observation([live], live)["redeployed"] is False
+    after = _deploy_record("dep-new0001", "live")
+    assert render.redeploy_observation([live], after)["redeployed"] is True
+
+
+def test_redeployed_is_unknown_without_a_single_live_deploy_before() -> None:
+    after = _deploy_record(LIVE_DEPLOY, "live")
+    for before in ([], [_deploy_record("dep-busy01", "build_in_progress"), after]):
+        observation = render.redeploy_observation(before, after)
+        assert observation["redeployed"] is None
+        assert observation["live_deploy_before"] is None
+        assert observation["live_deploy_before_unavailable"]
+
+
+def test_resume_never_follows_a_redirect_to_a_valid_identity(fake) -> None:
+    state, config, client = _ready(fake)
+    _suspended(state)
+    state.health_redirect = f"{config.origin_url}/elsewhere"
+    with pytest.raises(OpsError, match="does not serve the app"):
+        render.resume(client, config, commit=LIVE_COMMIT, timeout_seconds=0.2, interval_seconds=0.05)
+
+
+def test_suspend_records_a_redirect_as_its_own_status(fake) -> None:
+    state, config, client = _ready(fake)
+    state.suspended_page = (302, Redirect(f"{config.origin_url}/elsewhere"))
+
+    result = render.suspend(client, config, timeout_seconds=10, interval_seconds=0)
+
+    assert result["while_suspended"][config.origin_url + "/health"]["status"] == 302
+    assert result["while_suspended"][config.origin_url + "/health"]["serves_app"] is False
+
+
+def test_health_does_not_follow_a_redirect(fake) -> None:
+    state, config, client = _ready(fake)
+    state.health_redirect = f"{config.origin_url}/elsewhere"
+    with pytest.raises(OpsError, match="HTTP 302"):
+        render.verify(client, config, deploy_id=LIVE_DEPLOY, commit=LIVE_COMMIT)

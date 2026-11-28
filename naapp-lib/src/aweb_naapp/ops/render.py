@@ -24,7 +24,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 
 API_BASE = "https://api.render.com/v1"
 COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
@@ -64,22 +64,12 @@ class OpsError(RuntimeError):
 
 
 class RenderAPIError(OpsError):
-    """The Render API answered with an HTTP error status."""
+    """The Render API answered with an HTTP error status. Its body is never kept:
+    an error text can echo a request or a credential."""
 
-    def __init__(self, method: str, path: str, status: int, message: str) -> None:
+    def __init__(self, method: str, path: str, status: int) -> None:
         super().__init__(f"Render API {method} {path} failed with HTTP {status}")
         self.status = status
-        self.message = message
-
-
-def _error_message(exc: HTTPError) -> str:
-    """Render's own error message, if its error body carries one."""
-    try:
-        body = json.loads(exc.read().decode("utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-        return ""
-    message = body.get("message") if isinstance(body, dict) else None
-    return message[:500] if isinstance(message, str) else ""
 
 
 def _relative_inside_repository(value: str, *, allow_root: bool) -> bool:
@@ -173,7 +163,7 @@ class RenderClient:
             with urlopen(request, timeout=self._timeout) as response:
                 body = response.read()
         except HTTPError as exc:
-            raise RenderAPIError(method, path, exc.code, _error_message(exc)) from exc
+            raise RenderAPIError(method, path, exc.code) from exc
         except (URLError, TimeoutError) as exc:
             raise OpsError(f"Render API {method} {path} failed: {type(exc).__name__}") from exc
         # Suspend and resume answer 202 with no body.
@@ -630,13 +620,24 @@ def rollback(
     return {"rollback_deploy": safe_deploy(finished), "health": check_health(config)}
 
 
+class _NoRedirect(HTTPRedirectHandler):
+    """Surface a redirect as its own status: a pinned URL must answer directly."""
+
+    def redirect_request(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+
+_DIRECT = build_opener(_NoRedirect)
+
+
 def probe(url: str) -> dict[str, Any]:
-    """What ``url`` answers: its status, content type and, if JSON, its body."""
+    """What ``url`` itself answers, without following redirects: its status,
+    content type and, if JSON, its body."""
     request = Request(
         url, method="GET", headers={"Accept": "application/json", "User-Agent": HEALTH_USER_AGENT}
     )
     try:
-        with urlopen(request, timeout=HEALTH_TIMEOUT_SECONDS) as response:
+        with _DIRECT.open(request, timeout=HEALTH_TIMEOUT_SECONDS) as response:
             status, headers, data = response.status, response.headers, response.read()
     except HTTPError as exc:
         status, headers, data = exc.code, exc.headers, exc.read()
@@ -770,7 +771,6 @@ def resume(
     require_commit(commit)
     validate_service(client.service(config.service_id), config, suspended="suspended")
     before = client.deploys(config.service_id)
-    live_before = next((deploy for deploy in before if deploy.get("status") == "live"), None)
     client.resume(config.service_id)
     deadline = time.monotonic() + timeout_seconds
     while True:
@@ -781,15 +781,33 @@ def resume(
             raise OpsError(f"resume did not complete within {timeout_seconds}s: {outcome}")
         sleep(interval_seconds)
     service, deploys, app = outcome
+    live = current_live(deploys)
     known = {deploy.get("id") for deploy in before}
-    new_deploys = [safe_deploy(deploy) for deploy in deploys if deploy.get("id") not in known]
     return {
         "service": _safe_service(service),
-        "live_deploy_before": safe_deploy(live_before) if live_before else None,
-        "live_deploy": safe_deploy(current_live(deploys)),
-        "redeployed": bool(new_deploys),
-        "new_deploys": new_deploys,
+        **redeploy_observation(before, live),
+        "live_deploy": safe_deploy(live),
+        "new_deploys": [safe_deploy(deploy) for deploy in deploys if deploy.get("id") not in known],
         "app": app,
+    }
+
+
+def redeploy_observation(before: list[dict[str, Any]], live_after: dict[str, Any]) -> dict[str, Any]:
+    """Whether resume changed the live deploy, judged by its ID alone.
+
+    Without exactly one live deploy before, it is unknown, and says why."""
+    try:
+        live_before = current_live(before)
+    except OpsError as exc:
+        return {
+            "live_deploy_before": None,
+            "live_deploy_before_unavailable": str(exc),
+            "redeployed": None,
+        }
+    return {
+        "live_deploy_before": safe_deploy(live_before),
+        "live_deploy_before_unavailable": None,
+        "redeployed": live_before.get("id") != live_after.get("id"),
     }
 
 
@@ -820,19 +838,23 @@ def _iso(moment: datetime) -> str:
     return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def job_log(
+def job_log_summary(
     client: RenderClient, owner_id: str, job_id: str, *, start_time: str
-) -> list[dict[str, Any]]:
-    lines: list[dict[str, Any]] = []
+) -> dict[str, Any]:
+    """How many lines the job logged, and when. A job inherits the service's
+    environment, so its log text can carry a secret; the text is never kept."""
+    timestamps: list[str] = []
     start, end = start_time, _iso(datetime.now(UTC) + timedelta(minutes=1))
     for _page in range(JOB_LOG_MAX_PAGES):
         page = client.logs(owner_id, job_id, start_time=start, end_time=end)
-        lines.extend(
-            {"timestamp": entry.get("timestamp"), "message": entry.get("message")}
-            for entry in page.get("logs") or []
-        )
+        timestamps.extend(str(entry.get("timestamp")) for entry in page.get("logs") or [])
         if not page.get("hasMore"):
-            return lines
+            ordered = sorted(timestamps)
+            return {
+                "lines": len(ordered),
+                "first_at": ordered[0] if ordered else None,
+                "last_at": ordered[-1] if ordered else None,
+            }
         start, end = page["nextStartTime"], page["nextEndTime"]
     raise OpsError(f"job log has more than {JOB_LOG_MAX_PAGES} pages")
 
@@ -844,13 +866,17 @@ def run_job(
     *,
     timeout_seconds: float = 600,
     interval_seconds: float = 10.0,
+    cancel_timeout_seconds: float = 120,
     sleep: Callable[[float], None] = time.sleep,
 ) -> dict[str, Any]:
-    """Start a one-off job on the pinned service, follow it to a terminal status, read its log.
+    """Start a one-off job on the pinned service, follow it to a terminal status, and
+    count its log.
 
     A job still pending or running at the timeout is canceled, so it cannot start
-    later on its own. The outcome is the job's terminal status, ``refused_at_create``,
-    ``pending_at_timeout`` or ``running_at_timeout``."""
+    later on its own, and read back until Render shows it terminal. The outcome is
+    the job's terminal status, ``refused_at_create``, ``pending_at_timeout`` or
+    ``running_at_timeout`` (canceled and confirmed), or ``cancel_unconfirmed`` when
+    Render has not shown the job terminal within the cancellation budget."""
     service = client.service(config.service_id)
     validate_service(service, config, suspended=None)
     owner_id = service.get("ownerId")
@@ -869,8 +895,8 @@ def run_job(
         return {
             **result,
             "outcome": "refused_at_create",
-            "refusal": {"http_status": exc.status, "message": exc.message},
-            "log": [],
+            "refusal": {"http_status": exc.status},
+            "log": {"lines": 0, "first_at": None, "last_at": None},
         }
     job_id = str(created.get("id") or "")
     if not JOB_RE.fullmatch(job_id):
@@ -887,14 +913,22 @@ def run_job(
         if time.monotonic() >= deadline:
             outcome = f"{status}_at_timeout"
             client.cancel_job(config.service_id, job_id)
-            job = client.job(config.service_id, job_id)
-            _job_status(job)
+            cancel_deadline = time.monotonic() + cancel_timeout_seconds
+            while True:
+                job = client.job(config.service_id, job_id)
+                if _job_status(job) in JOB_TERMINAL_STATUSES:
+                    break
+                if time.monotonic() >= cancel_deadline:
+                    outcome = "cancel_unconfirmed"
+                    break
+                sleep(interval_seconds)
             break
         sleep(interval_seconds)
-    attempts = JOB_LOG_ATTEMPTS if outcome in {"succeeded", "failed", "running_at_timeout"} else 1
+    ran = {"succeeded", "failed", "running_at_timeout", "cancel_unconfirmed"}
+    attempts = JOB_LOG_ATTEMPTS if outcome in ran else 1
     for attempt in range(attempts):
-        log = job_log(client, owner_id, job_id, start_time=log_start)
-        if log or attempt == attempts - 1:
+        log = job_log_summary(client, owner_id, job_id, start_time=log_start)
+        if log["lines"] or attempt == attempts - 1:
             break
         sleep(interval_seconds)
     return {**result, "outcome": outcome, "job": _safe_job(job), "log": log}

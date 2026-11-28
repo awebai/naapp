@@ -37,9 +37,11 @@ from aweb_naapp_testing.lane_team import (
 from manifest_config import TEST_EMIT_SEED_HEX, TEST_GRANT_SEED_HEX
 from playwright.sync_api import Error, sync_playwright
 
-# The Playwright server the lane's browser container runs: the driver of the
-# playwright wheel in Folio's locked environment, the release the client speaks.
-PLAYWRIGHT_DRIVER = Path(playwright.__file__).parent / "driver"
+# The Playwright server the lane's browser container runs: the JavaScript
+# package of the playwright wheel in Folio's locked environment, the release the
+# client speaks. The container runs it with its own Node; the wheel's Node is
+# built for the runner's platform.
+PLAYWRIGHT_PACKAGE = Path(playwright.__file__).parent / "driver" / "package"
 APP_DIR = Path(__file__).resolve().parents[1]
 E2E_BUILD_SHA = "0123456789abcdef0123456789abcdef01234567"
 # The lane's one namespace: every team the tests found is in it.
@@ -183,24 +185,20 @@ class FolioLane:
         return LaneApp(origin=deployment.origin, app_id=deployment.app_id, http=self.client)
 
 
-@pytest.fixture(scope="session")
-def folio_lane(
-    tmp_path_factory: pytest.TempPathFactory, request: pytest.FixtureRequest
-) -> Iterator[FolioLane]:
-    require_e2e_enabled()
-    released_aw = os.environ.get("NAAPP_AW_BINARY")
-    assert released_aw, "set NAAPP_AW_BINARY to the pinned Linux aw release"
+def folio_compose_lane(project: str, runtime: Path, *, subnet: str = DEFAULT_SUBNET) -> ComposeLane:
+    """Folio's lane, prepared and with every deployment's files written, before
+    any service starts: the one definition of its services and the browser's."""
     lane = ComposeLane(
-        os.environ.get("NAAPP_E2E_PROJECT", "folio-e2e"),
-        tmp_path_factory.mktemp("folio-lane"),
+        project,
+        runtime,
         APP_DIR / "docker-compose.e2e.yml",
         env={
             "NAAPP_E2E_POSTGRES_USER": POSTGRES_USER,
             "NAAPP_E2E_POSTGRES_PASSWORD": POSTGRES_PASSWORD,
             "NAAPP_E2E_POSTGRES_DB": POSTGRES_USER,
-            "NAAPP_E2E_PLAYWRIGHT_DRIVER": str(PLAYWRIGHT_DRIVER),
+            "NAAPP_E2E_PLAYWRIGHT_PACKAGE": str(PLAYWRIGHT_PACKAGE),
         },
-        subnet=DEFAULT_SUBNET,
+        subnet=subnet,
     )
     upstreams = {deployment.host: f"{deployment.service}:8765" for deployment in DEPLOYMENTS}
     lane.prepare(
@@ -210,6 +208,19 @@ def folio_lane(
         controller_did="did:key:z6MkpendingpendingpendingpendingpendingpendingP",
     )
     write_folio_files(lane)
+    return lane
+
+
+@pytest.fixture(scope="session")
+def folio_lane(
+    tmp_path_factory: pytest.TempPathFactory, request: pytest.FixtureRequest
+) -> Iterator[FolioLane]:
+    require_e2e_enabled()
+    released_aw = os.environ.get("NAAPP_AW_BINARY")
+    assert released_aw, "set NAAPP_AW_BINARY to the pinned Linux aw release"
+    lane = folio_compose_lane(
+        os.environ.get("NAAPP_E2E_PROJECT", "folio-e2e"), tmp_path_factory.mktemp("folio-lane")
+    )
     try:
         lane.start_core()
         create_databases(lane)

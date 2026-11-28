@@ -54,21 +54,22 @@ services:
   # a loopback port of the runner, which the second network carries: the lane's
   # own network is internal, and that second network has a route out, so the
   # tests launch Chromium behind a proxy that is not listening, which only the
-  # lane's names bypass (folio_lane.py). The server is the driver of the
-  # playwright wheel Folio's uv.lock pins (playwright==1.63.0), mounted
-  # read-only, run with its default options, which let no client choose Chromium's
-  # arguments or executable; the image
-  # carries that release's browsers. Bump the two together
+  # lane's names bypass (folio_lane.py). The server is the JavaScript package of
+  # the playwright wheel Folio's uv.lock pins, mounted read-only and run by the
+  # image's own Node, so it starts on any Docker host, whatever the runner's
+  # platform. It runs with its default options, which let no client choose
+  # Chromium's arguments or executable. The image carries that release's
+  # browsers, at the digest e2e-browser-images.toml reviews for it
   # (tests/test_e2e_browser_pin.py).
   playwright:
     image: mcr.microsoft.com/playwright:v1.63.0-noble@sha256:eff16c30e6f3f4af0a03fa4b706120d5e9b0891c344a27d64559aff5900a4a27
     init: true
     dns: ["${NAAPP_E2E_DNS_IP:-127.0.0.11}"]
     volumes:
-      - "${NAAPP_E2E_PLAYWRIGHT_DRIVER:?}:/playwright-driver:ro"
+      - "${NAAPP_E2E_PLAYWRIGHT_PACKAGE:?}:/playwright-package:ro"
     command:
-      - /playwright-driver/node
-      - /playwright-driver/package/cli.js
+      - node
+      - /playwright-package/cli.js
       - run-server
       - --host=0.0.0.0
       - --port=3000

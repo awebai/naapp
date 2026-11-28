@@ -17,6 +17,7 @@ from uuid import uuid4
 
 import asyncpg
 import pytest
+from pgdbm import AsyncDatabaseManager
 
 from aweb_tasks.board_move import move
 from aweb_tasks.board_move.move import Refusal
@@ -125,13 +126,41 @@ async def test_the_check_runs_as_the_readme_says(dataset: Dataset) -> None:
         refused = await asyncio.to_thread(checked, "")
         assert (refused.returncode, refused.stderr) == (0, "")
         assert refused.stdout.splitlines() == [
-            "BEGIN", "SET", "DO", f"session_connected||{monitor}|{await pid(connected)}", "ROLLBACK",
+            "BEGIN", "SET", "SET", "DO", f"session_connected||{monitor}|{await pid(connected)}", "ROLLBACK",
         ]
 
         passed = await asyncio.to_thread(checked, monitor)
-        assert (passed.returncode, passed.stderr, passed.stdout) == (0, "", "BEGIN\nSET\nDO\nROLLBACK\n")
+        assert (passed.returncode, passed.stderr, passed.stdout) == (0, "", "BEGIN\nSET\nSET\nDO\nROLLBACK\n")
     finally:
         await connected.close()
+
+
+async def test_the_check_runs_without_jit_in_its_own_transaction_only(dataset: Dataset) -> None:
+    # PostgreSQL's JIT compiles the check's large plan for tens of seconds while
+    # the dataset is locked. Host PostgreSQL may have no JIT to time, so this
+    # shows the setting: off inside the transaction, the session's own after it.
+    lock = move.LOCK_SQL.read_text(encoding="utf-8")
+    # The job's path: lock.sql through a pgdbm transaction, as live_listing runs it.
+    # pgdbm connects with jit off unless told otherwise; the check does not rely on that.
+    db = AsyncDatabaseManager(dataset.owner_config.model_copy(update={"server_settings": {"jit": "on"}}))
+    await db.connect()
+    try:
+        async with db.transaction() as tx:
+            session_setting = await tx.fetch_value("SELECT current_setting('jit')")
+            await tx.execute(lock)
+            assert await tx.fetch_value("SELECT current_setting('jit')") == "off"
+        assert session_setting == "on"
+        assert await db.fetch_value("SELECT current_setting('jit')") == session_setting
+    finally:
+        await db.disconnect()
+
+    # The operator's psql form.
+    shown = await asyncio.to_thread(subprocess.run, [
+        "psql", dataset.owner_dsn, "-X", "-At", "-v", "ON_ERROR_STOP=1", "-c", "BEGIN", "-f", str(move.LOCK_SQL),
+        "-c", "SHOW jit", "-c", "ROLLBACK", "-c", "SHOW jit",
+    ], env={**os.environ, "PGOPTIONS": f"-c search_path={dataset.schema}"}, capture_output=True, text=True, check=False)
+    assert (shown.returncode, shown.stderr) == (0, "")
+    assert shown.stdout.splitlines() == ["BEGIN", "SET", "SET", "DO", "off", "ROLLBACK", "on"]
 
 
 @pytest.mark.parametrize("sql", [move.LOCK_SQL, move.SESSIONS_SQL], ids=lambda path: path.name)

@@ -7,8 +7,14 @@
 -- It locks the dataset tables the first schema of the search_path holds as
 -- tables. writer_authority.sql refuses any that is missing or is not an
 -- ordinary table.
+--
+-- It also turns JIT off for the transaction. The check's plan is estimated far
+-- above the JIT thresholds, and compiling it took 36 s of a 36.5 s run on the
+-- Tasks database, all with the dataset locked; without JIT the check takes
+-- about a third of a second.
 
 SET LOCAL lock_timeout = '10s';
+SET LOCAL jit = off;
 
 DO $lock$
 DECLARE

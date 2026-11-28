@@ -8,7 +8,7 @@ specification (draft 9).
 
 **Three parts:**
 - The operator runs `export.sql` against the aweb server's database on her host, and loads the export into the Tasks database with `load_export.sql`.
-- Every other step is a one-off job of the Tasks service: `python -m aweb_tasks.board_move <command>`.
+- Every other step is a one-off job of the Tasks service: `/app/.venv/bin/python -m aweb_tasks.board_move <command>`.
 - Someone other than the script's author verifies step 5.
 
 ## What a job needs
@@ -57,7 +57,7 @@ The query stops, writing nothing, if any task table has columns other than those
 
 Then, as a job:
 
-    python -m aweb_tasks.board_move check
+    /app/.venv/bin/python -m aweb_tasks.board_move check
 
 - Prints `no stops in export sha256 <hex>`, or one JSON line per stop (`code`, `reason`, `subjects`) and exits 2.
 - A stop needs an explicit disposition with its reason before the board moves. The script never decides one by itself.
@@ -65,7 +65,7 @@ Then, as a job:
 
 ## Step 4: stage
 
-    python -m aweb_tasks.board_move stage
+    /app/.venv/bin/python -m aweb_tasks.board_move stage
 
 - This writes the board into the staging schema, built by the app's own migrations.
 - Nothing in the live tables changes, so `tasks.read` can't reach the staged rows.
@@ -76,8 +76,8 @@ Then, as a job:
 
 As jobs:
 
-    python -m aweb_tasks.board_move list-export
-    python -m aweb_tasks.board_move list-staged
+    /app/.venv/bin/python -m aweb_tasks.board_move list-export
+    /app/.venv/bin/python -m aweb_tasks.board_move list-staged
 
 They store the listings `export` and `staged`. `list-staged` also logs a `dataset` line for the listing's first lines, before its source facts: the rollback baseline. The operator fetches each listing with:
 
@@ -117,11 +117,11 @@ It must match the `dataset` line's sha256 and bytes, and every remaining line mu
 
 **If verification fails,** discard. The old board stays authoritative, and a retry starts from a new export and load:
 
-    python -m aweb_tasks.board_move discard
+    /app/.venv/bin/python -m aweb_tasks.board_move discard
 
 ## Step 6: open
 
-    python -m aweb_tasks.board_move open --listing-sha256 <the approved digest>
+    /app/.venv/bin/python -m aweb_tasks.board_move open --listing-sha256 <the approved digest>
 
 It reads the team's grant afresh, then in one transaction:
 - locks the staging tables, so nothing changes them until the transaction ends;
@@ -147,11 +147,11 @@ Then grant `tasks.write` and `tasks.override`; our agents switch to `aw tasks`.
    - `tests/test_board_move.py::test_a_rolled_back_installation_refuses_every_write_once_resumed` shows that a process reading the read-only grant refuses the write. A process that had already read the write grant kept admitting writes from it.
 4. **Compare, while still suspended.**
 
-       python -m aweb_tasks.board_move list-live --installation-id <the installation id in the approved listing>
+       /app/.venv/bin/python -m aweb_tasks.board_move list-live --installation-id <the installation id in the approved listing>
 
    Its line, `sha256 <hex> bytes <n> lines <m>`, must equal the `dataset` line from step 5. If it does, no write committed.
    - **It reads no grant and starts no app runtime,** so no drain runs. Its one transaction, run as the owner, runs the writer check and then lists:
-     1. `lock.sql` takes the seven dataset tables' EXCLUSIVE locks and holds them. It waits at most 10 s, so a transaction that has written the dataset makes it refuse with `lock_timeout`.
+     1. `lock.sql` takes the seven dataset tables' EXCLUSIVE locks and holds them. It waits at most 10 s, so a transaction that has written the dataset makes it refuse with `lock_timeout`. It also turns JIT off for the transaction.
      2. `writer_authority.sql` reads S and A3, the dataset's shape and every principal's write authority, as [the write-authority preflight](#the-write-authority-preflight) describes.
      3. `sessions.sql` first checks that this transaction holds the EXCLUSIVE lock on each of the seven tables, as their names resolve now (`lock_not_held`). `lock.sql` skips a name that was missing when it ran, so a table that appeared later would otherwise pass S unlocked. A held lock keeps its table from being renamed or dropped until the listing ends. Then it reads P and C3:
         - **P:** no prepared transaction in the database.
@@ -167,6 +167,7 @@ Then grant `tasks.write` and `tasks.override`; our agents switch to `aw tasks`.
      - The job first echoes them, as `platform roles: <names>` or `platform roles: none`.
      - Each must be an existing login role, neither the owner nor a superuser, so A3 checks it as a principal.
      - **On Render the set is empty.** In four reads of tasks-db's sessions, no platform role kept a session there.
+   - **How long the locks are held,** once taken: the time of the check and the listing. On tasks-db the check took about 36 s with JIT, almost all of it compiling its plan, and 318 ms without. So the check's transaction runs with JIT off. This is apart from the at most 10 s it may wait to take the locks.
    - **A refusal** prints one `refused: code|principal|role|object` line for each reason, and the job exits with status 3. A refusal changes nothing.
    - **A superuser's session makes it refuse at random.** On Render one comes and goes in tasks-db. Refusing is right, because a superuser can write. Rerun the whole command while the hold of steps 1 to 3 remains in effect.
    - **The installation id is taken from the approved listing, not from the grant.** Every dataset row of that listing carries it, so another installation's listing can never equal the baseline. A wrong id can only fail the comparison, never pass it.
@@ -177,7 +178,7 @@ Then grant `tasks.write` and `tasks.override`; our agents switch to `aw tasks`.
            -f naapp/tasks/src/aweb_tasks/board_move/writer_authority.sql \
            -f naapp/tasks/src/aweb_tasks/board_move/sessions.sql -c 'ROLLBACK'
 
-     - A pass prints `BEGIN`, `SET`, `DO` and `ROLLBACK`, and nothing else.
+     - A pass prints `BEGIN`, `SET`, `SET`, `DO` and `ROLLBACK`, and nothing else.
      - A refusal prints one `code|principal|role|object` line for each reason, before `ROLLBACK`.
      - A lock timeout stops it with an error instead, and exit status 3.
      - To name platform roles, add `-c board_move.platform_roles=<name,...>` to PGOPTIONS.
@@ -221,11 +222,11 @@ It is one read-only statement. Each row it returns is a refusal: `code`, `princi
 
     shasum -a 256 naapp/tasks/src/aweb_tasks/board_move/writer_authority.sql
     PGOPTIONS='-c search_path=<TASKS_DB_SCHEMA>' psql "service=tasks" -X -At -v ON_ERROR_STOP=1 \
-      -c 'BEGIN READ ONLY' -f naapp/tasks/src/aweb_tasks/board_move/writer_authority.sql -c 'ROLLBACK'
+      -c 'BEGIN READ ONLY' -c 'SET LOCAL jit = off' -f naapp/tasks/src/aweb_tasks/board_move/writer_authority.sql -c 'ROLLBACK'
 
 - psql reads the SQL from the file, so none of it is on the command line.
-- A pass prints `BEGIN` and `ROLLBACK` and nothing between them, with exit status 0.
-- A refusal prints one `code|principal|role|object` line for each refusal between them.
+- A pass prints `BEGIN`, `SET` and `ROLLBACK`, and nothing else, with exit status 0. JIT is off because it would spend tens of seconds compiling the plan.
+- A refusal prints one `code|principal|role|object` line for each refusal, before `ROLLBACK`.
 
 ## What the check can't prove
 

@@ -1093,3 +1093,34 @@ def test_shelf_pin_recomputes_created_profile_digest_from_actual_source_files(ru
     assert gate.source_profile_digest(value) == digest
     next(item for item in home_files if item["path"] == ".aw/profile/instructions.md")["content_utf8"] = "Changed"
     assert gate.source_profile_digest(value) != digest
+
+
+def test_the_gate_takes_its_tool_identities_from_the_reviewed_release_record(tmp_path: Path) -> None:
+    record = json.loads(gate.RELEASE_CLIENTS_PATH.read_text(encoding="utf-8"))
+    record["aw_git_head"] = "f" * 40
+    record["artifacts"]["aw"].update(version="9.9.9", sha256="1" * 64, built="2030-01-01T00:00:00Z")
+    record["artifacts"]["claude"]["sha256"] = "2" * 64
+    record["artifacts"]["pi"]["sha256"] = "3" * 64
+    record["artifacts"]["node"]["sha256"] = "4" * 64
+    path = tmp_path / "release-client-artifacts.json"
+    path.write_text(json.dumps(record), encoding="utf-8")
+    pins = gate.release_client_pins(path)
+    assert pins == {
+        "aw_sha256": "1" * 64,
+        "aw_version_output": f"aw 9.9.9\n  commit: {'f' * 40} (github.com/awebai/aw)\n  built:  2030-01-01T00:00:00Z\n",
+        "claude_sha256": "2" * 64,
+        "pi_sha256": "3" * 64,
+        "node_sha256": "4" * 64,
+    }
+
+
+def test_the_gate_holds_the_release_records_tool_identities() -> None:
+    pins = gate.release_client_pins(gate.RELEASE_CLIENTS_PATH)
+    assert gate.REQUIRED_AW_SHA256 == pins["aw_sha256"]
+    assert gate.REQUIRED_AW_VERSION_OUTPUT == pins["aw_version_output"]
+    assert gate.REQUIRED_CLAUDE_SHA256 == pins["claude_sha256"]
+    assert gate.REQUIRED_PI_SHA256 == pins["pi_sha256"]
+    assert gate.REQUIRED_NODE_SHA256 == pins["node_sha256"]
+    source = Path(gate.__file__).read_text(encoding="utf-8")
+    for digest in (pins["aw_sha256"], pins["claude_sha256"], pins["pi_sha256"], pins["node_sha256"]):
+        assert digest not in source, "the gate restates a reviewed tool digest"

@@ -33,17 +33,39 @@ REQUIRED_INCUMBENT_SERVICE_ID = "srv-d8qm4jvavr4c73dhrmgg"
 REQUIRED_INCUMBENT_DEPLOY_ID = "dep-d9koecdbedkc73b582vg"
 REQUIRED_INCUMBENT_COMMIT = "3376af7ee4a571488441794047018af94b06057f"
 REQUIRED_INCUMBENT_SHAPE = "library-materialize.pre-aasb.no-runtime-managed"
-# Paths are selected only by the explicit private tool root; artifact hashes remain reviewed.
+# The reviewed client release: versions and hashes are ops/release-client-artifacts.json's.
+RELEASE_CLIENTS_PATH = Path(__file__).resolve().parents[1] / "ops" / "release-client-artifacts.json"
+
+
+def release_client_pins(path: Path) -> dict[str, str]:
+    """The executable identities the gate requires, from the reviewed release record."""
+    record = json.loads(path.read_text(encoding="utf-8"))
+    artifacts = record["artifacts"]
+    aw = artifacts["aw"]
+    return {
+        "aw_sha256": aw["sha256"],
+        "aw_version_output": (
+            f"aw {aw['version']}\n  commit: {record['aw_git_head']} (github.com/awebai/aw)\n"
+            f"  built:  {aw['built']}\n"
+        ),
+        "claude_sha256": artifacts["claude"]["sha256"],
+        "pi_sha256": artifacts["pi"]["sha256"],
+        "node_sha256": artifacts["node"]["sha256"],
+    }
+
+
+_RELEASE_CLIENT_PINS = release_client_pins(RELEASE_CLIENTS_PATH)
+REQUIRED_AW_SHA256 = _RELEASE_CLIENT_PINS["aw_sha256"]
+REQUIRED_AW_VERSION_OUTPUT = _RELEASE_CLIENT_PINS["aw_version_output"]
+REQUIRED_CLAUDE_SHA256 = _RELEASE_CLIENT_PINS["claude_sha256"]
+REQUIRED_PI_SHA256 = _RELEASE_CLIENT_PINS["pi_sha256"]
+REQUIRED_NODE_SHA256 = _RELEASE_CLIENT_PINS["node_sha256"]
+# Paths are selected only by the explicit private tool root.
 REQUIRED_AW_PATH = Path("/unconfigured-library-tools/aw/package/bin/aw")
-REQUIRED_AW_SHA256 = "5530d448f06a6079d5f713e7743b1c7ccf5c70d8c5bbf6e154f58d8ae3931949"
-REQUIRED_AW_VERSION_OUTPUT = "aw 1.36.56\n  commit: 4d5eafdcc9118cfb8204740fa70a0d48acfd18e4 (github.com/awebai/aw)\n  built:  2026-11-06T03:56:47Z\n"
 REQUIRED_CLAUDE_PATH = Path("/unconfigured-library-tools/claude/package/claude")
-REQUIRED_CLAUDE_SHA256 = "708c77b204db30086ff6f1ed34577bda03e1be74ced80557cbf7b54249ebf0bd"
 REQUIRED_CLAUDE_MAGIC = bytes.fromhex("7f454c46")  # ELF, official Linux x86_64 artifact
 REQUIRED_PI_PATH = Path("/unconfigured-library-tools/pi/package/dist/bundle/cli.js")
-REQUIRED_PI_SHA256 = "e79626f2dd6f94aa45d30f3fa63cd84319a6eefcd150b353cfaf274366926774"
 REQUIRED_NODE_PATH = Path("/unconfigured-library-tools/node/node-v26.13.0-linux-x64/bin/node")
-REQUIRED_NODE_SHA256 = "0adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b"
 HARNESS_PATH = "/usr/bin:/bin"
 HARNESS_ENV_KEYS = ("HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL", "TERM", "SHELL")
 IGNORED_AUTH_FILES = (

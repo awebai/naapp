@@ -76,7 +76,7 @@ async def test_the_preflight_runs_as_the_readme_says(dataset: Dataset) -> None:
         # The README's command, with a test DSN in place of the service name.
         return subprocess.run(
             ["psql", dataset.owner_dsn, "-X", "-At", "-v", "ON_ERROR_STOP=1",
-             "-c", "BEGIN READ ONLY", "-f", str(sql), "-c", "ROLLBACK"],
+             "-c", "BEGIN READ ONLY", "-c", "SET LOCAL jit = off", "-f", str(sql), "-c", "ROLLBACK"],
             env={**os.environ, "PGOPTIONS": f"-c search_path={dataset.schema}"},
             capture_output=True, text=True, check=False,
         )
@@ -84,12 +84,12 @@ async def test_the_preflight_runs_as_the_readme_says(dataset: Dataset) -> None:
     refused = await asyncio.to_thread(preflight)
     assert (refused.returncode, refused.stderr) == (0, "")
     assert refused.stdout.splitlines() == [
-        "BEGIN", f"write_authority_table_privilege|{writer}|{writer}|comments", "ROLLBACK",
+        "BEGIN", "SET", f"write_authority_table_privilege|{writer}|{writer}|comments", "ROLLBACK",
     ]
 
     await dataset.admin.execute(f"DROP OWNED BY {writer}")
     passed = await asyncio.to_thread(preflight)
-    assert (passed.returncode, passed.stderr, passed.stdout) == (0, "", "BEGIN\nROLLBACK\n")
+    assert (passed.returncode, passed.stderr, passed.stdout) == (0, "", "BEGIN\nSET\nROLLBACK\n")
 
 
 # --- S: the shape -------------------------------------------------------------

@@ -29,17 +29,39 @@ from urllib.parse import urlsplit
 RUNTIMES = ("claude-code", "pi")
 REQUIRED_PUBLIC_URL = "https://library.aweb.ai"
 REQUIRED_ORIGIN_URL = "https://library-02jf.onrender.com"
-# Paths are selected only by the explicit private tool root; artifact hashes remain reviewed.
+# The reviewed client release: versions and hashes are ops/release-client-artifacts.json's.
+RELEASE_CLIENTS_PATH = Path(__file__).resolve().parents[1] / "ops" / "release-client-artifacts.json"
+
+
+def release_client_pins(path: Path) -> dict[str, str]:
+    """The executable identities the gate requires, from the reviewed release record."""
+    record = json.loads(path.read_text(encoding="utf-8"))
+    artifacts = record["artifacts"]
+    aw = artifacts["aw"]
+    return {
+        "aw_sha256": aw["sha256"],
+        "aw_version_output": (
+            f"aw {aw['version']}\n  commit: {record['aw_git_head']} (github.com/awebai/aw)\n"
+            f"  built:  {aw['built']}\n"
+        ),
+        "claude_sha256": artifacts["claude"]["sha256"],
+        "pi_sha256": artifacts["pi"]["sha256"],
+        "node_sha256": artifacts["node"]["sha256"],
+    }
+
+
+_RELEASE_CLIENT_PINS = release_client_pins(RELEASE_CLIENTS_PATH)
+REQUIRED_AW_SHA256 = _RELEASE_CLIENT_PINS["aw_sha256"]
+REQUIRED_AW_VERSION_OUTPUT = _RELEASE_CLIENT_PINS["aw_version_output"]
+REQUIRED_CLAUDE_SHA256 = _RELEASE_CLIENT_PINS["claude_sha256"]
+REQUIRED_PI_SHA256 = _RELEASE_CLIENT_PINS["pi_sha256"]
+REQUIRED_NODE_SHA256 = _RELEASE_CLIENT_PINS["node_sha256"]
+# Paths are selected only by the explicit private tool root.
 REQUIRED_AW_PATH = Path("/unconfigured-library-tools/aw/package/bin/aw")
-REQUIRED_AW_SHA256 = "5530d448f06a6079d5f713e7743b1c7ccf5c70d8c5bbf6e154f58d8ae3931949"
-REQUIRED_AW_VERSION_OUTPUT = "aw 1.36.56\n  commit: 4d5eafdcc9118cfb8204740fa70a0d48acfd18e4 (github.com/awebai/aw)\n  built:  2026-11-06T03:56:47Z\n"
 REQUIRED_CLAUDE_PATH = Path("/unconfigured-library-tools/claude/package/claude")
-REQUIRED_CLAUDE_SHA256 = "708c77b204db30086ff6f1ed34577bda03e1be74ced80557cbf7b54249ebf0bd"
 REQUIRED_CLAUDE_MAGIC = bytes.fromhex("7f454c46")  # ELF, official Linux x86_64 artifact
 REQUIRED_PI_PATH = Path("/unconfigured-library-tools/pi/package/dist/bundle/cli.js")
-REQUIRED_PI_SHA256 = "e79626f2dd6f94aa45d30f3fa63cd84319a6eefcd150b353cfaf274366926774"
 REQUIRED_NODE_PATH = Path("/unconfigured-library-tools/node/node-v26.13.0-linux-x64/bin/node")
-REQUIRED_NODE_SHA256 = "0adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b"
 HARNESS_PATH = "/usr/bin:/bin"
 HARNESS_ENV_KEYS = ("HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL", "TERM", "SHELL")
 IGNORED_AUTH_FILES = (
@@ -53,7 +75,9 @@ PROMPT = (
     "the first Markdown title and the profile provenance line immediately below it."
 )
 
-# Stable child predicates evaluated by the functional half of `make prod-verify`.
+# Stable child predicates this gate proves under `make prod-runtime-fidelity`:
+# its own arguments, the reviewed aw and the real harnesses. The materialize
+# predicates are the member journey's (scripts/library_member_journey.py).
 # They are intentionally finer grained than command names so a composite command
 # cannot conceal an unproved child check.
 POSTDEPLOY_PREDICATES = frozenset(
@@ -63,26 +87,6 @@ POSTDEPLOY_PREDICATES = frozenset(
         "gate.profile-pin.arguments",
         "client.aw.artifact-sha",
         "client.aw.version-metadata",
-        "materialize.public.claude-code.http-200",
-        "materialize.public.pi.http-200",
-        "materialize.response-contract.claude-code",
-        "materialize.response-contract.pi",
-        "materialize.profile-pin.claude-code",
-        "materialize.profile-pin.pi",
-        "materialize.runtime-kind.claude-code",
-        "materialize.runtime-kind.pi",
-        "materialize.managed-set.claude-code",
-        "materialize.managed-set.pi",
-        "strict-client.claude-code.materialize",
-        "strict-client.pi.materialize",
-        "strict-client.claude-code.profile-pin",
-        "strict-client.pi.profile-pin",
-        "strict-client.claude-code.runtime-kind",
-        "strict-client.pi.runtime-kind",
-        "strict-client.claude-code.managed-set",
-        "strict-client.pi.managed-set",
-        "strict-client.claude-code.managed-paths",
-        "strict-client.pi.managed-paths",
         "harness.claude-code.artifact",
         "harness.pi.artifacts",
         "harness.claude-code.command",
@@ -490,23 +494,26 @@ def validate_materialized_ref(
 
 
 def verify_managed_paths(home: Path, managed: list[str], runtime: str) -> None:
+    """Every managed path exists inside the generated home. A failure names the
+    runtime kind and the managed-set index: the paths are the provider's, and are
+    never printed."""
     home_resolved = home.resolve(strict=True)
-    for relative in managed:
+    for index, relative in enumerate(managed):
         requested = home / relative
         try:
             resolved = requested.resolve(strict=True)
-        except (OSError, RuntimeError) as exc:
+        except (OSError, RuntimeError):
             raise GateError(
-                f"strict client managed path requested at {requested} is missing or broken "
+                f"strict client managed path at managed_set index {index} is missing or broken "
                 f"for {runtime}"
-            ) from exc
+            ) from None
         try:
             resolved.relative_to(home_resolved)
-        except ValueError as exc:
+        except ValueError:
             raise GateError(
-                f"strict client managed path requested at {requested} resolves outside "
-                f"generated home {home_resolved}: {resolved}"
-            ) from exc
+                f"strict client managed path at managed_set index {index} resolves outside "
+                f"the generated home for {runtime}"
+            ) from None
 
 
 def sanitized_summary(gate: str, runtime: str, ref: dict[str, Any], count: int) -> dict[str, Any]:

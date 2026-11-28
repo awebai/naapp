@@ -9,7 +9,8 @@
       "integrity": "sha512-30rI+DTit1afRl9e1vRGrxiv/itpWvpTPudeJl793pM0bE3OdNVCzsbAxhxXNhUpWokHvor7rJEfff2LpDjINg==",
       "archive_sha256": "5f558a0ce210bcbdbc0302bc685dd80af0ca297f17565c13aa6819e346bc2df8",
       "member": "package/bin/aw",
-      "sha256": "5530d448f06a6079d5f713e7743b1c7ccf5c70d8c5bbf6e154f58d8ae3931949"
+      "sha256": "5530d448f06a6079d5f713e7743b1c7ccf5c70d8c5bbf6e154f58d8ae3931949",
+      "built": "2026-11-06T03:56:47Z"
     },
     "claude": {
       "name": "@anthropic-ai/claude-code-linux-x64",

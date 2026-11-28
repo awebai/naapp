@@ -1,6 +1,6 @@
 .PHONY: test test-server lint compile run e2e api-serve api-stop \
 	prod-tools-prepare prod-shelf-pin prod-ops-test prod-public-identity prod-status prod-deploy prod-wait prod-verify prod-rollback prod-recovery \
-	prod-gate-candidate prod-gate-recovery
+	prod-member-journey-before-repin prod-member-journey prod-runtime-fidelity prod-gate-recovery
 
 API_PORT ?= 8765
 # A local .env configures the dev server only when it exists; Library itself reads
@@ -18,6 +18,8 @@ ROLLBACK_COMMIT ?=
 CONFIRM_SERVICE_ID ?=
 LIBRARY_GATE_TOOL_ROOT ?=
 AW_SOURCE_HOME ?=
+# The operator's own aw for the member journey; aw on PATH when unset.
+AW_BINARY ?=
 EXPECTED_PROFILE_REF ?=
 EXPECTED_PROFILE_VERSION ?=
 EXPECTED_PROFILE_DIGEST ?=
@@ -29,7 +31,7 @@ PROD_EVIDENCE_DIR ?=
 export PROD_CONFIG RENDER_ENV_FILE PROD_COMMIT PROD_DEPLOY_ID CURRENT_DEPLOY_ID CURRENT_COMMIT
 export ROLLBACK_DEPLOY_ID
 export ROLLBACK_COMMIT CONFIRM_SERVICE_ID AW_SOURCE_HOME EXPECTED_PROFILE_VERSION
-export EXPECTED_PROFILE_REF EXPECTED_PROFILE_DIGEST APPLY PROD_EVIDENCE_DIR LIBRARY_GATE_TOOL_ROOT
+export EXPECTED_PROFILE_REF EXPECTED_PROFILE_DIGEST APPLY PROD_EVIDENCE_DIR LIBRARY_GATE_TOOL_ROOT AW_BINARY
 
 test:
 	uv run pytest -q -m "not e2e"
@@ -72,7 +74,7 @@ prod-ops-test:
 	uv run pytest -q tests/test_library_prod_gate.py tests/test_prepare_gate_tools.py
 
 # Render operations run naapp-lib's shared tool (aweb_naapp.ops), with Library's
-# config; its own checks are the library_prod_gate.py steps after verify.
+# config; Library's own checks (the member journey and the gate) are separate steps.
 prod-public-identity:
 	uv run python -m aweb_naapp.ops public-identity
 
@@ -85,9 +87,20 @@ prod-deploy:
 prod-wait:
 	uv run python -m aweb_naapp.ops wait
 
+# After a deploy, and after the team's installation is re-pinned: the exact
+# deploy is the sole live artifact with healthy origin and public surfaces, and
+# a member's journey works at both (scripts/library_member_journey.py).
 prod-verify:
 	uv run python -m aweb_naapp.ops verify
-	uv run python scripts/library_prod_gate.py candidate
+	$(MAKE) prod-member-journey
+
+# The member journey from the operator's own aw, as a member of a team that
+# installed Library: AW_SOURCE_HOME is that member's workspace.
+prod-member-journey-before-repin:
+	uv run python scripts/library_member_journey.py before-repin
+
+prod-member-journey:
+	uv run python scripts/library_member_journey.py after-repin
 
 prod-rollback:
 	uv run python -m aweb_naapp.ops rollback
@@ -98,7 +111,11 @@ prod-recovery:
 	$(MAKE) prod-rollback
 	$(MAKE) prod-gate-recovery
 
-prod-gate-candidate:
+# The reviewed real harnesses (Claude Code and pi) load what Library materialized,
+# from a reviewed tool root (make prod-tools-prepare). Separate from prod-verify:
+# it needs that tool root, and it is required again before a release that changes
+# what materialize returns.
+prod-runtime-fidelity:
 	uv run python scripts/library_prod_gate.py candidate
 
 prod-gate-recovery:

@@ -1,51 +1,47 @@
-"""aweb server/tests/real_stack.py at server-v1.27.53, the definitions the server-compatibility suite uses.
+"""A real AWID and a real aweb in process, the stack the server-compatibility suite
+drives this repository's runtime against.
 
-Copied verbatim by scripts/server_test_support.py and checked against COPIED by
-tests/server_compat/test_aweb_server_tests.py. Do not edit them here; rerun the
-script from the aweb tag this repository pins.
+aweb listens as a team-server site: TLS on this host's private address, reached
+through the runtime's own egress guard, as an operator's team server is. AWID is
+mounted from awid_service and reached over an in-process transport. The aweb app
+and its seeding come from aweb's own server test helpers in aweb_server_tests.
 """
-# ruff: noqa
+
 from __future__ import annotations
+
+import asyncio
+import os
+from collections.abc import AsyncIterator, Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime
+
+import httpx
+import pytest_asyncio
 from aweb.routes.app_hooks import router as app_hooks_router
 from aweb.routes.apps import router as apps_router
-from aweb_naapp.runtime.team_auth import AWIDTeamCache
-from aweb_naapp.runtime.team_server import TeamServerDirectory
+from aweb_naapp_testing.team_server_site import TeamServerSite, team_server_site
 from awid.did import did_from_public_key
 from awid.ratelimit import NoOpRateLimiter
 from awid.signing import sign_message
 from awid.team_server_record import record_signing_bytes
 from awid_service.db import AwidDatabaseInfra
 from awid_service.main import mount_registry
-from collections.abc import AsyncIterator, Callable
-from dataclasses import dataclass
-from datetime import datetime, timezone
 from fastapi import FastAPI
 from nacl.signing import SigningKey
 from redis.asyncio import Redis
-import asyncio
-import httpx
-import os
-import pytest_asyncio
-from tests.server_compat.aweb_server_tests.app_events_http import _build_events_app, _seed_team_and_agent
 
-AWEB_TAG = 'server-v1.27.53'
-AWEB_PATH = 'server/tests/real_stack.py'
-AWEB_BLOB = '19ce339871770f3d9754f2937ed927f2a4bb9991'
-COPIED = {
-    'REGISTRY_URL': '2078c4cc7a32370057f247fc3898fd819aa5747b2d35f1b285e0eb0e7148978c',
-    'AWEB_URL': '6c467561ef7a12d33e135465dd69db37076e410d5cc85f069b8273e11e46cc22',
-    'ResponseFault': 'eea1fa0b31e14ae2b2119904407301f4372e8898e9fac90b19f94e7f1ac70fee',
-    'ServiceTransport': '44f2546ce62582b5cd58391ed7d677e4a47e06a4e96c2dd17029aa98b2b09e29',
-    'RealStack': 'c63abe2c47a11d86575bf0e5ed21e9004fce17bf876dd2552f2b8c7abddb1a37',
-    'real_stack': '84d9a6038f125650d28c64201135ead0ac51ba8dc02cf8176515bf2d55b6ca00',
-}
-
+from aweb_naapp.runtime.operator_egress import OperatorNetworkSettings
+from aweb_naapp.runtime.team_auth import AWIDTeamCache
+from aweb_naapp.runtime.team_server import TeamServerDirectory, TeamServerReach
+from tests.server_compat.aweb_server_tests.app_events_http import (
+    _build_events_app,
+    _seed_team_and_agent,
+)
 
 REGISTRY_URL = "https://registry.example"
 
-
-AWEB_URL = "https://aweb.example"
-
+# A second name of the stack's aweb, as a team that moves its server names it.
+MOVED_NAME = "aweb.moved.example"
 
 ResponseFault = Callable[[httpx.Request, httpx.Response], httpx.Response | None]
 
@@ -81,6 +77,17 @@ class RealStack:
     awid: ServiceTransport
     aweb: ServiceTransport
     service_token: str
+    # Where aweb listens: TLS on this host's private address, behind which
+    # ``aweb`` records and faults every request as before.
+    site: TeamServerSite
+
+    @property
+    def aweb_url(self) -> str:
+        return self.site.origin
+
+    @property
+    def moved_url(self) -> str:
+        return f"https://{MOVED_NAME}:{self.site.tls.port}"
 
     async def add_team(self, team_id: str) -> SigningKey:
         """Create the team in AWID and in aweb; returns its team key."""
@@ -96,7 +103,12 @@ class RealStack:
         return team_key
 
     async def publish_server(
-        self, team_id: str, team_key: SigningKey, *, server_url: str = AWEB_URL, issued_at: datetime | None = None
+        self,
+        team_id: str,
+        team_key: SigningKey,
+        *,
+        server_url: str | None = None,
+        issued_at: datetime | None = None,
     ) -> None:
         """Publish the team's aweb.team-server/1 record through AWID's own route."""
         name, domain = team_id.split(":", 1)
@@ -105,16 +117,24 @@ class RealStack:
             "type": "aweb.team-server",
             "team_id": team_id,
             "team_did_key": did_from_public_key(bytes(team_key.verify_key)),
-            "server_url": server_url,
-            "issued_at": (issued_at or datetime.now(timezone.utc)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "server_url": server_url or self.aweb_url,
+            "issued_at": (issued_at or datetime.now(UTC)).strftime("%Y-%m-%dT%H:%M:%SZ"),
         }
-        body = {"record": record, "signature": sign_message(bytes(team_key), record_signing_bytes(record))}
+        body = {
+            "record": record,
+            "signature": sign_message(bytes(team_key), record_signing_bytes(record)),
+        }
         async with httpx.AsyncClient(transport=self.awid) as client:
-            response = await client.put(f"{REGISTRY_URL}/v1/namespaces/{domain}/teams/{name}/server", json=body)
+            response = await client.put(
+                f"{REGISTRY_URL}/v1/namespaces/{domain}/teams/{name}/server", json=body
+            )
         response.raise_for_status()
 
     def directory(
-        self, *, clock: Callable[[], float] | None = None, ttl_seconds: int | None = None
+        self,
+        *,
+        clock: Callable[[], float] | None = None,
+        ttl_seconds: int | None = None,
     ) -> TeamServerDirectory:
         """Team-server discovery against the stack's AWID."""
 
@@ -122,18 +142,43 @@ class RealStack:
             return None
 
         team_cache = AWIDTeamCache(
-            registry_url=REGISTRY_URL, ttl_seconds=60, service_token=self.service_token, transport=self.awid
+            registry_url=REGISTRY_URL,
+            ttl_seconds=60,
+            service_token=self.service_token,
+            transport=self.awid,
         )
         options: dict = {} if clock is None else {"clock": clock}
         if ttl_seconds is not None:
             options["ttl_seconds"] = ttl_seconds
         return TeamServerDirectory(
-            team_cache=team_cache, transport=self.awid, registry_override=no_registry_override, **options
+            team_cache=team_cache,
+            transport=self.awid,
+            registry_override=no_registry_override,
+            **options,
         )
+
+    def team_server_reach(
+        self, *, internal_origins: frozenset[str] | None = None
+    ) -> TeamServerReach:
+        """Reads of the stack's aweb through the app's egress guard: the
+        operator's own servers (by default the stack's aweb), listed as such
+        inside a network of exactly the site's address."""
+        settings = OperatorNetworkSettings(
+            **{
+                **self.site.settings(),
+                "team_server_internal_origins": internal_origins
+                if internal_origins is not None
+                else frozenset({self.aweb_url}),
+            }
+        )
+        egress = self.site.egress(settings)
+        return TeamServerReach(egress=egress.egress, internal=egress.team_servers)
 
 
 @pytest_asyncio.fixture
-async def real_stack(aweb_cloud_db, test_db_factory, monkeypatch) -> AsyncIterator[RealStack]:
+async def real_stack(
+    aweb_cloud_db, test_db_factory, monkeypatch, tmp_path_factory
+) -> AsyncIterator[RealStack]:
     service_token = os.environ["AWID_SERVICE_TOKEN"]
     awid_database = await test_db_factory.create_db(suffix="aweb_real_stack_awid")
     infra = AwidDatabaseInfra(schema="awid")
@@ -149,17 +194,23 @@ async def real_stack(aweb_cloud_db, test_db_factory, monkeypatch) -> AsyncIterat
     # Its public origin, which covering controller signatures name.
     awid_app.state.awid_public_origins = (REGISTRY_URL,)
 
-    aweb_app = _build_events_app(aweb_cloud_db.aweb_db, public_origin=AWEB_URL)
-    aweb_app.include_router(apps_router)
-    aweb_app.include_router(app_hooks_router)
     try:
-        yield RealStack(
-            aweb_db=aweb_cloud_db.aweb_db,
-            awid_db=infra.get_manager("aweb"),
-            awid=ServiceTransport(awid_app),
-            aweb=ServiceTransport(aweb_app),
-            service_token=service_token,
-        )
+        async with team_server_site(
+            tmp_path_factory.mktemp("real-stack-aweb"), also_names=(MOVED_NAME,)
+        ) as site:
+            aweb_app = _build_events_app(aweb_cloud_db.aweb_db, public_origin=site.origin)
+            aweb_app.include_router(apps_router)
+            aweb_app.include_router(app_hooks_router)
+            aweb = ServiceTransport(aweb_app)
+            site.serve_transport(aweb)
+            yield RealStack(
+                aweb_db=aweb_cloud_db.aweb_db,
+                awid_db=infra.get_manager("aweb"),
+                awid=ServiceTransport(awid_app),
+                aweb=aweb,
+                service_token=service_token,
+                site=site,
+            )
     finally:
         await registry_redis.aclose()
         await infra.close()

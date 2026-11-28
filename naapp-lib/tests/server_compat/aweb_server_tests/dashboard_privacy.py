@@ -31,7 +31,7 @@ import uvicorn
 from tests.server_compat.aweb_server_tests.dashboard_test_support import _JWT_SECRET
 from tests.server_compat.aweb_server_tests.messages_http import _encode_certificate, _make_certificate, _make_keypair
 
-AWEB_TAG = 'server-v1.27.53'
+AWEB_REF = 'server-v1.27.53'
 AWEB_PATH = 'server/tests/test_dashboard_privacy.py'
 AWEB_BLOB = '25b566ac473b487140908574ce2d1cbe6f3c1332'
 COPIED = {

@@ -19,7 +19,6 @@ import subprocess
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, fields
-from datetime import UTC, datetime, timedelta
 from http.client import HTTPException
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -31,6 +30,7 @@ API_BASE = "https://api.render.com/v1"
 COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
 DEPLOY_RE = re.compile(r"^dep-[a-z0-9]+$")
 SERVICE_RE = re.compile(r"^srv-[a-z0-9]+$")
+TIMESTAMP_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$")
 IN_PROGRESS_STATUSES = {
     "created",
     "queued",
@@ -43,12 +43,6 @@ TERMINAL_STATUSES = {"live", "deactivated", *FAILURE_STATUSES}
 KNOWN_STATUSES = {*IN_PROGRESS_STATUSES, *TERMINAL_STATUSES}
 ROLLBACK_ARTIFACT_STATUSES = {"live", "deactivated"}
 SUSPENDED_STATES = {"suspended", "not_suspended"}
-JOB_RE = re.compile(r"^job-[0-9a-z]{20}$")
-JOB_TERMINAL_STATUSES = {"succeeded", "failed", "canceled"}
-JOB_STATUSES = {"pending", "running", *JOB_TERMINAL_STATUSES}
-# Render indexes a job's log after the job ends; an empty first read is retried.
-JOB_LOG_ATTEMPTS = 6
-JOB_LOG_MAX_PAGES = 50
 HEALTH_TIMEOUT_SECONDS = 20.0
 # The deploy check names itself: Cloudflare on a public zone refuses Python's default
 # User-Agent with its browser-signature 403, which would hide a healthy service and
@@ -185,46 +179,63 @@ class RenderClient:
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise RenderAnswerLost(method, path, type(exc).__name__) from exc
 
+    def _object(
+        self, method: str, path: str, payload: dict[str, Any] | None = None, *, key: str = ""
+    ) -> dict[str, Any]:
+        """An answer that must be a JSON object, unwrapped from ``key`` when Render wraps it."""
+        value = self.request(method, path, payload)
+        if key:
+            value = _unwrap(value, key)
+        if not isinstance(value, dict):
+            raise RenderAnswerLost(method, path, f"unusable answer ({type(value).__name__})")
+        return value
+
     def service(self, service_id: str) -> dict[str, Any]:
-        return _unwrap(self.request("GET", f"/services/{service_id}"), "service")
+        return self._object("GET", f"/services/{service_id}", key="service")
 
     def deploys(self, service_id: str, *, limit: int = 20) -> list[dict[str, Any]]:
-        response = self.request("GET", f"/services/{service_id}/deploys?limit={limit}")
-        return [_unwrap(item, "deploy") for item in response]
+        path = f"/services/{service_id}/deploys?limit={limit}"
+        response = self.request("GET", path)
+        if not isinstance(response, list):
+            raise RenderAnswerLost("GET", path, f"unusable answer ({type(response).__name__})")
+        deploys = [_unwrap(item, "deploy") for item in response]
+        if not all(isinstance(deploy, dict) for deploy in deploys):
+            raise RenderAnswerLost("GET", path, "unusable answer (a deploy is not an object)")
+        return deploys
 
     def deploy_by_id(self, service_id: str, deploy_id: str) -> dict[str, Any]:
-        return _unwrap(self.request("GET", f"/services/{service_id}/deploys/{deploy_id}"), "deploy")
+        return self._object("GET", f"/services/{service_id}/deploys/{deploy_id}", key="deploy")
 
     def deploy_commit(self, service_id: str, commit: str) -> dict[str, Any]:
-        return _unwrap(
-            self.request(
-                "POST",
-                f"/services/{service_id}/deploys",
-                {"clearCache": "clear", "commitId": commit},
-            ),
-            "deploy",
+        return self._object(
+            "POST",
+            f"/services/{service_id}/deploys",
+            {"clearCache": "clear", "commitId": commit},
+            key="deploy",
         )
 
     def rollback(self, service_id: str, deploy_id: str) -> dict[str, Any]:
-        return _unwrap(
-            self.request("POST", f"/services/{service_id}/rollback", {"deployId": deploy_id}),
-            "deploy",
+        return self._object(
+            "POST", f"/services/{service_id}/rollback", {"deployId": deploy_id}, key="deploy"
         )
 
     def suspend(self, service_id: str) -> None:
+        """Ask Render to suspend; the answer's body, if any, is not read."""
         self.request("POST", f"/services/{service_id}/suspend")
 
     def resume(self, service_id: str) -> None:
+        """Ask Render to resume; the answer's body, if any, is not read."""
         self.request("POST", f"/services/{service_id}/resume")
 
     def create_job(self, service_id: str, start_command: str) -> dict[str, Any]:
-        return self.request("POST", f"/services/{service_id}/jobs", {"startCommand": start_command})
+        return self._object("POST", f"/services/{service_id}/jobs", {"startCommand": start_command})
 
     def job(self, service_id: str, job_id: str) -> dict[str, Any]:
-        return self.request("GET", f"/services/{service_id}/jobs/{job_id}")
+        return self._object("GET", f"/services/{service_id}/jobs/{job_id}")
 
-    def cancel_job(self, service_id: str, job_id: str) -> dict[str, Any]:
-        return self.request("POST", f"/services/{service_id}/jobs/{job_id}/cancel")
+    def cancel_job(self, service_id: str, job_id: str) -> None:
+        """Ask Render to cancel; the answer's body is not read, the job is read back instead."""
+        self.request("POST", f"/services/{service_id}/jobs/{job_id}/cancel")
 
     def logs(self, owner_id: str, resource: str, *, start_time: str, end_time: str) -> dict[str, Any]:
         query = urlencode(
@@ -237,7 +248,7 @@ class RenderClient:
                 "limit": 100,
             }
         )
-        return self.request("GET", f"/logs?{query}")
+        return self._object("GET", f"/logs?{query}")
 
 
 def _unwrap(value: Any, key: str) -> Any:
@@ -251,13 +262,20 @@ def deploy_commit(deploy: dict[str, Any]) -> str:
     return str(commit.get("id") or deploy.get("commitId") or "")
 
 
+def token(value: Any, pattern: re.Pattern[str]) -> str | None:
+    """``value`` when it is a string of the expected shape, else None: nothing else
+    Render sends is printed."""
+    return value if isinstance(value, str) and pattern.fullmatch(value) else None
+
+
 def safe_deploy(deploy: dict[str, Any]) -> dict[str, Any]:
+    status = deploy.get("status")
     return {
-        "id": deploy.get("id"),
-        "status": deploy.get("status"),
-        "commit": deploy_commit(deploy),
-        "created_at": deploy.get("createdAt"),
-        "finished_at": deploy.get("finishedAt"),
+        "id": token(deploy.get("id"), DEPLOY_RE),
+        "status": status if status in KNOWN_STATUSES else None,
+        "commit": token(deploy_commit(deploy), COMMIT_RE),
+        "created_at": token(deploy.get("createdAt"), TIMESTAMP_RE),
+        "finished_at": token(deploy.get("finishedAt"), TIMESTAMP_RE),
     }
 
 
@@ -486,7 +504,7 @@ def wait_for_deploy(
 def check_health(config: ProductionConfig) -> dict[str, int]:
     """GET the health path on the service's origin and public URLs; each must answer 200."""
     results: dict[str, int] = {}
-    for url in _service_urls(config):
+    for url in service_urls(config):
         answer = probe(url)
         status = answer["status"]
         if status is None:
@@ -658,7 +676,7 @@ def probe(url: str) -> dict[str, Any]:
     except HTTPError as exc:
         with exc:
             status, headers, data = exc.code, exc.headers, exc.read()
-    except (URLError, TimeoutError, OSError) as exc:
+    except (URLError, OSError, HTTPException) as exc:
         return {"status": None, "content_type": "", "body": None, "error": type(exc).__name__}
     content_type = (headers.get("Content-Type") or "").split(";", 1)[0].strip()
     body = None
@@ -681,7 +699,9 @@ def app_identity(answer: dict[str, Any], config: ProductionConfig) -> dict[str, 
     deployment, build = body.get("deployment"), body.get("build")
     if not isinstance(deployment, dict) or not isinstance(build, dict):
         return None
-    if deployment.get("service_id") != config.service_id or not isinstance(build.get("git_sha"), str):
+    if deployment.get("service_id") != config.service_id:
+        return None
+    if token(build.get("git_sha"), COMMIT_RE) is None:
         return None
     return {"status": 200, "service_id": config.service_id, "git_sha": build["git_sha"]}
 
@@ -691,346 +711,66 @@ def _service_urls(config: ProductionConfig) -> list[str]:
     return [f"{base.rstrip('/')}{config.health_path}" for base in bases]
 
 
-def _safe_service(service: dict[str, Any]) -> dict[str, Any]:
-    return {"id": service.get("id"), "name": service.get("name"), "suspended": service.get("suspended")}
-
-
-def _await_suspended_state(
-    client: RenderClient,
-    config: ProductionConfig,
-    state: str,
-    *,
-    timeout_seconds: float,
-    interval_seconds: float,
-    sleep: Callable[[float], None],
-) -> dict[str, Any]:
-    deadline = time.monotonic() + timeout_seconds
-    while True:
-        service = client.service(config.service_id)
-        validate_service(service, config, suspended=None)
-        if service.get("suspended") == state:
-            return service
-        if time.monotonic() >= deadline:
-            raise OpsError(f"Render service did not read back {state!r} within {timeout_seconds}s")
-        sleep(interval_seconds)
-
-
-def suspend(
-    client: RenderClient,
-    config: ProductionConfig,
-    *,
-    timeout_seconds: float = 300,
-    interval_seconds: float = 5.0,
-    sleep: Callable[[float], None] = time.sleep,
-) -> dict[str, Any]:
-    """Suspend the pinned service, read it back, and record what its URLs then serve."""
-    validate_service(client.service(config.service_id), config)
-    live = current_live(client.deploys(config.service_id))
-    client.suspend(config.service_id)
-    service = _await_suspended_state(
-        client, config, "suspended",
-        timeout_seconds=timeout_seconds, interval_seconds=interval_seconds, sleep=sleep,
-    )
-    while_suspended = {}
-    for url in _service_urls(config):
-        answer = probe(url)
-        while_suspended[url] = {
-            "status": answer["status"],
-            "content_type": answer["content_type"],
-            "serves_app": app_identity(answer, config) is not None,
-        }
+def safe_service(service: dict[str, Any]) -> dict[str, Any]:
+    suspended = service.get("suspended")
     return {
-        "service": _safe_service(service),
-        "live_deploy": safe_deploy(live),
-        "while_suspended": while_suspended,
+        "id": token(service.get("id"), SERVICE_RE),
+        "suspended": suspended if suspended in SUSPENDED_STATES else None,
     }
 
 
-def _resumed(
-    client: RenderClient, config: ProductionConfig, commit: str
-) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any]] | str:
-    """The resumed service, its deploys and the app's answers, or what is not yet true."""
-    service = client.service(config.service_id)
-    validate_service(service, config, suspended=None)
-    if service.get("suspended") != "not_suspended":
-        return "Render service did not read back 'not_suspended'"
-    deploys = client.deploys(config.service_id)
-    try:
-        live = current_live(deploys)
-    except OpsError as exc:
-        return str(exc)
-    if deploy_commit(live) != commit:
-        return (
-            f"Render's live deploy {live.get('id')} is commit {deploy_commit(live)}, "
-            f"expected {commit}"
-        )
-    app = {}
-    for url in _service_urls(config):
-        identity = app_identity(probe(url), config)
-        if identity is None:
-            return f"{url} does not serve the app"
-        if identity["git_sha"] != commit:
-            return f"{url} serves the app at git_sha {identity['git_sha']}, expected {commit}"
-        app[url] = identity
-    return service, deploys, app
+def service_urls(config: ProductionConfig) -> list[str]:
+    bases = dict.fromkeys((config.origin_url, config.public_url))
+    return [f"{base.rstrip('/')}{config.health_path}" for base in bases]
 
 
-def resume(
-    client: RenderClient,
-    config: ProductionConfig,
-    *,
-    commit: str,
-    timeout_seconds: float = 900,
-    interval_seconds: float = 10.0,
-    sleep: Callable[[float], None] = time.sleep,
-) -> dict[str, Any]:
-    """Resume the pinned service and wait until it serves the app at ``commit``.
-
-    It records whether Render made a new deploy to resume, rather than assume
-    either way."""
-    require_commit(commit)
-    validate_service(client.service(config.service_id), config, suspended="suspended")
-    before = client.deploys(config.service_id)
-    client.resume(config.service_id)
-    deadline = time.monotonic() + timeout_seconds
-    while True:
-        outcome = _resumed(client, config, commit)
-        if not isinstance(outcome, str):
-            break
-        if time.monotonic() >= deadline:
-            raise OpsError(f"resume did not complete within {timeout_seconds}s: {outcome}")
-        sleep(interval_seconds)
-    service, deploys, app = outcome
-    live = current_live(deploys)
-    known = {deploy.get("id") for deploy in before}
-    return {
-        "service": _safe_service(service),
-        **redeploy_observation(before, live),
-        "live_deploy": safe_deploy(live),
-        "new_deploys": [safe_deploy(deploy) for deploy in deploys if deploy.get("id") not in known],
-        "app": app,
-    }
-
-
-def redeploy_observation(before: list[dict[str, Any]], live_after: dict[str, Any]) -> dict[str, Any]:
-    """Whether resume changed the live deploy, judged by its ID alone.
-
-    Without exactly one live deploy before, it is unknown, and says why."""
-    try:
-        live_before = current_live(before)
-    except OpsError as exc:
-        return {
-            "live_deploy_before": None,
-            "live_deploy_before_unavailable": str(exc),
-            "redeployed": None,
-        }
-    return {
-        "live_deploy_before": safe_deploy(live_before),
-        "live_deploy_before_unavailable": None,
-        "redeployed": live_before.get("id") != live_after.get("id"),
-    }
-
-
-def start_command(argv: list[str]) -> str:
-    """The one string Render runs as a job's command; it splits back into ``argv``."""
-    return shlex.join(argv)
-
-
-def _safe_job(job: dict[str, Any]) -> dict[str, Any]:
-    return {
-        "id": job.get("id"),
-        "status": job.get("status"),
-        "plan_id": job.get("planId"),
-        "created_at": job.get("createdAt"),
-        "started_at": job.get("startedAt"),
-        "finished_at": job.get("finishedAt"),
-    }
-
-
-def _job_status(job: dict[str, Any]) -> str:
-    status = str(job.get("status") or "")
-    if status not in JOB_STATUSES:
-        raise OpsError(f"refusing unknown one-off job status {status!r} of {job.get('id')}")
-    return status
-
-
-def _iso(moment: datetime) -> str:
-    return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-def job_log_summary(
-    client: RenderClient, owner_id: str, job_id: str, *, start_time: str
-) -> dict[str, Any]:
-    """How many lines the job logged, and when. A job inherits the service's
-    environment, so its log text can carry a secret; the text is never kept."""
-    timestamps: list[str] = []
-    start, end = start_time, _iso(datetime.now(UTC) + timedelta(minutes=1))
-    for _page in range(JOB_LOG_MAX_PAGES):
-        page = client.logs(owner_id, job_id, start_time=start, end_time=end)
-        timestamps.extend(str(entry.get("timestamp")) for entry in page.get("logs") or [])
-        if not page.get("hasMore"):
-            ordered = sorted(timestamps)
-            return {
-                "lines": len(ordered),
-                "first_at": ordered[0] if ordered else None,
-                "last_at": ordered[-1] if ordered else None,
-            }
-        start, end = page["nextStartTime"], page["nextEndTime"]
-    raise OpsError(f"job log has more than {JOB_LOG_MAX_PAGES} pages")
-
-
-def _api_failure(exc: RenderAPIError | RenderAnswerLost) -> dict[str, Any]:
+def api_failure(exc: RenderAPIError | RenderAnswerLost) -> dict[str, Any]:
     """What a failed Render API call can say safely: its status, or the transport error."""
     if isinstance(exc, RenderAPIError):
         return {"http_status": exc.status}
     return {"error": exc.error}
 
 
-def _read_job(client: RenderClient, config: ProductionConfig, job_id: str) -> dict[str, Any] | None:
-    """The job as Render shows it now, or None when this read failed and may be retried."""
+def definite_refusal(request: str | dict[str, Any]) -> bool:
+    """Render answered the request with a 4xx: it was not carried out."""
+    status = request.get("http_status") if isinstance(request, dict) else None
+    return isinstance(status, int) and 400 <= status < 500
+
+
+def send(call: Callable[[], Any]) -> str | dict[str, Any]:
+    """Send one mutation request, once: ``"sent"``, or why its answer was not a success.
+    Only a 4xx means it was not carried out; anything else may have landed."""
     try:
-        job = client.job(config.service_id, job_id)
-    except (RenderAPIError, RenderAnswerLost):
-        return None
-    _job_status(job)
-    return job
-
-
-def run_job(
-    client: RenderClient,
-    config: ProductionConfig,
-    argv: list[str],
-    *,
-    timeout_seconds: float = 600,
-    interval_seconds: float = 10.0,
-    cancel_timeout_seconds: float = 120,
-    sleep: Callable[[float], None] = time.sleep,
-) -> dict[str, Any]:
-    """Start a one-off job on the pinned service, follow it to a terminal status, and
-    count its log.
-
-    The job is created once and never retried: a duplicate job on the production
-    service is worse than a stop. A create Render rejects (4xx) is
-    ``refused_at_create``; one whose answer is lost (5xx, timeout, connection) is
-    ``create_indeterminate``, and the operator lists the service's jobs before trying
-    again. A failed status read is retried within the job's window.
-
-    A job still pending or running at the timeout is canceled, so it cannot start
-    later on its own, and read back until Render shows it terminal: the outcome is
-    then ``pending_at_timeout``, ``running_at_timeout`` or, when no read ever
-    showed its status, ``unobserved_at_timeout``. If no read shows it
-    terminal within the cancellation budget, the outcome is ``cancel_unconfirmed``
-    with the job's ID and last observed status. Otherwise the outcome is the job's
-    terminal status. A log summary that cannot be read is reported unavailable;
-    it never costs the job's result."""
-    service = client.service(config.service_id)
-    validate_service(service, config, suspended=None)
-    owner_id = service.get("ownerId")
-    if not isinstance(owner_id, str) or not owner_id:
-        raise OpsError("Render service has no ownerId to read job logs with")
-    command = start_command(argv)
-    result: dict[str, Any] = {
-        "argv": argv,
-        "start_command": command,
-        "service_suspended": service.get("suspended"),
-    }
-    log_start = _iso(datetime.now(UTC) - timedelta(minutes=1))
-    try:
-        created = client.create_job(config.service_id, command)
-    except RenderAPIError as exc:
-        if 400 <= exc.status < 500:
-            return {
-                **result,
-                "outcome": "refused_at_create",
-                "refusal": {"http_status": exc.status},
-                "log": {"lines": 0, "first_at": None, "last_at": None},
-            }
-        return {**result, **_indeterminate_create(config, _api_failure(exc))}
-    except RenderAnswerLost as exc:
-        return {**result, **_indeterminate_create(config, _api_failure(exc))}
-    job_id = str(created.get("id") or "")
-    if not JOB_RE.fullmatch(job_id):
-        return {**result, **_indeterminate_create(config, {"error": "invalid job ID in the answer"})}
-    if created.get("startCommand") != command:
-        raise OpsError(f"Render created job {job_id} for a different command; cancel it")
-    # Render's create answer need not carry a status; until a read shows one, the
-    # job's status is unobserved.
-    job = created
-    if job.get("status") is not None:
-        _job_status(job)
-    deadline = time.monotonic() + timeout_seconds
-    cancel: dict[str, Any] | None = None
-    while True:
-        observed = _read_job(client, config, job_id)
-        if observed is not None:
-            job = observed
-        status = str(job.get("status") or "unobserved")
-        if status in JOB_TERMINAL_STATUSES:
-            outcome = status
-            break
-        if time.monotonic() >= deadline:
-            outcome, cancel, job = _cancel(
-                client, config, job, status,
-                cancel_timeout_seconds=cancel_timeout_seconds,
-                interval_seconds=interval_seconds, sleep=sleep,
-            )
-            break
-        sleep(interval_seconds)
-    ran = {"succeeded", "failed", "running_at_timeout", "cancel_unconfirmed"}
-    attempts = JOB_LOG_ATTEMPTS if outcome in ran else 1
-    log: dict[str, Any] = {}
-    for attempt in range(attempts):
-        try:
-            log = job_log_summary(client, owner_id, job_id, start_time=log_start)
-        except (RenderAPIError, RenderAnswerLost) as exc:
-            log = {"unavailable": _api_failure(exc)}
-            break
-        if log["lines"] or attempt == attempts - 1:
-            break
-        sleep(interval_seconds)
-    answer = {**result, "outcome": outcome, "job": _safe_job(job), "log": log}
-    if cancel is not None:
-        answer["cancel"] = cancel
-    return answer
-
-
-def _indeterminate_create(config: ProductionConfig, failure: dict[str, Any]) -> dict[str, Any]:
-    return {
-        "outcome": "create_indeterminate",
-        "create": failure,
-        "next_step": (
-            "Render may have created the job. Do not run it again until you list the "
-            f"service's jobs (GET /services/{config.service_id}/jobs) and find none."
-        ),
-        "log": {"lines": 0, "first_at": None, "last_at": None},
-    }
-
-
-def _cancel(
-    client: RenderClient,
-    config: ProductionConfig,
-    job: dict[str, Any],
-    status: str,
-    *,
-    cancel_timeout_seconds: float,
-    interval_seconds: float,
-    sleep: Callable[[float], None],
-) -> tuple[str, dict[str, Any], dict[str, Any]]:
-    """Cancel a job still waiting at the timeout, and read it back until Render shows
-    it terminal. A failed cancel request is still read back: it may have landed."""
-    job_id = str(job["id"])
-    request: Any = "sent"
-    try:
-        client.cancel_job(config.service_id, job_id)
+        call()
     except (RenderAPIError, RenderAnswerLost) as exc:
-        request = _api_failure(exc)
-    cancel_deadline = time.monotonic() + cancel_timeout_seconds
-    while True:
-        observed = _read_job(client, config, job_id)
-        if observed is not None:
-            job = observed
-            if str(job.get("status")) in JOB_TERMINAL_STATUSES:
-                return f"{status}_at_timeout", {"request": request, "confirmed": True}, job
-        if time.monotonic() >= cancel_deadline:
-            return "cancel_unconfirmed", {"request": request, "confirmed": False}, job
-        sleep(interval_seconds)
+        return api_failure(exc)
+    return "sent"
+
+
+@dataclass
+class ReadBack:
+    """The answers set aside while reading a mutation back: how many, and the
+    reason for the last one. A set-aside answer never replaces a good observation."""
+
+    count: int = 0
+    last: dict[str, Any] | None = None
+
+    def discard(self, reason: dict[str, Any]) -> None:
+        self.count += 1
+        self.last = reason
+
+    def read(self, call: Callable[[], Any]) -> Any:
+        """``call()``'s answer, or None when it failed and was set aside."""
+        try:
+            return call()
+        except (RenderAPIError, RenderAnswerLost) as exc:
+            self.discard(api_failure(exc))
+            return None
+
+    def summary(self) -> dict[str, Any]:
+        return {"count": self.count, "last": self.last}
+
+
+def start_command(argv: list[str]) -> str:
+    """The one string Render runs as a job's command; it splits back into ``argv``."""
+    return shlex.join(argv)

@@ -5,7 +5,9 @@
 status and verify only read. deploy, rollback, suspend, resume and job mutate the
 service and require --apply plus the exact service ID. job runs only a job listed
 in the app's ops/one-off-jobs.json, with each typed slot given as slot=value.
-Each prints one JSON result; job exits 3 unless the job succeeded.
+Each prints one JSON result. suspend, resume and job report an outcome and exit 3
+unless it is suspended, resumed or succeeded; a failure before anything was sent
+exits 2 with one error line.
 """
 
 from __future__ import annotations
@@ -16,7 +18,7 @@ import os
 import sys
 from pathlib import Path
 
-from aweb_naapp.ops import render
+from aweb_naapp.ops import jobs, render, suspension
 from aweb_naapp.ops.jobs import JobAllowlist, parse_slot_args
 
 MUTATIONS = {"deploy", "rollback", "suspend", "resume", "job"}
@@ -106,11 +108,11 @@ def run(args: argparse.Namespace) -> dict:
     if args.command == "verify":
         return render.verify(client, config, deploy_id=args.deploy_id, commit=args.commit)
     if args.command == "suspend":
-        return render.suspend(client, config, timeout_seconds=args.timeout)
+        return suspension.suspend(client, config, timeout_seconds=args.timeout)
     if args.command == "resume":
-        return render.resume(client, config, commit=args.commit, timeout_seconds=args.timeout)
+        return suspension.resume(client, config, commit=args.commit, timeout_seconds=args.timeout)
     if args.command == "job":
-        return render.run_job(client, config, argv, timeout_seconds=args.timeout)
+        return jobs.run_job(client, config, argv, timeout_seconds=args.timeout)
     return render.rollback(
         client,
         config,
@@ -122,9 +124,12 @@ def run(args: argparse.Namespace) -> dict:
     )
 
 
+SUCCESS_OUTCOMES = {"suspended", "resumed", "succeeded"}
+
+
 def exit_status(result: dict) -> int:
-    """0, except for a one-off job whose outcome is anything but succeeded."""
-    return 0 if result.get("outcome", "succeeded") == "succeeded" else 3
+    """0 for a result without an outcome or with a successful one, else 3."""
+    return 0 if result.get("outcome", "succeeded") in SUCCESS_OUTCOMES else 3
 
 
 def main() -> int:

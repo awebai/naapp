@@ -140,7 +140,10 @@ Then grant `tasks.write` and `tasks.override`; our agents switch to `aw tasks`.
 
 **The rollback boundary is the app's first write after opening.** To roll back before it, in this order:
 
-1. **Suspend the Tasks service** with `aweb_naapp.ops prod-suspend`. That target depends on its own task and doesn't exist yet: no ad hoc call stands in for it. Nothing new is admitted, and every admitted request's transaction ends, committed or rolled back.
+1. **Suspend the Tasks service** with `make prod-suspend`, from `naapp/tasks`. Like every production target that changes the service, it needs `APPLY=1` and `CONFIRM_SERVICE_ID` (see the Makefile).
+   - Go on only on its `outcome: suspended`, which means Render reads the service back as suspended.
+   - Its `while_suspended` URL observations must show that the app is no longer served. The tool records them, but they don't decide its outcome.
+   - Suspension doesn't check that requests or database transactions have ended. Step 4's locked checks, P and C3 (prepared transactions and sessions), are what show the database is quiet when the comparison runs.
 2. **Set the installation's grant back to `tasks.read` only.**
 3. **Stay suspended for at least 60 seconds after step 2.** A process judges scopes against the grant answer it last read, and reuses an answer for at most 60 seconds. That bound is aweb's `get_app_grant_max_age_seconds` (aweb `config.py`): 60 by default, and the server refuses values outside 1..60. The installation fence row holds no scopes.
    - This step does not rely on what Render does on resume.
@@ -170,33 +173,34 @@ Then grant `tasks.write` and `tasks.override`; our agents switch to `aw tasks`.
    - **How long the locks are held,** once taken, is the time of the check and the listing. That is apart from the wait to take them.
      - On tasks-db, before JIT was turned off, the check held the locks for about 36 s a run.
      - A read-only EXPLAIN of `writer_authority.sql` then spent 36.1 s of its 36.5 s compiling the plan (JIT), and the read-only preflight without JIT took 318 ms. So the check's transaction runs with JIT off.
-     - The hold with JIT off is the next rehearsal's to measure.
+     - With JIT off, the rehearsal's runs held them 578 ms (R1) and 553 ms (R3, with the service suspended), as seen from the operator's host, round trips included.
    - **A refusal** prints one `refused: code|principal|role|object` line for each reason, and the job exits with status 3. A refusal changes nothing.
    - **A superuser's session makes it refuse at random.** On Render one comes and goes in tasks-db. Refusing is right, because a superuser can write. Rerun the whole command while the hold of steps 1 to 3 remains in effect.
    - **The installation id is taken from the approved listing, not from the grant.** Every dataset row of that listing carries it, so another installation's listing can never equal the baseline. A wrong id can only fail the comparison, never pass it.
-   - **Where it runs:** as a job only once aweb-adzd.8 has observed that Render runs a one-off job on a suspended service. Until then, and before cutover, the operator runs the same check on the Tasks database itself:
+   - **Where it runs.** A one-off job does run on a suspended service: rehearsal R3 observed one (job-dc5hagou). `ops/one-off-jobs.json` lists this one, as `board-move-list-live`, with the installation id as its one argument, typed as a UUID. But `make prod-job` prints nothing a job writes to its log yet, so the job's lines can't be read through it.
+     - Until they can, the operator runs the same check on the Tasks database itself:
 
-         PGOPTIONS='-c search_path=<TASKS_DB_SCHEMA>' psql "service=tasks" -X -At -v ON_ERROR_STOP=1 -c 'BEGIN' \
-           -f naapp/tasks/src/aweb_tasks/board_move/lock.sql \
-           -f naapp/tasks/src/aweb_tasks/board_move/writer_authority.sql \
-           -f naapp/tasks/src/aweb_tasks/board_move/sessions.sql -c 'ROLLBACK'
+           PGOPTIONS='-c search_path=<TASKS_DB_SCHEMA>' psql "service=tasks" -X -At -v ON_ERROR_STOP=1 -c 'BEGIN' \
+             -f naapp/tasks/src/aweb_tasks/board_move/lock.sql \
+             -f naapp/tasks/src/aweb_tasks/board_move/writer_authority.sql \
+             -f naapp/tasks/src/aweb_tasks/board_move/sessions.sql -c 'ROLLBACK'
 
      - A pass prints `BEGIN`, `SET`, `SET`, `DO` and `ROLLBACK`, and nothing else.
      - A refusal prints one `code|principal|role|object` line for each reason, before `ROLLBACK`.
      - A lock timeout stops it with an error instead, and exit status 3.
      - To name platform roles, add `-c board_move.platform_roles=<name,...>` to PGOPTIONS.
-     - It must be shown to refuse while another session is connected to the database, and to pass without one. The listing itself still needs the job.
+     - It must be shown to refuse while another session is connected to the database, and to pass without one.
+     - It checks, but doesn't list. The digest line to compare comes only from list-live, so step 4's comparison waits until prod-job can print the job's lines.
 5. **Return the agents to the old board,** which is untouched.
-6. **Resume** with `make prod-resume PROD_COMMIT=<this commit>`. Render's resume builds the configured branch's tip, not the suspended deploy, so prod-resume refuses, with nothing sent, unless that tip is this commit. Two limits it cannot cover, which it also prints:
-   - **Keep a merge freeze on naapp main for the whole window.** A merge after the check and before Render's build would still be built, and its startup would run.
-   - **A same-commit rebuild can resolve newer base layers,** that is, the base image tag and system packages. It is the same source, not necessarily the same image.
+6. **Resume** with `make prod-resume`. It needs `APPLY=1`, `CONFIRM_SERVICE_ID`, and the approved build's full 40-character commit SHA in `PROD_COMMIT`. Without `PROD_COMMIT` it stops before sending anything, with exit status 2.
+   - It succeeds only on `outcome: resumed`. That means Render reads the service as not suspended, its single live deploy is that commit, and every configured health URL serves the app at that commit.
+   - A SHA seen on `/live` alone doesn't clear the step. Another build can go live before the tool reports `resume_unconfirmed`.
+   - **Resume doesn't restore the suspended build.** In rehearsal R3, `prod-resume` built a new deploy from the branch tip (dep-dc5haqki at 546598cd), not the suspended 09ebfb89, with autoDeploy off.
+   - **So prod-resume refuses unless the configured branch's tip is `PROD_COMMIT`,** read from the remote with nothing sent. Render's rebuild is then of the approved commit. Two limits it cannot cover, which it also prints:
+     - **Keep a merge freeze on naapp main for the whole window.** A merge after the check and before Render's build would still be built, and its startup would run.
+     - **A same-commit rebuild can resolve newer base layers,** that is, the base image tag and system packages. It is the same source, not necessarily the same image. Pinned images (aweb-advk.10) are the lasting fix.
 
-   Then check:
-   - `/live` answers;
-   - the build SHA is this commit;
-   - one probe write (`aw tasks create`) is refused with `scope_denied`.
-
-   The installation stays read-only.
+   Then one probe write (`aw tasks create`) must be refused with `scope_denied`. The installation stays read-only.
 
 ## The write-authority preflight
 

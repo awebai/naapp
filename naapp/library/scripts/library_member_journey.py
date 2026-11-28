@@ -28,6 +28,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.request
 import uuid
@@ -194,6 +195,11 @@ def check_shelf_read(requests: Requests, public_url: str) -> list[str]:
 
 
 THROWAWAY_VERSION = "0.0.1"
+# After a publish with no definite answer, the create may still be in flight:
+# the ref is looked up this many times, this far apart, before its absence is
+# reported, and still reported as unconfirmed.
+SETTLE_LOOKUPS = 3
+SETTLE_INTERVAL_SECONDS = 2.0
 
 
 def throwaway_profile(profile_ref: str) -> list[dict[str, str]]:
@@ -255,19 +261,29 @@ def check_publish_round_trip(requests: Requests, public_url: str, *, profile_ref
         # the generated ref is looked up and anything it left is removed.
         failure = (f"a member's publish of {profile_ref} had no definite answer "
                    f"({lost if created is None else created.status})")
-        try:
-            lookup = requests.member("GET", profile_url)
-        except JourneyError as exc:
-            raise JourneyError(f"{failure}; cleanup uncertain for {profile_ref}: lookup failed ({exc})") from None
-        if lookup.status == 404:
-            raise JourneyError(f"{failure}; the lookup found it absent, so nothing was left")
-        problem = _identity_problem(lookup, profile_ref)
-        if problem is not None:
-            raise JourneyError(f"{failure}; cleanup uncertain for {profile_ref}: its lookup {problem}")
-        gone, statuses = _remove(requests, profile_url)
-        if not gone:
-            raise JourneyError(f"{failure}; cleanup uncertain for {profile_ref}: {statuses}")
-        raise JourneyError(f"{failure}; it had been created, and was removed ({statuses})")
+        for attempt in range(SETTLE_LOOKUPS):
+            if attempt:
+                time.sleep(SETTLE_INTERVAL_SECONDS)
+            try:
+                lookup = requests.member("GET", profile_url)
+            except JourneyError as exc:
+                raise JourneyError(
+                    f"{failure}; cleanup uncertain for {profile_ref}: lookup failed ({exc})"
+                ) from None
+            if lookup.status == 404:
+                continue
+            problem = _identity_problem(lookup, profile_ref)
+            if problem is not None:
+                raise JourneyError(f"{failure}; cleanup uncertain for {profile_ref}: its lookup {problem}")
+            gone, statuses = _remove(requests, profile_url)
+            if not gone:
+                raise JourneyError(f"{failure}; cleanup uncertain for {profile_ref}: {statuses}")
+            raise JourneyError(f"{failure}; it had been created, and was removed ({statuses})")
+        window = (SETTLE_LOOKUPS - 1) * SETTLE_INTERVAL_SECONDS
+        raise JourneyError(
+            f"{failure}; cleanup unconfirmed for {profile_ref}: it was absent at {SETTLE_LOOKUPS} "
+            f"lookups over {window:g} s, and the publish may still commit"
+        )
     failure_text: str | None = None
     try:
         problem = _identity_problem(requests.member("GET", profile_url), profile_ref)
@@ -303,6 +319,7 @@ class MemberRequests:
     public_url: str
     origin_url: str
     work: Path
+    timeout: float = 120.0
 
     def public(self, url: str) -> Answer:
         request = urllib.request.Request(url, headers={"User-Agent": "library-member-journey"})
@@ -333,9 +350,13 @@ class MemberRequests:
             return answer
 
     def _run(self, command: list[str], *, env: dict[str, str] | None) -> Answer:
-        completed = subprocess.run(
-            command, cwd=self.source_home, capture_output=True, check=False, env=env, timeout=120
-        )
+        try:
+            completed = subprocess.run(
+                command, cwd=self.source_home, capture_output=True, check=False, env=env,
+                timeout=self.timeout,
+            )
+        except subprocess.TimeoutExpired:
+            raise JourneyError(f"aw request timed out after {self.timeout:g} s") from None
         return answer_from_aw(
             completed.returncode, completed.stdout, completed.stderr.decode("utf-8", "replace")
         )
@@ -413,7 +434,12 @@ def main() -> int:
             raise JourneyError(f"the member workspace {args.source_home} does not exist")
         if not (args.source_home / ".aw").is_dir():
             raise JourneyError(f"the member workspace {args.source_home} has no .aw")
-        if args.aw is None or not args.aw.is_file():
+        if args.aw is None:
+            raise JourneyError("no aw on PATH; set AW_BINARY or --aw")
+        # Resolved once, from the invoking directory: every use, the version check,
+        # the member requests and materialize, runs this exact file.
+        args.aw = args.aw.resolve()
+        if not args.aw.is_file():
             raise JourneyError("no aw on PATH; set AW_BINARY or --aw")
         if not os.access(args.aw, os.X_OK) or aw_version(args.aw) == "unknown":
             raise JourneyError(f"the member's aw {args.aw} cannot execute")

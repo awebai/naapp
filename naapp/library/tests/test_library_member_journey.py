@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from pathlib import Path
 
 import pytest
 
@@ -317,11 +318,49 @@ def test_an_ambiguous_publish_is_looked_up_and_its_profile_removed(lost: str) ->
     assert "removed" in str(raised.value)
 
 
-def test_an_ambiguous_publish_that_wrote_nothing_reports_that_nothing_was_left() -> None:
-    library = DroppedReply(lost="502", lookup=refused(404, "not_found"))
-    with pytest.raises(journey.JourneyError, match="nothing was left"):
+class LateCommit(DroppedReply):
+    """The create's reply is lost before it commits: the first lookups find
+    nothing, then the in-flight publish commits at the ref."""
+
+    def __init__(self, *, commits_after_lookups: int | None) -> None:
+        super().__init__(lost="502")
+        self.commits_after_lookups = commits_after_lookups
+        self.lookups = 0
+
+    def member(self, method, url, *, body=None, via_origin=False):
+        if method == "POST":
+            self.sent.append(("member", method, url, body))
+            return journey.Answer(502, b"Bad Gateway")  # not committed yet
+        if method == "GET" and not any(m == "DELETE" for _, m, *_ in self.sent):
+            self.lookups += 1
+            if self.commits_after_lookups is not None and self.lookups > self.commits_after_lookups:
+                self.stored = True
+        return super().member(method, url, body=body, via_origin=via_origin)
+
+
+@pytest.fixture
+def no_wait(monkeypatch):
+    waits: list[float] = []
+    monkeypatch.setattr(journey.time, "sleep", waits.append)
+    return waits
+
+
+def test_a_publish_that_commits_after_the_first_lookup_is_found_and_removed(no_wait) -> None:
+    library = LateCommit(commits_after_lookups=1)
+    with pytest.raises(journey.JourneyError, match="removed"):
         journey.check_publish_round_trip(library, PUBLIC, profile_ref=REF)
-    assert [method for _, method, _, _ in library.sent] == ["POST", "GET"]
+    assert not library.stored, "the late commit was left behind"
+    assert [m for _, m, *_ in library.sent].count("POST") == 1
+    assert no_wait, "the lookups are spread over a settling window"
+
+
+def test_absence_at_every_settling_lookup_is_still_reported_as_unconfirmed(no_wait) -> None:
+    library = LateCommit(commits_after_lookups=None)
+    with pytest.raises(journey.JourneyError, match=f"cleanup unconfirmed for {REF}") as raised:
+        journey.check_publish_round_trip(library, PUBLIC, profile_ref=REF)
+    assert library.lookups == journey.SETTLE_LOOKUPS
+    assert "nothing was left" not in str(raised.value)
+    assert sum(no_wait) <= journey.SETTLE_LOOKUPS * journey.SETTLE_INTERVAL_SECONDS
 
 
 def test_an_ambiguous_publish_whose_lookup_is_uncertain_reports_the_ref() -> None:
@@ -433,3 +472,60 @@ def test_a_strict_client_path_problem_never_reaches_the_journeys_stderr(tmp_path
     err = capsys.readouterr().err
     assert MARKER not in err and str(tmp_path) not in err
     assert "claude-code" in err and "index 0" in err
+
+
+
+def test_an_aw_request_that_times_out_is_a_journey_error(tmp_path) -> None:
+    aw = tmp_path / "aw"
+    aw.write_text("#!/bin/sh\nsleep 5\n")
+    aw.chmod(0o755)
+    workspace = tmp_path / "member"
+    (workspace / ".aw").mkdir(parents=True)
+    requests = journey.MemberRequests(aw=aw, source_home=workspace, public_url=PUBLIC,
+                                      origin_url="https://origin.example", work=tmp_path, timeout=0.5)
+    with pytest.raises(journey.JourneyError, match="timed out"):
+        requests.member("POST", f"{PUBLIC}/v1/profiles", body=b"{}")
+
+
+def test_a_publish_whose_reply_times_out_is_still_reconciled(no_wait) -> None:
+    class TimedOutCreate(DroppedReply):
+        def member(self, method, url, *, body=None, via_origin=False):
+            if method == "POST":
+                self.sent.append(("member", method, url, body))
+                self.stored = True
+                raise journey.JourneyError("aw request timed out after 120 s")
+            return super().member(method, url, body=body, via_origin=via_origin)
+
+    library = TimedOutCreate(lost="no-status")
+    with pytest.raises(journey.JourneyError, match="timed out.*removed"):
+        journey.check_publish_round_trip(library, PUBLIC, profile_ref=REF)
+    assert not library.stored
+
+
+def test_a_relative_aw_is_resolved_once_from_the_invoking_directory(tmp_path, monkeypatch) -> None:
+    invoking = tmp_path / "invoking"
+    (invoking / "tools").mkdir(parents=True)
+    aw = invoking / "tools" / "aw"
+    aw.write_text("#!/bin/sh\necho 'aw 1.0.0'\n")
+    aw.chmod(0o755)
+    workspace = tmp_path / "member"
+    (workspace / ".aw").mkdir(parents=True)
+    monkeypatch.chdir(invoking)
+    monkeypatch.setattr(journey, "load_config",
+                        lambda: {"public_url": "https://library.example", "origin_url": "https://origin.example"})
+    used: list[Path] = []
+
+    class Stop(Exception):
+        pass
+
+    def capture(**kwargs):
+        used.append(kwargs["aw"])
+        raise Stop
+
+    monkeypatch.setattr(journey, "MemberRequests", capture)
+    monkeypatch.setattr(journey.sys, "argv", ["library_member_journey.py", "before-repin",
+                                               "--source-home", str(workspace), "--aw", "tools/aw"])
+    with pytest.raises(Stop):
+        journey.main()
+    assert used == [aw.resolve()]
+    assert used[0].is_absolute()

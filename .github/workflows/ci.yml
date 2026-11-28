@@ -55,11 +55,8 @@ jobs:
           EVENT: ${{ github.event_name }}
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
-          if [ "$EVENT" = pull_request ]; then
-            packages=$(make -s affected BASE="$BASE")
-          else
-            packages=$(python3 scripts/affected_packages.py --all)
-          fi
+          # DIAGNOSTIC ONLY (aweb-aebn), never merged: only the Logs job runs.
+          packages='["naapp/logs"]'
           echo "packages=$packages" >> "$GITHUB_OUTPUT"
           echo "Selected: $packages"
 
@@ -506,13 +503,20 @@ jobs:
         run: make image-smoke-library
 
   logs:
-    name: Logs lint and tests
+    name: Logs lint and tests (diagnostic run ${{ matrix.run }})
     needs: plan
     if: contains(fromJSON(needs.plan.outputs.packages), 'naapp/logs')
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    # DIAGNOSTIC ONLY (aweb-aebn), never merged: ten independent Logs runs.
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     env:
       JUNIT_DIR: ${{ github.workspace }}/junit
+      DIAG_READS_OUT: ${{ github.workspace }}/junit/diag-reads.txt
+      PYTEST_ADDOPTS: -o junit_logging=all
       PACKAGES: naapp/logs
       REDIS_URL: redis://localhost:6379/0
     services:
@@ -567,11 +571,15 @@ jobs:
       - name: Run unit and contract tests
         run: make test
 
+      - name: Show the read timings
+        if: always()
+        run: cat "$DIAG_READS_OUT" || echo "no read was slow or refused"
+
       - name: Keep the per-test results
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: junit-${{ github.job }}${{ matrix.shard && format('-{0}', matrix.shard) || '' }}
+          name: junit-${{ github.job }}-run-${{ matrix.run }}
           path: junit/
           if-no-files-found: warn
 

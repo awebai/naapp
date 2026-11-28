@@ -11,6 +11,8 @@ pytest_plugins = (
     "pgdbm.fixtures.conftest",
     "aweb_naapp_testing.server",
     "aweb_naapp_testing.database_fixtures",
+    # DIAGNOSTIC ONLY (aweb-aebn), never merged.
+    "tests.diag_reads",
 )
 
 

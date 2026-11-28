@@ -56,7 +56,8 @@ AFTER_REPIN_PREDICATES = (
     "journey.publish.cleanup",
 )
 # The materialize predicates the production gate's candidate mode proved; the
-# journey proves them now, by the same functions, from the member's own aw.
+# journey proves them now, by the same functions, from the member's own aw. They
+# are its AATK inventory (scripts/aatk.py, ops/aatk-manifest.json).
 MATERIALIZE_PREDICATES = tuple(
     predicate
     for runtime in RUNTIMES
@@ -73,13 +74,36 @@ MATERIALIZE_PREDICATES = tuple(
         f"strict-client.{runtime}.managed-paths",
     )
 )
-POSTDEPLOY_PREDICATES = frozenset(
-    DISCOVERY_PREDICATES + BEFORE_REPIN_PREDICATES + AFTER_REPIN_PREDICATES + MATERIALIZE_PREDICATES
+POSTDEPLOY_PREDICATES = frozenset(MATERIALIZE_PREDICATES)
+# The incumbent's materialize response predates these fields.
+CANDIDATE_ONLY_POSTDEPLOY_PREDICATES = frozenset(
+    predicate
+    for predicate in MATERIALIZE_PREDICATES
+    if predicate.startswith(("materialize.runtime-kind.", "materialize.managed-set.", "strict-client."))
 )
+# What the journey proves beyond AATK's materialize obligations: the port's
+# discovery, admission and publishing, reported with each run.
+JOURNEY_CHECKS = frozenset(DISCOVERY_PREDICATES + BEFORE_REPIN_PREDICATES + AFTER_REPIN_PREDICATES)
+AATK_CAPABILITY_OBLIGATIONS = gate.AATK_CAPABILITY_OBLIGATIONS
 
 
 def postdeploy_predicate_inventory() -> list[str]:
+    """Return the AATK predicate IDs this postdeploy executor proves."""
     return sorted(POSTDEPLOY_PREDICATES)
+
+
+def aatk_predicate_coverage() -> list[dict[str, object]]:
+    """Return source-owned per-obligation capability coverage for this executor."""
+    return [
+        {
+            "domain": "candidate-postdeploy",
+            "id": predicate_id,
+            "owner": "library-service",
+            "candidate_mapping": {"state": "self"},
+            "obligations": {obligation: "deferred" for obligation in AATK_CAPABILITY_OBLIGATIONS},
+        }
+        for predicate_id in postdeploy_predicate_inventory()
+    ]
 
 
 class JourneyError(RuntimeError):

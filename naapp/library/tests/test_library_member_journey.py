@@ -235,10 +235,14 @@ def test_materialize_runs_origin_then_public_then_the_strict_client_for_each_run
     assert proven == list(journey.MATERIALIZE_PREDICATES)
 
 
-def test_the_journey_inventory_holds_every_predicate_each_phase_proves() -> None:
-    inventory = set(journey.postdeploy_predicate_inventory())
-    assert set(journey.DISCOVERY_PREDICATES + journey.BEFORE_REPIN_PREDICATES) <= inventory
-    assert set(journey.AFTER_REPIN_PREDICATES + journey.MATERIALIZE_PREDICATES) <= inventory
+def test_the_journey_proves_the_materialize_predicates_and_reports_its_own_checks() -> None:
+    assert set(journey.postdeploy_predicate_inventory()) == set(journey.MATERIALIZE_PREDICATES)
+    assert journey.JOURNEY_CHECKS == set(
+        journey.DISCOVERY_PREDICATES + journey.BEFORE_REPIN_PREDICATES + journey.AFTER_REPIN_PREDICATES
+    )
+    assert not journey.JOURNEY_CHECKS & set(journey.postdeploy_predicate_inventory())
+    assert journey.CANDIDATE_ONLY_POSTDEPLOY_PREDICATES <= journey.POSTDEPLOY_PREDICATES
+    assert {row["id"] for row in journey.aatk_predicate_coverage()} == journey.POSTDEPLOY_PREDICATES
 
 
 @pytest.mark.parametrize(

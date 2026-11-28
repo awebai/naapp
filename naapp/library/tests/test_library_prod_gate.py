@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from scripts import library_member_journey as journey
 from scripts import library_prod_gate as gate
 
 EXPECTED_VERSION = "0.1.8"
@@ -776,7 +777,11 @@ def test_current_incumbent_source_inventory_and_paths_are_exact() -> None:
         "origin-route.pi.canonical-authority",
     }
     assert set(gate.current_incumbent_predicate_inventory()) == expected
-    postdeploy = set(gate.postdeploy_predicate_inventory())
+    # The candidate's postdeploy predicates: the gate's own and the member
+    # journey's, which proves the materialize ones.
+    postdeploy = set(gate.postdeploy_predicate_inventory()) | set(
+        journey.postdeploy_predicate_inventory()
+    )
     assert not any(item.startswith("origin-route.") for item in postdeploy)
     assert not any(item.startswith("materialize.origin.") for item in postdeploy)
     assert {

@@ -57,7 +57,9 @@ PROMPT = (
     "the first Markdown title and the profile provenance line immediately below it."
 )
 
-# Stable child predicates evaluated by the functional half of `make prod-verify`.
+# Stable child predicates this gate proves under `make prod-runtime-fidelity`:
+# its own arguments, the reviewed aw and the real harnesses. The materialize
+# predicates are the member journey's (scripts/library_member_journey.py).
 # They are intentionally finer grained than command names so a composite command
 # cannot conceal an unproved child check in AATK's coverage manifest.
 POSTDEPLOY_PREDICATES = frozenset(
@@ -67,26 +69,6 @@ POSTDEPLOY_PREDICATES = frozenset(
         "gate.profile-pin.arguments",
         "client.aw.artifact-sha",
         "client.aw.version-metadata",
-        "materialize.public.claude-code.http-200",
-        "materialize.public.pi.http-200",
-        "materialize.response-contract.claude-code",
-        "materialize.response-contract.pi",
-        "materialize.profile-pin.claude-code",
-        "materialize.profile-pin.pi",
-        "materialize.runtime-kind.claude-code",
-        "materialize.runtime-kind.pi",
-        "materialize.managed-set.claude-code",
-        "materialize.managed-set.pi",
-        "strict-client.claude-code.materialize",
-        "strict-client.pi.materialize",
-        "strict-client.claude-code.profile-pin",
-        "strict-client.pi.profile-pin",
-        "strict-client.claude-code.runtime-kind",
-        "strict-client.pi.runtime-kind",
-        "strict-client.claude-code.managed-set",
-        "strict-client.pi.managed-set",
-        "strict-client.claude-code.managed-paths",
-        "strict-client.pi.managed-paths",
         "harness.claude-code.artifact",
         "harness.pi.artifacts",
         "harness.claude-code.command",
@@ -97,20 +79,6 @@ POSTDEPLOY_PREDICATES = frozenset(
 )
 CANDIDATE_ONLY_POSTDEPLOY_PREDICATES = frozenset(
     {
-        "materialize.runtime-kind.claude-code",
-        "materialize.runtime-kind.pi",
-        "materialize.managed-set.claude-code",
-        "materialize.managed-set.pi",
-        "strict-client.claude-code.materialize",
-        "strict-client.pi.materialize",
-        "strict-client.claude-code.profile-pin",
-        "strict-client.pi.profile-pin",
-        "strict-client.claude-code.runtime-kind",
-        "strict-client.pi.runtime-kind",
-        "strict-client.claude-code.managed-set",
-        "strict-client.pi.managed-set",
-        "strict-client.claude-code.managed-paths",
-        "strict-client.pi.managed-paths",
         "harness.claude-code.command",
         "harness.pi.command",
         "harness.claude-code.instructions",
@@ -136,26 +104,6 @@ AATK_PREDICATE_COVERAGE = {
     "harness.pi.artifacts": ("release-infrastructure", "deferred"),
     "harness.pi.command": ("release-infrastructure", "deferred"),
     "harness.pi.instructions": ("release-infrastructure", "deferred"),
-    "materialize.managed-set.claude-code": ("library-service", "deferred"),
-    "materialize.managed-set.pi": ("library-service", "deferred"),
-    "materialize.profile-pin.claude-code": ("library-service", "deferred"),
-    "materialize.profile-pin.pi": ("library-service", "deferred"),
-    "materialize.public.claude-code.http-200": ("library-service", "deferred"),
-    "materialize.public.pi.http-200": ("library-service", "deferred"),
-    "materialize.response-contract.claude-code": ("library-service", "deferred"),
-    "materialize.response-contract.pi": ("library-service", "deferred"),
-    "materialize.runtime-kind.claude-code": ("library-service", "deferred"),
-    "materialize.runtime-kind.pi": ("library-service", "deferred"),
-    "strict-client.claude-code.managed-paths": ("library-service", "deferred"),
-    "strict-client.claude-code.managed-set": ("library-service", "deferred"),
-    "strict-client.claude-code.materialize": ("library-service", "deferred"),
-    "strict-client.claude-code.profile-pin": ("library-service", "deferred"),
-    "strict-client.claude-code.runtime-kind": ("library-service", "deferred"),
-    "strict-client.pi.managed-paths": ("library-service", "deferred"),
-    "strict-client.pi.managed-set": ("library-service", "deferred"),
-    "strict-client.pi.materialize": ("library-service", "deferred"),
-    "strict-client.pi.profile-pin": ("library-service", "deferred"),
-    "strict-client.pi.runtime-kind": ("library-service", "deferred"),
 }
 
 

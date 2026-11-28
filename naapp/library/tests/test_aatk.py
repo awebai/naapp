@@ -159,6 +159,7 @@ def test_canonical_partial_manifest_is_spec_valid_and_matches_executor_universe(
     assert aatk.validate_manifest(value) is value
     inventory = aatk.source_predicates_by_executor()
     assert set(inventory) == {
+        "scripts.library_member_journey.POSTDEPLOY_PREDICATES",
         "scripts.library_prod_gate.POSTDEPLOY_PREDICATES",
         "scripts.render_ops.POSTDEPLOY_PREDICATES",
     }

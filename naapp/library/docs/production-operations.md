@@ -126,8 +126,10 @@ The settings change and the first deploy of a commit with this Dockerfile go tog
    does not start a deploy; run `make prod-deploy` next.
    Artifact rollback does not reverse these build settings: it reuses the existing
    image without rebuilding and leaves future builds on the reviewed repository-root layout.
-4. Verify the new deploy with `make prod-verify` and an authenticated read, which
-   exercises team-certificate verification through awid-service.
+4. Before the team's installation is re-pinned, run `make prod-member-journey-before-repin`:
+   discovery is served and the member is refused. After the re-pin, verify the new
+   deploy with `make prod-verify`, whose member journey exercises team-certificate
+   verification through awid-service and the installation grant.
 
 ## Installation grant key cutover
 
@@ -204,7 +206,10 @@ rollback artifact after starting the deploy.
 | `make prod-move-build ... APPLY=1` | Performs only the pinned incumbent-to-repository-root build-settings transition; verifies the live artifact remains unchanged. |
 | `make prod-deploy ... APPLY=1` | Validates topology and rollback pin, verifies the candidate is on the remote `main` and ahead of the live commit, starts a clear-cache deploy, waits for `live`, then waits boundedly for exact origin and public health readiness. |
 | `make prod-wait ...` | Restartable read-only wait for one exact deploy ID and commit. |
-| `make prod-verify ...` | Requires the exact deploy to be the sole live artifact, checks origin/public health, then runs generated-origin raw, public raw, released-client, and real-harness gates. |
+| `make prod-member-journey-before-repin` | The member journey before the team's installation is re-pinned: the v2 discovery documents are served, `/.well-known/aweb-app.json` is 404, and a member's shelf read answers 403 at the public URL and at the generated origin. |
+| `make prod-member-journey` | The member journey after the re-pin: discovery; the shelf read answers 200 at both routes; a throwaway profile is published, read back and removed (a failed removal fails the run); the pinned profile materializes for both runtimes at the generated origin and the public URL, and through `aw library materialize` into a throwaway home. |
+| `make prod-verify ...` | Requires the exact deploy to be the sole live artifact, checks origin/public health, then runs `make prod-member-journey`. |
+| `make prod-runtime-fidelity ...` | The real harnesses: from a reviewed `LIBRARY_GATE_TOOL_ROOT`, Claude Code and Pi load the materialized instructions and print the profile's provenance. Required again before a release that changes what materialize returns. |
 | `make prod-rollback ... APPLY=1` | Pins the exact current live deployment, validates a distinct known-good rollback deploy ID/commit/state, rolls back, waits, re-checks the sole live artifact, and checks both health surfaces against the approved rollback commit. A pre-build-identity artifact additionally requires an explicit per-run `ALLOW_LEGACY_MISSING_BUILD_FOR` equal to that rollback commit. |
 | `make prod-recovery ... APPLY=1` | Performs the pinned rollback and its explicitly selected recovery gate. |
 
@@ -250,15 +255,17 @@ make prod-verify \
   PROD_DEPLOY_ID=dep-... \
   PROD_COMMIT=<40-char-candidate> \
   PROD_EVIDENCE_DIR=/absolute/operator-owned/verify-run \
-  AW_SOURCE_HOME=/absolute/path/to/certified-agent-home \
-  LIBRARY_GATE_TOOL_ROOT=/absolute/operator-owned/private-tools \
+  AW_SOURCE_HOME=/absolute/path/to/member-workspace \
   EXPECTED_PROFILE_REF=<approved-shelf-ref> \
   EXPECTED_PROFILE_VERSION=<approved-shelf-version> \
   EXPECTED_PROFILE_DIGEST=sha256:<64-hex-digest>
 ```
 
-`AW_SOURCE_HOME` must be an established agent home with the correct team certificate.
-The gate clones only into a private temporary directory and removes it on exit. Every
+`AW_SOURCE_HOME` is the operator's own member workspace, in a team that installed
+Library, with that team's certificate; its `aw` is the one on `PATH`, or `AW_BINARY`.
+The member journey needs no tool root. `make prod-runtime-fidelity` takes the same
+variables plus `LIBRARY_GATE_TOOL_ROOT`.
+The gates clone only into a private temporary directory and remove it on exit. Every
 `aw` materialization explicitly selects that source or cloned `.aw` home, so an ambient
 identity selection cannot substitute another agent. A created shelf profile renders
 `> Profile <ref> v<version> · created`; an imported profile retains blueprint provenance.

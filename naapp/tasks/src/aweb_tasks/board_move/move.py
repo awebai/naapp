@@ -594,7 +594,7 @@ async def discard(target: Target) -> bool:
 # The dataset's shape and every principal's write authority: one read-only
 # statement whose rows are refusals. The operator's preflight runs this file.
 WRITER_AUTHORITY_SQL = Path(__file__).with_name("writer_authority.sql")
-# The check's first step: the dataset's EXCLUSIVE locks, waiting at most 10 s.
+# The check's first step: the dataset's EXCLUSIVE locks, waiting at most 10 s for each, with JIT off.
 LOCK_SQL = Path(__file__).with_name("lock.sql")
 # P and C3: the prepared transactions and the other sessions attached to the database.
 SESSIONS_SQL = Path(__file__).with_name("sessions.sql")

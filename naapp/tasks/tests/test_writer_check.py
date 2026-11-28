@@ -17,6 +17,8 @@ from uuid import uuid4
 
 import asyncpg
 import pytest
+from pgdbm import DatabaseConfig
+from pgdbm.core import TransactionManager
 
 from aweb_tasks.board_move import move
 from aweb_tasks.board_move.move import Refusal
@@ -125,13 +127,64 @@ async def test_the_check_runs_as_the_readme_says(dataset: Dataset) -> None:
         refused = await asyncio.to_thread(checked, "")
         assert (refused.returncode, refused.stderr) == (0, "")
         assert refused.stdout.splitlines() == [
-            "BEGIN", "SET", "DO", f"session_connected||{monitor}|{await pid(connected)}", "ROLLBACK",
+            "BEGIN", "SET", "SET", "DO", f"session_connected||{monitor}|{await pid(connected)}", "ROLLBACK",
         ]
 
         passed = await asyncio.to_thread(checked, monitor)
-        assert (passed.returncode, passed.stderr, passed.stdout) == (0, "", "BEGIN\nSET\nDO\nROLLBACK\n")
+        assert (passed.returncode, passed.stderr, passed.stdout) == (0, "", "BEGIN\nSET\nSET\nDO\nROLLBACK\n")
     finally:
         await connected.close()
+
+
+async def test_the_job_runs_the_check_without_jit_in_its_transaction_only(
+    dataset: Dataset, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # PostgreSQL's JIT compiled the check's plan for tens of seconds while the
+    # dataset was locked. Host PostgreSQL may have no JIT to time, so this
+    # watches the setting on the job's own connection, through pass-through
+    # observers that change nothing the job does. pgdbm connects with jit off
+    # unless told otherwise; the check must not rely on that, so the job's
+    # connection starts with it on.
+    authority = move.WRITER_AUTHORITY_SQL.read_text(encoding="utf-8")
+    reading: list[str] = []
+    released: list[str] = []
+    settings = DatabaseConfig.get_server_settings
+    fetch_all = TransactionManager.fetch_all
+    release = asyncpg.pool.Pool.release
+
+    def jit_on(self: DatabaseConfig) -> dict[str, str]:
+        return {**settings(self), "jit": "on"}
+
+    async def observed_fetch_all(self: TransactionManager, query: str, *args: Any, **options: Any) -> Any:
+        if query == authority:
+            reading.append(await self.connection.fetchval("SELECT current_setting('jit')"))
+        return await fetch_all(self, query, *args, **options)
+
+    async def observed_release(self: asyncpg.pool.Pool, connection: Any, **options: Any) -> Any:
+        # After the transaction has ended, and before the pool resets the session.
+        released.append(await connection.fetchval("SELECT current_setting('jit')"))
+        return await release(self, connection, **options)
+
+    monkeypatch.setattr(DatabaseConfig, "get_server_settings", jit_on)
+    monkeypatch.setattr(TransactionManager, "fetch_all", observed_fetch_all)
+    monkeypatch.setattr(asyncpg.pool.Pool, "release", observed_release)
+
+    assert await check(dataset) == set()
+
+    assert reading == ["off"]
+    assert released == ["on"]
+
+
+async def test_the_psql_form_runs_the_check_without_jit_in_its_transaction_only(dataset: Dataset) -> None:
+    files = [argument for sql in (move.WRITER_AUTHORITY_SQL, move.SESSIONS_SQL) for argument in ("-f", str(sql))]
+    shown = await asyncio.to_thread(subprocess.run, [
+        "psql", dataset.owner_dsn, "-X", "-At", "-v", "ON_ERROR_STOP=1", "-c", "BEGIN", "-f", str(move.LOCK_SQL),
+        "-c", "SHOW jit", *files, "-c", "ROLLBACK", "-c", "SHOW jit",
+    ], env={**os.environ, "PGOPTIONS": f"-c search_path={dataset.schema} -c jit=on"},
+        capture_output=True, text=True, check=False)
+
+    assert (shown.returncode, shown.stderr) == (0, "")
+    assert shown.stdout.splitlines() == ["BEGIN", "SET", "SET", "DO", "off", "ROLLBACK", "on"]
 
 
 @pytest.mark.parametrize("sql", [move.LOCK_SQL, move.SESSIONS_SQL], ids=lambda path: path.name)

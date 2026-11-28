@@ -593,7 +593,7 @@ def wait_for_deploy(
     raise OpsError(f"timed out waiting for Render deploy {deploy_id}")
 
 
-class _HealthNotYet(OpsError):
+class HealthNotYet(OpsError):
     """A health answer that may still become this deploy's: asked again until ready."""
 
 
@@ -648,16 +648,19 @@ def _health_answer(url: str, evidence: HealthEvidenceRun | None = None) -> tuple
         return exc.code, body
     except (URLError, TimeoutError, OSError, HTTPException) as exc:
         record(None, None, b"", "transport-error", type(exc).__name__)
-        raise _HealthNotYet(f"health request to {url} failed: {type(exc).__name__}") from exc
+        raise HealthNotYet(f"health request to {url} failed: {type(exc).__name__}") from exc
 
 
-def _health_identity(
-    config: ProductionConfig, url: str, commit: str, evidence: HealthEvidenceRun | None
+def health_identity(
+    config: ProductionConfig, url: str, commit: str, status: int, body: bytes
 ) -> dict[str, str]:
-    """The service and build ``url`` answers, when they are this deploy's."""
-    status, body = _health_answer(url, evidence)
+    """The service and build in one health answer, when they are ``commit``'s deploy.
+
+    A pure function of the answer: HealthNotYet when it may still become this
+    deploy's, OpsError when it cannot be. The app's ``checks`` must all be ok;
+    its ``details`` are never read or reported."""
     if status in NOT_YET_HEALTH_STATUSES:
-        raise _HealthNotYet(f"health at {url} answered HTTP {status}")
+        raise HealthNotYet(f"health at {url} answered HTTP {status}")
     if status != 200:
         raise OpsError(f"health at {url} answered HTTP {status}")
     if len(body) > HEALTH_BODY_LIMIT:
@@ -665,23 +668,26 @@ def _health_identity(
     try:
         payload = json.loads(body.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise _HealthNotYet(f"health at {url} did not answer JSON") from exc
+        raise HealthNotYet(f"health at {url} did not answer JSON") from exc
     if not isinstance(payload, dict) or payload.get("status") != "ok":
-        raise _HealthNotYet(f"health at {url} is not ok")
+        raise HealthNotYet(f"health at {url} is not ok")
     if payload.get("service") != config.app_id:
         raise OpsError(f"health at {url} is not {config.app_id}'s")
+    checks = payload.get("checks", {})
+    if not isinstance(checks, dict) or any(value != "ok" for value in checks.values()):
+        raise OpsError(f"health at {url} is ok with a check that is not")
     build = payload.get("build")
     sha = build.get("git_sha") if isinstance(build, dict) else None
     if not isinstance(sha, str) or not COMMIT_RE.fullmatch(sha):
         raise OpsError(f"health at {url} reports no build identity")
     if sha != commit:
-        raise _HealthNotYet(f"health at {url} answers build {sha}, not {commit}")
+        raise HealthNotYet(f"health at {url} answers build {sha}, not {commit}")
     deployment = payload.get("deployment")
     if deployment is not None and (
         not isinstance(deployment, dict) or deployment.get("commit") != sha
     ):
         raise OpsError(f"health at {url} names a deployment of another build")
-    return {"service": payload["service"], "git_sha": sha}
+    return {"service": config.app_id, "git_sha": sha}
 
 
 DEPLOYMENT_IDENTITY_FIELDS = (
@@ -757,8 +763,11 @@ def verify_health_surfaces(
     while True:
         attempts += 1
         try:
-            return {url: _health_identity(config, url, commit, evidence) for url in urls}
-        except _HealthNotYet as not_yet:
+            return {
+                url: health_identity(config, url, commit, *_health_answer(url, evidence))
+                for url in urls
+            }
+        except HealthNotYet as not_yet:
             if monotonic() + retry_interval_seconds > deadline:
                 raise OpsError(
                     f"health readiness failed after {readiness_timeout_seconds:g} seconds "

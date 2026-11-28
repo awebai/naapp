@@ -926,6 +926,62 @@ def test_runtime_health_with_checks_labels_and_deployment_is_accepted(fake) -> N
     assert result["health"][config.origin_url + "/health"]["git_sha"] == LIVE_COMMIT
 
 
+@pytest.mark.parametrize(
+    "checks",
+    [{"database": "ok", "outbox": "error"}, {"database": "timeout"}, ["database"], {"database": None}],
+)
+def test_an_ok_health_answer_with_a_failing_check_is_refused_at_once(fake, checks) -> None:
+    state, config, client = _ready(fake)
+    state.health_extra = {"checks": checks, "details": {}}
+    with pytest.raises(OpsError, match="check") as refused:
+        render.verify(client, config, deploy_id=LIVE_DEPLOY, commit=LIVE_COMMIT, **FAST)
+    assert "health readiness failed" not in str(refused.value)
+    assert len(state.health_agents) == 1
+
+
+def test_health_details_are_never_reported(fake) -> None:
+    state, config, client = _ready(fake)
+    state.health_extra = {
+        "checks": {"database": "ok", "outbox": "ok"},
+        "details": {"outbox": {"oldest_age_seconds": 7, "note": "detail-text-from-the-app"}},
+    }
+
+    result = render.verify(client, config, deploy_id=LIVE_DEPLOY, commit=LIVE_COMMIT, **FAST)
+
+    assert "detail-text-from-the-app" not in json.dumps(result)
+    assert "oldest_age_seconds" not in json.dumps(result)
+
+
+def _payload(**changes: Any) -> bytes:
+    body = {
+        "status": "ok", "service": "folio", "build": {"git_sha": LIVE_COMMIT},
+        "deployment": {"service_id": SERVICE_ID, "commit": LIVE_COMMIT},
+        "checks": {"database": "ok"}, "details": {},
+    }
+    return json.dumps({**body, **changes}).encode()
+
+
+def test_the_health_payload_check_is_a_pure_function_of_the_answer() -> None:
+    config = _config("http://unused.example")
+    url = "http://unused.example/health"
+
+    assert render.health_identity(config, url, LIVE_COMMIT, 200, _payload()) == {
+        "service": "folio", "git_sha": LIVE_COMMIT,
+    }
+    with pytest.raises(render.HealthNotYet):
+        render.health_identity(config, url, LIVE_COMMIT, 503, _payload(status="unhealthy"))
+    with pytest.raises(render.HealthNotYet):
+        render.health_identity(config, url, LIVE_COMMIT, 200, _payload(build={"git_sha": EARLIER_COMMIT}))
+    for refused in (
+        _payload(service="library"),
+        _payload(checks={"database": "error"}),
+        _payload(deployment={"service_id": SERVICE_ID, "commit": EARLIER_COMMIT}),
+    ):
+        with pytest.raises(OpsError) as raised:
+            render.health_identity(config, url, LIVE_COMMIT, 200, refused)
+        assert not isinstance(raised.value, render.HealthNotYet)
+
+
 def _deployment(*, commit: str) -> dict[str, str]:
     """The Render deployment block naapp-lib's health serves (runtime/build_identity)."""
     return {

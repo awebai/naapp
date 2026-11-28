@@ -1,6 +1,6 @@
 .PHONY: test test-server lint compile run e2e api-serve api-stop \
 	prod-tools-prepare prod-shelf-pin prod-ops-test prod-public-identity prod-status prod-health-client-proof prod-move-build prod-deploy prod-wait prod-verify prod-rollback prod-recovery \
-	prod-gate-candidate prod-gate-recovery prod-gate-current-incumbent \
+	prod-member-journey-before-repin prod-member-journey prod-runtime-fidelity prod-gate-recovery prod-gate-current-incumbent \
 	aatk-predicate-inventory aatk-spec-check aatk-validate-preplan aatk-validate-release
 
 API_PORT ?= 8765
@@ -19,6 +19,8 @@ ROLLBACK_COMMIT ?=
 CONFIRM_SERVICE_ID ?=
 LIBRARY_GATE_TOOL_ROOT ?=
 AW_SOURCE_HOME ?=
+# The operator's own aw for the member journey; aw on PATH when unset.
+AW_BINARY ?=
 EXPECTED_PROFILE_REF ?=
 EXPECTED_PROFILE_VERSION ?=
 EXPECTED_PROFILE_DIGEST ?=
@@ -37,7 +39,7 @@ export ROLLBACK_DEPLOY_ID
 export ROLLBACK_COMMIT CONFIRM_SERVICE_ID AW_SOURCE_HOME EXPECTED_PROFILE_VERSION
 export EXPECTED_PROFILE_REF EXPECTED_PROFILE_DIGEST INCUMBENT_SERVICE_ID INCUMBENT_DEPLOY_ID INCUMBENT_COMMIT
 export ALLOW_LEGACY_MISSING_BUILD_FOR APPLY PROD_EVIDENCE_DIR
-export AATK_EVIDENCE_INDEX LIBRARY_GATE_TOOL_ROOT
+export AATK_EVIDENCE_INDEX LIBRARY_GATE_TOOL_ROOT AW_BINARY
 
 test:
 	uv run pytest -q -m "not e2e"
@@ -99,9 +101,20 @@ prod-deploy:
 prod-wait:
 	uv run python scripts/render_ops.py wait
 
+# After a deploy, and after the team's installation is re-pinned: the exact
+# deploy is the sole live artifact with healthy origin and public surfaces, and
+# a member's journey works at both (scripts/library_member_journey.py).
 prod-verify:
 	uv run python scripts/render_ops.py verify
-	uv run python scripts/library_prod_gate.py candidate
+	$(MAKE) prod-member-journey
+
+# The member journey from the operator's own aw, as a member of a team that
+# installed Library: AW_SOURCE_HOME is that member's workspace.
+prod-member-journey-before-repin:
+	uv run python scripts/library_member_journey.py before-repin
+
+prod-member-journey:
+	uv run python scripts/library_member_journey.py after-repin
 
 prod-rollback:
 	uv run python scripts/render_ops.py rollback
@@ -112,7 +125,11 @@ prod-recovery:
 	$(MAKE) prod-rollback
 	$(MAKE) prod-gate-recovery
 
-prod-gate-candidate:
+# The reviewed real harnesses (Claude Code and pi) load what Library materialized,
+# from a reviewed tool root (make prod-tools-prepare). Separate from prod-verify:
+# it needs that tool root, and it is required again before a release that changes
+# what materialize returns.
+prod-runtime-fidelity:
 	uv run python scripts/library_prod_gate.py candidate
 
 prod-gate-recovery:

@@ -245,6 +245,13 @@ def test_install_after_mint_uses_replacement_grant(
             status = aw(instance, "--identity-home", resident_home, "--json", "custody", "status")
             if status.returncode == 0:
                 break
+            # No pid file yet: the background shell has not started.
+            pid = shlex.quote(pid_file)
+            running = shell(resident, f"test ! -e {pid} || kill -0 $(cat {pid})")
+            assert running.returncode == 0, (
+                f"custody exited before readiness: {status.stderr}\n"
+                f"{shell(resident, f'cat {shlex.quote(resident.path)}/custody.log').stdout}"
+            )
             assert time.monotonic() < deadline, status.stderr
             time.sleep(0.2)
         minted = run_aw_json(

@@ -247,8 +247,10 @@ def test_materialized_ref_rejects_broken_or_escaping_symlinks(tmp_path: Path) ->
             expected_version=EXPECTED_VERSION,
             expected_digest=EXPECTED_DIGEST,
         )
-    assert str(link) in str(escaped.value)
-    assert str(outside) in str(escaped.value)
+    # The paths are the provider's: the message names the index and runtime only.
+    assert str(link) not in str(escaped.value)
+    assert str(outside) not in str(escaped.value)
+    assert "managed_set index 0" in str(escaped.value) and "pi" in str(escaped.value)
     link.unlink()
     link.symlink_to(home / "missing")
     with pytest.raises(gate.GateError, match="broken"):

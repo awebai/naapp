@@ -389,3 +389,47 @@ def test_unusable_inputs_are_refused_before_any_request(
                         ["library_member_journey.py", "before-repin", "--source-home", str(workspace), "--aw", str(aw)])
     assert journey.main() == 2
     assert message in capsys.readouterr().err
+
+
+MARKER = "provider-marker-7f3a"
+
+
+@pytest.mark.parametrize("escape", [False, True])
+def test_a_managed_path_problem_names_the_runtime_and_index_never_the_path(tmp_path, escape: bool) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    managed = ["AGENTS.md", f"{MARKER}/CLAUDE.md"]
+    (home / "AGENTS.md").write_text("# fixture\n")
+    if escape:
+        outside = tmp_path / MARKER
+        outside.mkdir()
+        (outside / "CLAUDE.md").write_text("outside\n")
+        (home / MARKER).symlink_to(outside)
+    with pytest.raises(journey.gate.GateError) as raised:
+        journey.gate.verify_managed_paths(home, managed, "pi")
+    message = str(raised.value)
+    assert MARKER not in message and str(tmp_path) not in message
+    assert "pi" in message and "index 1" in message
+
+
+def test_a_strict_client_path_problem_never_reaches_the_journeys_stderr(tmp_path, monkeypatch, capsys) -> None:
+    workspace = tmp_path / "member"
+    (workspace / ".aw").mkdir(parents=True)
+    aw = tmp_path / "aw"
+    aw.write_text("#!/bin/sh\necho 'aw 1.0.0'\n")
+    aw.chmod(0o755)
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(journey, "load_config",
+                        lambda: {"public_url": "https://library.example", "origin_url": "https://origin.example"})
+
+    def the_strict_client_wrote_a_missing_marker_path(requests, public_url):
+        journey.gate.verify_managed_paths(home, [f"{MARKER}/AGENTS.md"], "claude-code")
+
+    monkeypatch.setattr(journey, "check_discovery", the_strict_client_wrote_a_missing_marker_path)
+    monkeypatch.setattr(journey.sys, "argv",
+                        ["library_member_journey.py", "before-repin", "--source-home", str(workspace), "--aw", str(aw)])
+    assert journey.main() == 2
+    err = capsys.readouterr().err
+    assert MARKER not in err and str(tmp_path) not in err
+    assert "claude-code" in err and "index 0" in err

@@ -746,23 +746,26 @@ def validate_materialized_ref(
 
 
 def verify_managed_paths(home: Path, managed: list[str], runtime: str) -> None:
+    """Every managed path exists inside the generated home. A failure names the
+    runtime kind and the managed-set index: the paths are the provider's, and are
+    never printed."""
     home_resolved = home.resolve(strict=True)
-    for relative in managed:
+    for index, relative in enumerate(managed):
         requested = home / relative
         try:
             resolved = requested.resolve(strict=True)
-        except (OSError, RuntimeError) as exc:
+        except (OSError, RuntimeError):
             raise GateError(
-                f"strict client managed path requested at {requested} is missing or broken "
+                f"strict client managed path at managed_set index {index} is missing or broken "
                 f"for {runtime}"
-            ) from exc
+            ) from None
         try:
             resolved.relative_to(home_resolved)
-        except ValueError as exc:
+        except ValueError:
             raise GateError(
-                f"strict client managed path requested at {requested} resolves outside "
-                f"generated home {home_resolved}: {resolved}"
-            ) from exc
+                f"strict client managed path at managed_set index {index} resolves outside "
+                f"the generated home for {runtime}"
+            ) from None
 
 
 def sanitized_summary(gate: str, runtime: str, ref: dict[str, Any], count: int) -> dict[str, Any]:

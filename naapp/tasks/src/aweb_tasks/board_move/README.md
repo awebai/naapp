@@ -152,11 +152,11 @@ Then grant `tasks.write` and `tasks.override`; our agents switch to `aw tasks`.
 
        make prod-job JOB_NAME=board-move-list-live JOB_ARGS=installation_id=<the installation id in the approved listing>
 
-   A one-off job runs on a suspended service; rehearsal R3 observed one. The job runs `list-live`, and its result comes back as typed receipt lines: `platform roles: none`, then either `sha256 <hex> bytes <n> lines <m>`, or one `refused: code|principal|role|object` line per reason. Render exposes no exit code, so the receipts are the result.
-   - The `sha256` line must equal the `dataset` line from step 5. If it does, no write committed.
-   - **`outcome: receipts_incomplete`** means the job ended but no result line reached its log: rerun the job.
-     - A line is printed only if it matches its reviewed template whole. A refusal naming an unusual role or object is only counted, so it can also end this way.
-     - If a rerun ends the same way, the psql form below shows the check's reasons.
+   A one-off job runs on a suspended service; rehearsal R3 observed one. The job runs `list-live`. `make prod-job` prints one JSON result: the job's `outcome`, and in its log summary the typed receipt lines it found. Those are `platform roles: none`, then either `sha256 <hex> bytes <n> lines <m>` or `refused: code|principal|role|object` lines. Render exposes no exit code.
+   - **Go on only on both:** `outcome: succeeded`, and a `sha256` receipt whose sha256, bytes and lines equal the approved `dataset` line from step 5. Then no write committed. A digest receipt alone isn't enough: one can come back from a job that failed.
+   - **The receipts are what the tool observed, not a complete record.** It keeps only lines that match a reviewed template whole, and stops reading after the first read that holds any completing receipt. So a failed job may show only some of its reasons, or none.
+   - **`outcome: receipts_incomplete`** means the tool found no completing receipt within its read budget. That can follow an unavailable log read, a log not yet indexed, or output the templates reject, such as a refusal naming an unusual role or object. Rerun the job.
+   - The psql form below checks the current database and shows all of the check's reasons, but it lists nothing. Step 4 still needs the job's successful digest.
    - **It reads no grant and starts no app runtime,** so no drain runs. Its one transaction, run as the owner, runs the writer check and then lists:
      1. `lock.sql` takes the seven dataset tables' EXCLUSIVE locks and holds them. It waits at most 10 s for each table's lock in turn, so a transaction that has written the dataset makes it refuse with `lock_timeout`. It also turns JIT off for the transaction.
      2. `writer_authority.sql` reads S and A3, the dataset's shape and every principal's write authority, as [the write-authority preflight](#the-write-authority-preflight) describes.
@@ -178,7 +178,7 @@ Then grant `tasks.write` and `tasks.override`; our agents switch to `aw tasks`.
      - On tasks-db, before JIT was turned off, the check held the locks for about 36 s a run.
      - A read-only EXPLAIN of `writer_authority.sql` then spent 36.1 s of its 36.5 s compiling the plan (JIT), and the read-only preflight without JIT took 318 ms. So the check's transaction runs with JIT off.
      - With JIT off, the rehearsal's runs held them 578 ms (R1) and 553 ms (R3, with the service suspended), as seen from the operator's host, round trips included.
-   - **A refusal** comes back as one `refused: code|principal|role|object` receipt for each reason, and the job fails. A refusal changes nothing.
+   - **A refusal** fails the job, and its `refused: code|principal|role|object` receipts show the reasons the tool read, which may not be all of them. A refusal changes nothing.
    - **A superuser's session makes it refuse at random.** On Render one comes and goes in tasks-db. Refusing is right, because a superuser can write. Rerun the whole command while the hold of steps 1 to 3 remains in effect.
    - **The installation id is taken from the approved listing, not from the grant.** Every dataset row of that listing carries it, so another installation's listing can never equal the baseline. A wrong id can only fail the comparison, never pass it.
    - **The fallback** is the same check, run by the operator with psql on the Tasks database itself:

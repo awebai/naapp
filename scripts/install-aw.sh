@@ -8,7 +8,7 @@
 # recorded here, so a changed asset fails instead of installing.
 set -euo pipefail
 
-version=1.36.59
+version=1.36.60
 
 if [ "$#" -ne 1 ]; then
   echo "usage: $0 <directory> | --version" >&2
@@ -21,10 +21,10 @@ fi
 destination=$1
 
 case "$(uname -s)/$(uname -m)" in
-  Linux/x86_64) platform=linux_amd64 sha256=d45d91a6a0c5221ae456a5991e3c8d5b8264d41804bdc7ba338df4deb01b8be4 ;;
-  Linux/aarch64 | Linux/arm64) platform=linux_arm64 sha256=6102a1dffc12947ca3d8564c6b7acf805d0979dc0d19ab38e578c7e0b8961b48 ;;
-  Darwin/arm64) platform=darwin_arm64 sha256=ccae5c87c7e9766fea8e46cb4dc41906fa2f2624a15ee45cb8abcfd865f1c10e ;;
-  Darwin/x86_64) platform=darwin_amd64 sha256=a54906cd298a24932245f45a90efef18d7af077e34251edf92bc22ee6945ce17 ;;
+  Linux/x86_64) platform=linux_amd64 sha256=217a182aab9b75cb2d89e28642896ba816463a5e7819ec880d8b1ce2d29f644c ;;
+  Linux/aarch64 | Linux/arm64) platform=linux_arm64 sha256=96131a131779261c01c87e8635a098443d19839f1487146e3684d56993eda9eb ;;
+  Darwin/arm64) platform=darwin_arm64 sha256=2cfb346c7a50d17257c6346ce4e5cad3462c9d7c8cb4f119d6be0e6fa4f43b22 ;;
+  Darwin/x86_64) platform=darwin_amd64 sha256=67bae1445c9a92b08f3ff5f2533f4daa7b42877aae2f8ae870ae296862c97e4b ;;
   *)
     echo "no aw $version release for $(uname -s)/$(uname -m)" >&2
     exit 1

@@ -303,11 +303,20 @@ def _indeterminate(config: ProductionConfig, failure: dict[str, Any]) -> dict[st
 
 
 def _logged(log: dict[str, Any], listed: ListedJob) -> bool:
-    """The job's result is in the log: any line, or a completing receipt."""
+    """The job's result is in the log: any line, or a completing receipt from any
+    read, whole or failed part-way."""
     if not listed.completes:
         return bool(log.get("lines"))
-    seen = log.get("receipts", log.get("receipts_before", []))
-    return any(receipt["template"] in listed.completes for receipt in seen)
+    seen = [
+        *log.get("receipts", []),
+        *log.get("receipts_before", []),
+        *log.get("prefix_receipts", []),
+    ]
+    return _completed(seen, listed)
+
+
+def _completed(receipts: list[dict[str, Any]], listed: ListedJob) -> bool:
+    return any(receipt["template"] in listed.completes for receipt in receipts)
 
 
 def _cancel(
@@ -427,21 +436,33 @@ def run_job(
     # read uses an attempt but never replaces the last readable one.
     log: dict[str, Any] = _no_log()
     readable: dict[str, Any] | None = None
+    prefix: list[dict[str, Any]] = []
     for attempt in range(attempts):
         read = log_summary(
             client, owner_id, job_id, start_time=log_start, max_pages=JOB_LOG_MAX_PAGES,
             receipts=listed.receipts,
         )
+        # The result is the latest whole read, or the latest failed read when no read
+        # was whole; a failed read after a whole one is its last_read. Receipts parsed
+        # from a failed read's readable prefix are kept as prefix_receipts, whatever
+        # any later read finds.
         if "unavailable" in read:
+            prefix = read["receipts_before"] or prefix
             log = {**readable, "last_read": {"unavailable": read["unavailable"]}} if readable else read
         else:
             readable = log = read
-            if _logged(read, listed):
-                break
+        if prefix:
+            log = {**log, "prefix_receipts": prefix}
+        if _logged(log, listed):
+            break
         if attempt < attempts - 1:
             sleep(interval_seconds)
-    if listed.completes and outcome in JOB_TERMINAL_STATUSES - {"canceled"} and not _logged(log, listed):
-        outcome = "receipts_incomplete"
+    if listed.completes and outcome in JOB_TERMINAL_STATUSES - {"canceled"}:
+        if not _logged(log, listed):
+            outcome = "receipts_incomplete"
+        elif not _completed(log.get("receipts", []), listed):
+            # The completing receipt was parsed from a read that failed part-way.
+            log["partial"] = True
     answer = {
         **result,
         "outcome": outcome,

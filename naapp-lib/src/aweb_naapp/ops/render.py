@@ -265,6 +265,16 @@ class RenderClient:
         return self._object("GET", f"/logs?{query}")
 
 
+def text(value: Any) -> str | None:
+    """``value`` when Render sent a string, else None: a field of another type
+    never reaches a comparison or a set lookup."""
+    return value if isinstance(value, str) else None
+
+
+def _mapping(value: Any) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
 def _unwrap(value: Any, key: str) -> Any:
     if isinstance(value, dict) and key in value:
         return value[key]
@@ -272,8 +282,26 @@ def _unwrap(value: Any, key: str) -> Any:
 
 
 def deploy_commit(deploy: dict[str, Any]) -> str:
-    commit = deploy.get("commit") or {}
-    return str(commit.get("id") or deploy.get("commitId") or "")
+    return text(_mapping(deploy.get("commit")).get("id")) or text(deploy.get("commitId")) or ""
+
+
+def commit_ill_typed(deploy: dict[str, Any]) -> bool:
+    """The deploy carries commit metadata of another type. Absent metadata is not
+    ill-typed: an image-backed deploy in the history has none."""
+    commit, commit_id = deploy.get("commit"), deploy.get("commitId")
+    if commit_id is not None and text(commit_id) is None:
+        return True
+    if commit is None:
+        return False
+    if not isinstance(commit, dict):
+        return True
+    return commit.get("id") is not None and text(commit.get("id")) is None
+
+
+def deploy_status(deploy: dict[str, Any]) -> str | None:
+    """The deploy's status when it is one Render documents, else None."""
+    status = text(deploy.get("status"))
+    return status if status in KNOWN_STATUSES else None
 
 
 def token(value: Any, pattern: re.Pattern[str]) -> str | None:
@@ -283,10 +311,9 @@ def token(value: Any, pattern: re.Pattern[str]) -> str | None:
 
 
 def safe_deploy(deploy: dict[str, Any]) -> dict[str, Any]:
-    status = deploy.get("status")
     return {
         "id": token(deploy.get("id"), DEPLOY_RE),
-        "status": status if status in KNOWN_STATUSES else None,
+        "status": deploy_status(deploy),
         "commit": token(deploy_commit(deploy), COMMIT_RE),
         "created_at": token(deploy.get("createdAt"), TIMESTAMP_RE),
         "finished_at": token(deploy.get("finishedAt"), TIMESTAMP_RE),
@@ -300,8 +327,8 @@ def validate_service(
     service: dict[str, Any], config: ProductionConfig, *, suspended: str | None = "not_suspended"
 ) -> None:
     """Fail closed unless the service is the pinned one; ``suspended=None`` accepts either state."""
-    details = service.get("serviceDetails") or {}
-    docker = details.get("envSpecificDetails") or {}
+    details = _mapping(service.get("serviceDetails"))
+    docker = _mapping(details.get("envSpecificDetails"))
     # An absent rootDir and an empty one both mean the repository root; null does not.
     root_dir = service.get("rootDir", _ABSENT)
     observed = {
@@ -331,18 +358,15 @@ def validate_service(
         "autoDeploy": "no",
     }
     if suspended is None:
-        if observed["suspended"] not in SUSPENDED_STATES:
-            raise OpsError(f"Render service has an unknown suspended state {observed['suspended']!r}")
+        if text(observed["suspended"]) not in SUSPENDED_STATES:
+            raise OpsError("Render service has an unknown suspended state")
         del expected["suspended"]
     else:
         expected["suspended"] = suspended
-    mismatches = [
-        f"{key} (observed {observed[key]!r}, expected {expected[key]!r})"
-        for key in expected
-        if observed[key] != expected[key]
-    ]
+    # The error names the fields that differ, never the values Render sent.
+    mismatches = [key for key in expected if observed[key] != expected[key]]
     if mismatches:
-        raise OpsError("Render service does not match production config: " + "; ".join(mismatches))
+        raise OpsError("Render service does not match production config: " + ", ".join(mismatches))
 
 
 def require_commit(value: str, field: str = "commit") -> str:
@@ -463,16 +487,15 @@ def verify_git_target(
 
 
 def current_live(deploys: list[dict[str, Any]]) -> dict[str, Any]:
-    unknown = [deploy for deploy in deploys if deploy.get("status") not in KNOWN_STATUSES]
+    unknown = [deploy for deploy in deploys if deploy_status(deploy) is None]
     if unknown:
         raise OpsError(
-            f"refusing unknown Render deploy state {unknown[0].get('status')!r}: "
-            f"{unknown[0].get('id')}"
+            f"refusing an unknown Render deploy state on {token(unknown[0].get('id'), DEPLOY_RE)}"
         )
-    active = [deploy for deploy in deploys if deploy.get("status") in IN_PROGRESS_STATUSES]
+    active = [deploy for deploy in deploys if deploy_status(deploy) in IN_PROGRESS_STATUSES]
     if active:
-        raise OpsError(f"another deploy is active: {active[0].get('id')}")
-    live = [deploy for deploy in deploys if deploy.get("status") == "live"]
+        raise OpsError(f"another deploy is active: {token(active[0].get('id'), DEPLOY_RE)}")
+    live = [deploy for deploy in deploys if deploy_status(deploy) == "live"]
     if len(live) != 1:
         raise OpsError(f"expected exactly one live deploy, found {len(live)}")
     return live[0]
@@ -485,8 +508,9 @@ def require_deploy(deploy: dict[str, Any], *, deploy_id: str, commit: str) -> No
 
 def require_rollback_artifact(deploy: dict[str, Any], *, deploy_id: str, commit: str) -> None:
     require_deploy(deploy, deploy_id=deploy_id, commit=commit)
-    if deploy.get("status") not in ROLLBACK_ARTIFACT_STATUSES:
-        raise OpsError(f"rollback artifact is not known-good: {deploy.get('status')}")
+    if deploy_status(deploy) not in ROLLBACK_ARTIFACT_STATUSES:
+        status = deploy_status(deploy) or "an unknown status"
+        raise OpsError(f"rollback artifact is not known-good: {status}")
 
 
 def wait_for_deploy(
@@ -504,13 +528,13 @@ def wait_for_deploy(
         deploy = client.deploy_by_id(config.service_id, deploy_id)
         if deploy_commit(deploy) != expected_commit:
             raise OpsError("Render deploy commit changed while waiting")
-        status = str(deploy.get("status") or "")
+        status = deploy_status(deploy) or ""
         if status == "live":
             return deploy
         if status in FAILURE_STATUSES or status == "deactivated":
             raise OpsError(f"Render deploy entered failure state: {status}")
         if status not in IN_PROGRESS_STATUSES:
-            raise OpsError(f"Render deploy entered unknown state: {status!r}")
+            raise OpsError("Render deploy entered an unknown state")
         sleep(interval_seconds)
     raise OpsError(f"timed out waiting for Render deploy {deploy_id}")
 
@@ -678,8 +702,13 @@ class _NoRedirect(HTTPRedirectHandler):
 _DIRECT = build_opener(_NoRedirect)
 
 
+# The media types a health answer's observation may record; any other is recorded as unknown.
+MEDIA_TYPES = {"application/json", "text/html", "text/plain"}
+
+
 def _media_type(headers: Any) -> str:
-    return (headers.get("Content-Type") or "").split(";", 1)[0].strip()
+    media_type = (headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+    return media_type if media_type in MEDIA_TYPES else ""
 
 
 def probe(url: str) -> dict[str, Any]:
@@ -734,7 +763,7 @@ def _service_urls(config: ProductionConfig) -> list[str]:
 
 
 def safe_service(service: dict[str, Any]) -> dict[str, Any]:
-    suspended = service.get("suspended")
+    suspended = text(service.get("suspended"))
     return {
         "id": token(service.get("id"), SERVICE_RE),
         "suspended": suspended if suspended in SUSPENDED_STATES else None,

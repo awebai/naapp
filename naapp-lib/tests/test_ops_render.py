@@ -1949,3 +1949,218 @@ def test_a_non_200_success_status_is_recorded_without_reading_its_body(fake) -> 
     assert result["while_suspended"][config.origin_url + "/health"] == {
         "status": 202, "content_type": "application/json", "serves_app": False,
     }
+
+
+# aweb-aebm: fields are decoded with their types; no provider text in the output.
+
+MARKER = "PROVIDERTEXTMARKER"
+
+
+def test_a_job_read_with_an_ill_typed_status_is_set_aside_and_keeps_the_created_id(fake) -> None:
+    state, config, client = _ready(fake)
+    reads = [0]
+
+    def ill_typed(method, path, sent):
+        status, payload = sent
+        if method == "GET" and path == f"{JOBS_PATH}/{JOB_ID}":
+            reads[0] += 1
+            if reads[0] <= 2:
+                return 200, {**payload, "status": []}
+        return sent
+
+    _rewrite(state, ill_typed)
+
+    result = _run_job(client, config)
+
+    assert result["outcome"] == "succeeded"
+    assert result["job"]["id"] == JOB_ID
+    assert result["discarded_reads"]["count"] == 2
+
+
+def test_a_create_answer_with_an_ill_typed_status_is_followed_as_unobserved(fake) -> None:
+    state, config, client = _ready(fake)
+
+    def ill_typed(method, path, sent):
+        status, payload = sent
+        if (method, path) == ("POST", JOBS_PATH):
+            return status, {**payload, "status": {"not": "a status"}}
+        return sent
+
+    _rewrite(state, ill_typed)
+
+    assert _run_job(client, config)["outcome"] == "succeeded"
+
+
+@pytest.mark.parametrize(
+    "field", [("serviceDetails", ["malformed"]), ("suspended", []), ("serviceDetails", {"envSpecificDetails": 3})],
+    ids=["details-list", "suspended-list", "env-details-int"],
+)
+def test_a_service_read_with_an_ill_typed_field_is_set_aside_during_suspend(fake, field) -> None:
+    state, config, client = _ready(fake)
+    reads = [0]
+
+    def ill_typed(method, path, sent):
+        status, payload = sent
+        suspended = any(p.endswith("/suspend") for p, _ in state.posts())
+        if suspended and method == "GET" and path == f"/v1/services/{SERVICE_ID}":
+            reads[0] += 1
+            if reads[0] == 1:
+                return 200, {**payload, field[0]: field[1]}
+        return sent
+
+    _rewrite(state, ill_typed)
+
+    result = suspension.suspend(client, config, timeout_seconds=10, interval_seconds=0)
+
+    assert result["outcome"] == "suspended"
+    assert result["discarded_reads"]["count"] == 1
+
+
+@pytest.mark.parametrize("bad", [{"status": []}, {"commit": ["x"]}, {"commit": {"id": 7}}], ids=["status", "commit", "commit-id"])
+def test_a_deploy_list_with_an_ill_typed_field_is_set_aside_during_resume(fake, bad) -> None:
+    state, config, client = _ready(fake)
+    _suspended(state)
+    reads = [0]
+
+    def ill_typed(method, path, sent):
+        status, payload = sent
+        resumed = any(p.endswith("/resume") for p, _ in state.posts())
+        if resumed and method == "GET" and "/deploys?" in path:
+            reads[0] += 1
+            if reads[0] == 1:
+                first = {**payload[0]["deploy"], **bad}
+                return 200, [{"deploy": first, "cursor": "x"}, *payload[1:]]
+        return sent
+
+    _rewrite(state, ill_typed)
+
+    result = suspension.resume(client, config, commit=LIVE_COMMIT, timeout_seconds=10, interval_seconds=0)
+
+    assert result["outcome"] == "resumed"
+    assert result["discarded_reads"] == {
+        "count": 1, "last": {"unusable": "a deploy has an unknown or ill-typed field"},
+    }
+
+
+@pytest.mark.parametrize(
+    "field", [("serviceDetails", ["malformed"]), ("suspended", []), ("autoDeploy", ["no"])],
+    ids=["details-list", "suspended-list", "autodeploy-list"],
+)
+def test_a_preflight_service_with_an_ill_typed_field_stops_with_an_ops_error(fake, field) -> None:
+    state, config, client = _ready(fake)
+    state.service[field[0]] = field[1]
+    with pytest.raises(OpsError):
+        render.status(client, config)
+    assert state.posts() == []
+
+
+def test_a_preflight_deploy_with_an_ill_typed_status_stops_with_an_ops_error(fake) -> None:
+    state, config, client = _ready(fake)
+    state.deploys[0]["status"] = []
+    with pytest.raises(OpsError):
+        render.status(client, config)
+
+
+def test_a_manifest_mismatch_names_fields_never_the_provider_s_values(fake) -> None:
+    state, config, client = _ready(fake)
+    state.service["name"] = MARKER
+    state.service["branch"] = MARKER.lower()
+    with pytest.raises(OpsError) as raised:
+        render.status(client, config)
+    message = str(raised.value)
+    assert MARKER.lower() not in message.lower()
+    assert "name" in message and "branch" in message
+
+
+def test_an_unknown_deploy_state_is_refused_without_echoing_it(fake) -> None:
+    state, config, client = _ready(fake)
+    state.deploys[0]["status"] = MARKER
+    with pytest.raises(OpsError) as raised:
+        render.status(client, config)
+    assert MARKER not in str(raised.value)
+
+
+def test_the_cli_never_prints_the_provider_s_service_name(tmp_path: Path) -> None:
+    # The CLI prints an OpsError's text to stderr; the text is built from field names.
+    error = OpsError("x")
+    try:
+        render.validate_service({"id": SERVICE_ID, "name": MARKER}, ProductionConfig.load(_write_config(tmp_path)))
+    except OpsError as exc:
+        error = exc
+    assert MARKER not in str(error)
+
+
+@pytest.mark.parametrize(
+    ("content_type", "recorded"),
+    [
+        ("text/html", "text/html"),
+        ("application/json", "application/json"),
+        ("text/plain", "text/plain"),
+        (f"application/x-{MARKER.lower()}", None),
+        (f"text/{MARKER.lower()}", None),
+    ],
+)
+def test_suspend_records_a_health_media_type_only_from_the_approved_vocabulary(fake, content_type, recorded) -> None:
+    state, config, client = _ready(fake)
+    state.suspended_page = (503, RawBody(content_type, b"x"))
+
+    result = suspension.suspend(client, config, timeout_seconds=10, interval_seconds=0)
+
+    assert result["while_suspended"][config.origin_url + "/health"]["content_type"] == recorded
+    assert MARKER.lower() not in json.dumps(result).lower()
+
+
+# aweb-aebm review round 1 (naapp#77): historical rows may lack a commit; ids are typed.
+
+
+def test_resume_passes_with_a_historical_image_deploy_that_has_no_commit(fake) -> None:
+    state, config, client = _ready(fake)
+    _suspended(state)
+    state.deploys.append({"id": "dep-image0001", "status": "deactivated", "image": {"ref": "x"}})
+
+    result = suspension.resume(client, config, commit=LIVE_COMMIT, timeout_seconds=10, interval_seconds=0)
+
+    assert result["outcome"] == "resumed"
+    assert result["discarded_reads"]["count"] == 0
+
+
+def test_a_historical_row_with_an_ill_typed_commit_still_sets_the_list_aside(fake) -> None:
+    state, config, client = _ready(fake)
+    _suspended(state)
+    reads = [0]
+
+    def ill_typed(method, path, sent):
+        status, payload = sent
+        resumed = any(p.endswith("/resume") for p, _ in state.posts())
+        if resumed and method == "GET" and "/deploys?" in path:
+            reads[0] += 1
+            if reads[0] == 1:
+                old = {**payload[1]["deploy"], "commit": ["x"]}
+                return 200, [payload[0], {"deploy": old, "cursor": "x"}]
+        return sent
+
+    _rewrite(state, ill_typed)
+
+    result = suspension.resume(client, config, commit=LIVE_COMMIT, timeout_seconds=10, interval_seconds=0)
+
+    assert result["outcome"] == "resumed"
+    assert result["discarded_reads"]["count"] == 1
+
+
+def test_resume_tolerates_ill_typed_deploy_ids_in_the_history(fake) -> None:
+    state, config, client = _ready(fake)
+    _suspended(state)
+    state.deploys[1]["id"] = ["dep-earlier01"]
+
+    result = suspension.resume(client, config, commit=LIVE_COMMIT, timeout_seconds=10, interval_seconds=0)
+
+    assert result["outcome"] == "resumed"
+    assert result["redeployed"] is False
+
+
+def test_the_active_deploy_diagnostic_never_echoes_an_unvalidated_id(fake) -> None:
+    state, config, client = _ready(fake)
+    state.deploys.insert(0, {"id": MARKER, "status": "build_in_progress", "commit": {"id": LIVE_COMMIT}})
+    with pytest.raises(OpsError) as raised:
+        render.status(client, config)
+    assert MARKER not in str(raised.value)

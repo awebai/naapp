@@ -48,6 +48,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 from pgdbm import TransactionManager
 
+from aweb_secrets.authority_integrity import AuthorityEvidenceInvalid
 from aweb_secrets.change import ChangeRefused
 from aweb_secrets.change_sets import (
     AUDITED_CREATE_KINDS,
@@ -440,6 +441,7 @@ class ConsoleChanges:
             body["assertion"],
             link_token=body["token"],
             fence=authority.for_decision(),
+            publish_decision=self.changes.decision_publisher(admitted),
         )
         if approved.decided_by is None or (
             approved.decided_by.scope,
@@ -528,7 +530,7 @@ async def _errors(console: OwnerConsole, current: ConsoleSession) -> AsyncIterat
         raise
     except InstallationRefused as refused:
         raise HTTPException(refused.status, refused.code) from None
-    except (GovernanceUnavailable, HookRefused) as refused:
+    except (AuthorityEvidenceInvalid, GovernanceUnavailable, HookRefused) as refused:
         raise HTTPException(503, refused.code) from None
     except LookupError:
         raise HTTPException(403, "owner_required") from None

@@ -13,13 +13,16 @@ import copy
 import os
 from dataclasses import replace
 from datetime import timedelta
+from hashlib import sha256
 from typing import Any
 
 import pytest
 from aweb_naapp.egress import InternalDestinations
+from aweb_naapp.runtime.approvals import ApprovalState
 from aweb_naapp_testing.owner_acts import INSTALLATION_ID
 
 from aweb_secrets import records
+from aweb_secrets.approval_integrity import publish_approval_decision, require_approval_decision
 from aweb_secrets.authority_integrity import (
     AuthorityEvidenceInvalid,
     AuthorityIntegrityKey,
@@ -32,6 +35,7 @@ from aweb_secrets.custody import CustodyUnavailable, ValueInvalid, encode_value
 from aweb_secrets.derived_containment import revoke_grant_tree
 from aweb_secrets.operation import OperationTemplate
 from aweb_secrets.policy import Policy
+from aweb_secrets.revisions import bump_config_revision, config_revision
 from aweb_secrets.secret import SecretRecord
 from tests.governance import view
 from tests.test_change_sets import (  # noqa: F401
@@ -54,6 +58,8 @@ from tests.test_change_sets import confirm as confirm_change
 from tests.test_change_sets import (
     world as _world,
 )
+from tests.test_console_changes import approve as approve_on_console
+from tests.test_console_changes import clients, sign_in, token_draft
 from tests.test_grant_record import TEMPLATE, USE
 from tests.test_operation_record import REFUND
 from tests.test_secret_record import KIND_PARAMS
@@ -105,10 +111,20 @@ def item(kind: str, op: str, ref: str, after: dict[str, Any]) -> dict[str, Any]:
 
 
 async def confirmed(  # noqa: F811
-    world: World, changes: list[dict[str, Any]], sealed_values=(), base=0, drafter=CAROL
+    world: World, changes: list[dict[str, Any]], sealed_values=(), base=0, drafter=CAROL,
+    *, authority: AuthorityRecords | None = None,
 ) -> None:
     change = change_set(drafter=by_member(drafter), changes=changes, base_revision=base)
-    await decide(world, await draft(world, change, sealed_values), "alice@acme.com")
+    approval_id = await draft(world, change, sealed_values)
+    await decide(world, approval_id, "alice@acme.com")
+    if authority is not None:
+        # This fixture exercises the confirmation writer. Supply its trusted
+        # input after the genuine assertion, as the console does in its own
+        # decision transaction.
+        async with world.db.transaction() as tx:
+            approval = await world.approvals.get(approval_id, tx=tx)
+            assert approval is not None
+            await publish_approval_decision(tx, approval, authority=authority, passkeys=world.passkeys)
     await confirm_change(world, change)
 
 
@@ -212,7 +228,7 @@ async def test_a_destination_grant_and_policy_are_stored(world: World, maximum) 
 
 
 @pytest.fixture
-async def published_authority(world: World):
+async def integrity_change_world(world: World):
     key = AuthorityIntegrityKey(b"\x01" * 32)
     world = replace(
         world,
@@ -229,7 +245,76 @@ async def published_authority(world: World):
             integrity_key=key,
         ),
     )
-    await enrol_owner(world, ALICE, "alice@acme.com")
+    scope = await enrol_owner(world, ALICE, "alice@acme.com")
+    return world, AuthorityRecords(key, world.admitted), scope
+
+
+async def test_confirmation_needs_authenticated_decision_before_publication(integrity_change_world):
+    world, _, _ = integrity_change_world
+    first = await sealed_value(world)
+    change = change_set(
+        drafter=by_member(CAROL),
+        changes=[item("secret", "create", "payments-live", SECRET), secret_value(first.version)],
+    )
+    approval_id = await draft(world, change, [first])
+    await decide(world, approval_id, "alice@acme.com")
+
+    with pytest.raises(ChangeRefused) as refused:
+        await confirm_change(world, change)
+
+    assert refused.value.code == "authority_integrity_invalid"
+    approval = await world.approvals.get(approval_id)
+    assert approval is not None and approval.state is ApprovalState.APPROVED
+    assert await config_revision(world.db, INSTALLATION_ID, team_id=TEAM) == 0
+    assert await stored_secret(world) is None
+    assert await world.db.fetch_value("SELECT count(*) FROM {{tables.authority_records}}") == 0
+
+
+async def trusted_owner_credential(world: World, authority: AuthorityRecords, scope: str) -> int:
+    approver = await world.passkeys.designated_approver(scope)
+    assert approver is not None
+    async with world.db.transaction() as tx:
+        [credential] = await tx.fetch_all(
+            "SELECT credential_id, public_key FROM {{tables.passkey_credentials}} WHERE subject=$1",
+            approver.subject,
+        )
+        revision = await bump_config_revision(tx, INSTALLATION_ID, team_id=TEAM)
+        await authority.publish(
+            tx,
+            "passkey_credential",
+            (credential["credential_id"].hex(),),
+            {
+                "scope": scope,
+                "subject": approver.subject,
+                "public_key_sha256": sha256(credential["public_key"]).hexdigest(),
+            },
+            revision=revision,
+        )
+    return revision
+
+
+async def test_console_publishes_and_consumes_authenticated_change_decision(integrity_change_world):
+    world, authority, scope = integrity_change_world
+    revision = await trusted_owner_credential(world, authority, scope)
+    async with clients(world) as (human, _):
+        headers = await sign_in(world, human, scope)
+        drafted = await token_draft(world, human, headers)
+        path = await approve_on_console(world, human, headers, drafted)
+        async with world.db.transaction() as tx:
+            approval = await world.approvals.get(drafted["approval_id"], tx=tx)
+            assert approval is not None and approval.state is ApprovalState.APPROVED
+            await require_approval_decision(tx, authority, world.passkeys, approval)
+        result = await human.post(path + "/confirm", json={}, headers=headers)
+        assert result.status_code == 200, result.text
+        assert result.json()["revision"] == revision + 1
+    approval = await world.approvals.get(drafted["approval_id"])
+    assert approval is not None and approval.state is ApprovalState.CONSUMED
+
+
+@pytest.fixture
+async def published_authority(integrity_change_world):
+    world, authority, scope = integrity_change_world
+    revision = await trusted_owner_credential(world, authority, scope)
     first = await sealed_value(world)
     policy = Policy.from_body(POLICY_BODY)
     await confirmed(
@@ -243,8 +328,9 @@ async def published_authority(world: World):
             item("grant", "create", "grt_77c1aa", grant_after()),
         ],
         [first],
+        base=revision,
+        authority=authority,
     )
-    authority = AuthorityRecords(key, world.admitted)
     stored = await stored_secret(world)
     assert stored is not None and stored.active_version == first.version
     return world, authority, stored, policy
@@ -324,7 +410,8 @@ async def test_secret_reenable_publishes_new_active_state(published_authority):
     await confirmed(
         world,
         [item("reenable", "enable", ref, {"v": 1, "target_kind": "secret", "target_ref": ref})],
-        base=2,
+        base=await config_revision(world.db, INSTALLATION_ID, team_id=TEAM),
+        authority=authority,
     )
     async with world.db.transaction() as tx:
         await authority.require(tx, "secret_state", identity, body)

@@ -38,9 +38,10 @@ is refused at draft time, so no draft can be confirmed and then do nothing.
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -50,6 +51,7 @@ from aweb_naapp.hooks.strictjson import Refused as HookRefused
 from aweb_naapp.roles import PrincipalKey, assign
 from aweb_naapp.runtime.approvals import (
     ActionPolicy,
+    Approval,
     ApprovalRefused,
     Approvals,
     Assurance,
@@ -75,6 +77,7 @@ from pgdbm import AsyncDatabaseManager, AsyncMigrationManager
 from pgdbm.core import TransactionManager
 
 from aweb_secrets import records, runners
+from aweb_secrets.approval_integrity import publish_approval_decision, require_approval_decision
 from aweb_secrets.approvers import approver_exists, record_approver
 from aweb_secrets.authority_integrity import (
     AuthorityEvidenceInvalid,
@@ -313,6 +316,17 @@ class ChangeSets:
         self._draft_limit = draft_limit
         self._internal_destinations = internal_destinations
         self._integrity_key = integrity_key
+
+    def decision_publisher(
+        self, admitted: AdmittedInstallation
+    ) -> Callable[[TransactionManager, Approval], Awaitable[None]] | None:
+        if self._integrity_key is None:
+            return None
+        return partial(
+            publish_approval_decision,
+            authority=AuthorityRecords(self._integrity_key, admitted),
+            passkeys=self._passkeys,
+        )
 
     async def draft(
         self,
@@ -932,6 +946,23 @@ class ChangeSets:
         ):
             raise ChangeRefused("the change set is not pending", code="change_not_pending")
         row = locked
+        authority = (
+            None if self._integrity_key is None else AuthorityRecords(self._integrity_key, admitted)
+        )
+        if authority is not None:
+            # Preparation already holds this B2 row. Re-read the decision under
+            # that hold before admitting it as evidence for publication.
+            approval = await self._approvals.get(row["approval_id"], tx=tx)
+            if (
+                approval is None
+                or approval.approval_id != drafted
+                or approval.decided_by != decided_by
+            ):
+                raise ChangeRefused("the approved decision changed", code="change_not_approved")
+            try:
+                await require_approval_decision(tx, authority, self._passkeys, approval)
+            except AuthorityEvidenceInvalid as refused:
+                raise ChangeRefused(str(refused), code=refused.code) from None
         try:
             evidence = await self._passkeys.owner_approval(
                 tx,
@@ -1023,9 +1054,6 @@ class ChangeSets:
             raise ChangeRefused(
                 "the secret already has grants", code="broker_secret_in_use"
             )
-        authority = (
-            None if self._integrity_key is None else AuthorityRecords(self._integrity_key, admitted)
-        )
         designations: list[Designation] = []
         contact_changes: list[ContactChange] = []
         runner_registrations: list[RunnerRegistration] = []

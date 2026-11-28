@@ -9,6 +9,7 @@ from dataclasses import dataclass, field, replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -36,6 +37,9 @@ class RawBody:
 @dataclass
 class Redirect:
     location: str
+
+
+DROP = object()
 
 
 @dataclass
@@ -73,12 +77,27 @@ class FakeRender:
     # Job reads after a cancel that still show the job's previous status.
     reads_before_cancel_shows: int = 0
     cancel_ignored: bool = False
+    # (method, path suffix) -> how many times to answer 503 instead, e.g. ("POST", "/cancel").
+    unavailable: dict[tuple[str, str], int] = field(default_factory=dict)
+    # Record the job, then answer 503 as if the answer was lost.
+    create_records_then_fails: bool = False
+    # (method, path suffix) whose connection is dropped without an answer.
+    drop_connection: tuple[str, str] | None = None
     _cancel_pending: int | None = None
     _counter: int = 0
     _pending_suspend: tuple[str, int] | None = None
 
     def handle(self, method: str, path: str, body: Any, user_agent: str = "") -> tuple[int, Any]:
         self.requests.append((method, path, body))
+        route = urlsplit(path).path
+        for (rule_method, suffix), times in self.unavailable.items():
+            if times > 0 and method == rule_method and route.endswith(suffix):
+                self.unavailable[(rule_method, suffix)] = times - 1
+                return 503, {"message": "upstream unavailable"}
+        if self.drop_connection is not None:
+            drop_method, drop_suffix = self.drop_connection
+            if method == drop_method and route.endswith(drop_suffix):
+                return 0, DROP
         base = f"/v1/services/{SERVICE_ID}"
         if method == "GET" and path == "/elsewhere":
             return 200, self._app_identity()
@@ -115,6 +134,8 @@ class FakeRender:
                 "id": JOB_ID, "serviceId": SERVICE_ID, "startCommand": body["startCommand"],
                 "planId": "plan-srv-006", "createdAt": "2026-11-28T10:00:00Z", "status": self.job_statuses[0],
             }
+            if self.create_records_then_fails:
+                return 503, {"message": "upstream unavailable"}
             return 201, self.job
         if method == "GET" and path == f"{base}/jobs/{JOB_ID}" and self.job is not None:
             if self._cancel_pending is not None:
@@ -218,6 +239,9 @@ def fake() -> Iterator[tuple[FakeRender, str]]:
             status, payload = state.handle(
                 self.command, self.path, body, self.headers.get("User-Agent", "")
             )
+            if payload is DROP:
+                self.close_connection = True
+                return
             if isinstance(payload, Redirect):
                 self.send_response(status)
                 self.send_header("Location", payload.location)
@@ -1251,3 +1275,169 @@ def test_health_does_not_follow_a_redirect(fake) -> None:
     state.health_redirect = f"{config.origin_url}/elsewhere"
     with pytest.raises(OpsError, match="HTTP 302"):
         render.verify(client, config, deploy_id=LIVE_DEPLOY, commit=LIVE_COMMIT)
+
+
+# Review round 2 (naapp#74): the job's result survives Render API failures.
+
+JOBS_PATH = f"/v1/services/{SERVICE_ID}/jobs"
+
+
+def _creates(state: FakeRender) -> int:
+    return sum(1 for method, path, _ in state.requests if method == "POST" and path == JOBS_PATH)
+
+
+def test_a_failed_status_read_while_following_the_job_is_retried(fake) -> None:
+    state, config, client = _ready(fake)
+    state.unavailable = {("GET", f"/jobs/{JOB_ID}"): 2}
+
+    result = _run_job(client, config)
+
+    assert result["outcome"] == "succeeded"
+
+
+def test_a_failed_cancel_request_still_keeps_the_job_and_is_read_back(fake) -> None:
+    state, config, client = _ready(fake)
+    state.job_statuses = ["pending"] * 1000
+    state.unavailable = {("POST", "/cancel"): 1}
+
+    result = _run_job(client, config, timeout_seconds=0.2, interval_seconds=0.05, cancel_timeout_seconds=0.2)
+
+    assert result["outcome"] == "cancel_unconfirmed"
+    assert result["job"]["id"] == JOB_ID
+    assert result["job"]["status"] == "pending"
+    assert result["cancel"] == {"request": {"http_status": 503}, "confirmed": False}
+
+
+def test_a_failed_confirmation_read_is_retried_within_the_cancel_window(fake) -> None:
+    state, config, client = _ready(fake)
+    state.job_statuses = ["pending"] * 1000
+    state.reads_before_cancel_shows = 0
+
+    def unavailable_after_cancel(method, path, body, user_agent="", handle=state.handle):
+        if method == "POST" and path.endswith("/cancel"):
+            state.unavailable = {("GET", f"/jobs/{JOB_ID}"): 2}
+        return handle(method, path, body, user_agent)
+
+    state.handle = unavailable_after_cancel  # type: ignore[method-assign]
+
+    result = _run_job(client, config, timeout_seconds=0.2, interval_seconds=0.05, cancel_timeout_seconds=10)
+
+    assert result["outcome"] == "pending_at_timeout"
+    assert result["job"]["status"] == "canceled"
+    assert result["cancel"] == {"request": "sent", "confirmed": True}
+
+
+def test_a_cancel_whose_confirmation_never_reads_keeps_the_last_observed_status(fake) -> None:
+    state, config, client = _ready(fake)
+    state.job_statuses = ["pending"] * 1000
+
+    def unavailable_after_cancel(method, path, body, user_agent="", handle=state.handle):
+        if method == "POST" and path.endswith("/cancel"):
+            state.unavailable = {("GET", f"/jobs/{JOB_ID}"): 10_000}
+        return handle(method, path, body, user_agent)
+
+    state.handle = unavailable_after_cancel  # type: ignore[method-assign]
+
+    result = _run_job(client, config, timeout_seconds=0.2, interval_seconds=0.05, cancel_timeout_seconds=0.2)
+
+    assert result["outcome"] == "cancel_unconfirmed"
+    assert result["job"] == {**result["job"], "id": JOB_ID, "status": "pending"}
+    assert result["cancel"] == {"request": "sent", "confirmed": False}
+
+
+def test_a_failed_log_read_keeps_the_job_s_result(fake) -> None:
+    state, config, client = _ready(fake)
+    state.unavailable = {("GET", "/v1/logs"): 10_000}
+
+    result = _run_job(client, config)
+
+    assert result["outcome"] == "succeeded"
+    assert result["job"]["id"] == JOB_ID
+    assert result["log"] == {"unavailable": {"http_status": 503}}
+
+
+def test_a_create_whose_answer_is_lost_is_indeterminate_and_never_retried(fake) -> None:
+    state, config, client = _ready(fake)
+    state.create_records_then_fails = True
+
+    result = _run_job(client, config)
+
+    assert result["outcome"] == "create_indeterminate"
+    assert result["create"] == {"http_status": 503}
+    assert "list the service's jobs" in result["next_step"]
+    assert "job" not in result
+    assert _creates(state) == 1
+    assert ops_cli.exit_status(result) == 3
+
+
+def test_a_dropped_connection_on_create_is_indeterminate(fake) -> None:
+    state, config, client = _ready(fake)
+    state.drop_connection = ("POST", "/jobs")
+
+    result = _run_job(client, config)
+
+    assert result["outcome"] == "create_indeterminate"
+    assert result["create"] == {"error": "RemoteDisconnected"}
+    assert _creates(state) == 1
+
+
+@pytest.mark.parametrize("status", [400, 403, 404, 429])
+def test_a_4xx_create_is_a_definite_refusal(fake, status) -> None:
+    state, config, client = _ready(fake)
+    state.job_create_refusal = (status, {"message": "no"})
+
+    result = _run_job(client, config)
+
+    assert result["outcome"] == "refused_at_create"
+    assert result["refusal"] == {"http_status": status}
+    assert _creates(state) == 1
+
+
+def test_an_http_error_response_is_closed(fake) -> None:
+    import gc
+    import warnings
+
+    state, config, client = _ready(fake)
+    state.unavailable = {("GET", f"/services/{SERVICE_ID}"): 1}
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", ResourceWarning)
+        with pytest.raises(OpsError) as raised:
+            client.service(config.service_id)
+        cause = raised.value.__cause__
+        del raised
+        assert isinstance(cause, HTTPError)
+        assert cause.fp is None or cause.fp.closed
+        del cause
+        gc.collect()
+    assert [w for w in caught if issubclass(w.category, ResourceWarning)] == []
+
+
+def test_a_create_answer_without_a_status_is_followed_by_reads(fake) -> None:
+    state, config, client = _ready(fake)
+
+    def no_status(method, path, body, user_agent="", handle=state.handle):
+        status, payload = handle(method, path, body, user_agent)
+        if method == "POST" and path == JOBS_PATH and status == 201:
+            payload = {key: value for key, value in payload.items() if key != "status"}
+        return status, payload
+
+    state.handle = no_status  # type: ignore[method-assign]
+
+    assert _run_job(client, config)["outcome"] == "succeeded"
+
+
+def test_a_create_answer_that_is_not_json_is_indeterminate(fake) -> None:
+    state, config, client = _ready(fake)
+
+    def garbled(method, path, body, user_agent="", handle=state.handle):
+        status, payload = handle(method, path, body, user_agent)
+        if method == "POST" and path == JOBS_PATH:
+            return status, RawBody("application/json", b"{not json")
+        return status, payload
+
+    state.handle = garbled  # type: ignore[method-assign]
+
+    result = _run_job(client, config)
+
+    assert result["outcome"] == "create_indeterminate"
+    assert result["create"] == {"error": "JSONDecodeError"}

@@ -20,6 +20,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, fields
 from datetime import UTC, datetime, timedelta
+from http.client import HTTPException
 from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.error import HTTPError, URLError
@@ -61,6 +62,15 @@ GIT_REPOSITORY_ENV = frozenset(
 
 class OpsError(RuntimeError):
     pass
+
+
+class RenderAnswerLost(OpsError):
+    """The Render API gave no usable answer: a timeout, a refused or dropped
+    connection, or a body that is not JSON."""
+
+    def __init__(self, method: str, path: str, error: str) -> None:
+        super().__init__(f"Render API {method} {path} failed: {error}")
+        self.error = error
 
 
 class RenderAPIError(OpsError):
@@ -163,11 +173,17 @@ class RenderClient:
             with urlopen(request, timeout=self._timeout) as response:
                 body = response.read()
         except HTTPError as exc:
+            exc.close()
             raise RenderAPIError(method, path, exc.code) from exc
-        except (URLError, TimeoutError) as exc:
-            raise OpsError(f"Render API {method} {path} failed: {type(exc).__name__}") from exc
+        except (URLError, OSError, HTTPException) as exc:
+            raise RenderAnswerLost(method, path, type(exc).__name__) from exc
         # Suspend and resume answer 202 with no body.
-        return json.loads(body.decode("utf-8")) if body.strip() else None
+        if not body.strip():
+            return None
+        try:
+            return json.loads(body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise RenderAnswerLost(method, path, type(exc).__name__) from exc
 
     def service(self, service_id: str) -> dict[str, Any]:
         return _unwrap(self.request("GET", f"/services/{service_id}"), "service")
@@ -640,7 +656,8 @@ def probe(url: str) -> dict[str, Any]:
         with _DIRECT.open(request, timeout=HEALTH_TIMEOUT_SECONDS) as response:
             status, headers, data = response.status, response.headers, response.read()
     except HTTPError as exc:
-        status, headers, data = exc.code, exc.headers, exc.read()
+        with exc:
+            status, headers, data = exc.code, exc.headers, exc.read()
     except (URLError, TimeoutError, OSError) as exc:
         return {"status": None, "content_type": "", "body": None, "error": type(exc).__name__}
     content_type = (headers.get("Content-Type") or "").split(";", 1)[0].strip()
@@ -743,7 +760,10 @@ def _resumed(
     except OpsError as exc:
         return str(exc)
     if deploy_commit(live) != commit:
-        return f"Render's live deploy {live.get('id')} is commit {deploy_commit(live)}, expected {commit}"
+        return (
+            f"Render's live deploy {live.get('id')} is commit {deploy_commit(live)}, "
+            f"expected {commit}"
+        )
     app = {}
     for url in _service_urls(config):
         identity = app_identity(probe(url), config)
@@ -830,7 +850,7 @@ def _safe_job(job: dict[str, Any]) -> dict[str, Any]:
 def _job_status(job: dict[str, Any]) -> str:
     status = str(job.get("status") or "")
     if status not in JOB_STATUSES:
-        raise OpsError(f"refusing unknown one-off job status {status!r}")
+        raise OpsError(f"refusing unknown one-off job status {status!r} of {job.get('id')}")
     return status
 
 
@@ -859,6 +879,23 @@ def job_log_summary(
     raise OpsError(f"job log has more than {JOB_LOG_MAX_PAGES} pages")
 
 
+def _api_failure(exc: RenderAPIError | RenderAnswerLost) -> dict[str, Any]:
+    """What a failed Render API call can say safely: its status, or the transport error."""
+    if isinstance(exc, RenderAPIError):
+        return {"http_status": exc.status}
+    return {"error": exc.error}
+
+
+def _read_job(client: RenderClient, config: ProductionConfig, job_id: str) -> dict[str, Any] | None:
+    """The job as Render shows it now, or None when this read failed and may be retried."""
+    try:
+        job = client.job(config.service_id, job_id)
+    except (RenderAPIError, RenderAnswerLost):
+        return None
+    _job_status(job)
+    return job
+
+
 def run_job(
     client: RenderClient,
     config: ProductionConfig,
@@ -872,11 +909,20 @@ def run_job(
     """Start a one-off job on the pinned service, follow it to a terminal status, and
     count its log.
 
+    The job is created once and never retried: a duplicate job on the production
+    service is worse than a stop. A create Render rejects (4xx) is
+    ``refused_at_create``; one whose answer is lost (5xx, timeout, connection) is
+    ``create_indeterminate``, and the operator lists the service's jobs before trying
+    again. A failed status read is retried within the job's window.
+
     A job still pending or running at the timeout is canceled, so it cannot start
-    later on its own, and read back until Render shows it terminal. The outcome is
-    the job's terminal status, ``refused_at_create``, ``pending_at_timeout`` or
-    ``running_at_timeout`` (canceled and confirmed), or ``cancel_unconfirmed`` when
-    Render has not shown the job terminal within the cancellation budget."""
+    later on its own, and read back until Render shows it terminal: the outcome is
+    then ``pending_at_timeout``, ``running_at_timeout`` or, when no read ever
+    showed its status, ``unobserved_at_timeout``. If no read shows it
+    terminal within the cancellation budget, the outcome is ``cancel_unconfirmed``
+    with the job's ID and last observed status. Otherwise the outcome is the job's
+    terminal status. A log summary that cannot be read is reported unavailable;
+    it never costs the job's result."""
     service = client.service(config.service_id)
     validate_service(service, config, suspended=None)
     owner_id = service.get("ownerId")
@@ -892,43 +938,99 @@ def run_job(
     try:
         created = client.create_job(config.service_id, command)
     except RenderAPIError as exc:
-        return {
-            **result,
-            "outcome": "refused_at_create",
-            "refusal": {"http_status": exc.status},
-            "log": {"lines": 0, "first_at": None, "last_at": None},
-        }
+        if 400 <= exc.status < 500:
+            return {
+                **result,
+                "outcome": "refused_at_create",
+                "refusal": {"http_status": exc.status},
+                "log": {"lines": 0, "first_at": None, "last_at": None},
+            }
+        return {**result, **_indeterminate_create(config, _api_failure(exc))}
+    except RenderAnswerLost as exc:
+        return {**result, **_indeterminate_create(config, _api_failure(exc))}
     job_id = str(created.get("id") or "")
     if not JOB_RE.fullmatch(job_id):
-        raise OpsError("Render created a job with an invalid job ID")
+        return {**result, **_indeterminate_create(config, {"error": "invalid job ID in the answer"})}
     if created.get("startCommand") != command:
-        raise OpsError("Render created a job for a different command")
+        raise OpsError(f"Render created job {job_id} for a different command; cancel it")
+    # Render's create answer need not carry a status; until a read shows one, the
+    # job's status is unobserved.
+    job = created
+    if job.get("status") is not None:
+        _job_status(job)
     deadline = time.monotonic() + timeout_seconds
+    cancel: dict[str, Any] | None = None
     while True:
-        job = client.job(config.service_id, job_id)
-        status = _job_status(job)
+        observed = _read_job(client, config, job_id)
+        if observed is not None:
+            job = observed
+        status = str(job.get("status") or "unobserved")
         if status in JOB_TERMINAL_STATUSES:
             outcome = status
             break
         if time.monotonic() >= deadline:
-            outcome = f"{status}_at_timeout"
-            client.cancel_job(config.service_id, job_id)
-            cancel_deadline = time.monotonic() + cancel_timeout_seconds
-            while True:
-                job = client.job(config.service_id, job_id)
-                if _job_status(job) in JOB_TERMINAL_STATUSES:
-                    break
-                if time.monotonic() >= cancel_deadline:
-                    outcome = "cancel_unconfirmed"
-                    break
-                sleep(interval_seconds)
+            outcome, cancel, job = _cancel(
+                client, config, job, status,
+                cancel_timeout_seconds=cancel_timeout_seconds,
+                interval_seconds=interval_seconds, sleep=sleep,
+            )
             break
         sleep(interval_seconds)
     ran = {"succeeded", "failed", "running_at_timeout", "cancel_unconfirmed"}
     attempts = JOB_LOG_ATTEMPTS if outcome in ran else 1
+    log: dict[str, Any] = {}
     for attempt in range(attempts):
-        log = job_log_summary(client, owner_id, job_id, start_time=log_start)
+        try:
+            log = job_log_summary(client, owner_id, job_id, start_time=log_start)
+        except (RenderAPIError, RenderAnswerLost) as exc:
+            log = {"unavailable": _api_failure(exc)}
+            break
         if log["lines"] or attempt == attempts - 1:
             break
         sleep(interval_seconds)
-    return {**result, "outcome": outcome, "job": _safe_job(job), "log": log}
+    answer = {**result, "outcome": outcome, "job": _safe_job(job), "log": log}
+    if cancel is not None:
+        answer["cancel"] = cancel
+    return answer
+
+
+def _indeterminate_create(config: ProductionConfig, failure: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "outcome": "create_indeterminate",
+        "create": failure,
+        "next_step": (
+            "Render may have created the job. Do not run it again until you list the "
+            f"service's jobs (GET /services/{config.service_id}/jobs) and find none."
+        ),
+        "log": {"lines": 0, "first_at": None, "last_at": None},
+    }
+
+
+def _cancel(
+    client: RenderClient,
+    config: ProductionConfig,
+    job: dict[str, Any],
+    status: str,
+    *,
+    cancel_timeout_seconds: float,
+    interval_seconds: float,
+    sleep: Callable[[float], None],
+) -> tuple[str, dict[str, Any], dict[str, Any]]:
+    """Cancel a job still waiting at the timeout, and read it back until Render shows
+    it terminal. A failed cancel request is still read back: it may have landed."""
+    job_id = str(job["id"])
+    request: Any = "sent"
+    try:
+        client.cancel_job(config.service_id, job_id)
+    except (RenderAPIError, RenderAnswerLost) as exc:
+        request = _api_failure(exc)
+    cancel_deadline = time.monotonic() + cancel_timeout_seconds
+    while True:
+        observed = _read_job(client, config, job_id)
+        if observed is not None:
+            job = observed
+            if str(job.get("status")) in JOB_TERMINAL_STATUSES:
+                return f"{status}_at_timeout", {"request": request, "confirmed": True}, job
+        if time.monotonic() >= cancel_deadline:
+            return "cancel_unconfirmed", {"request": request, "confirmed": False}, job
+        sleep(interval_seconds)

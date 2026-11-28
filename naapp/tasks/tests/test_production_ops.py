@@ -7,6 +7,8 @@ import pytest
 from aweb_naapp.ops.jobs import JobAllowlist
 from aweb_naapp.ops.render import OpsError, ProductionConfig, canonical_git_repo
 
+from aweb_tasks.board_move import move
+
 _TASKS_ROOT = Path(__file__).resolve().parents[1]
 _REPO_ROOT = _TASKS_ROOT.parents[1]
 _MANIFEST = _TASKS_ROOT / "ops" / "render-production.json"
@@ -88,3 +90,72 @@ def test_the_list_live_job_refuses_anything_but_one_installation_uuid(args: dict
 
     with pytest.raises(OpsError):
         allowlist.argv("board-move-list-live", args)
+
+
+# The list-live entry's receipts, fed the lines list-live itself emits.
+
+_LIST_LIVE_RECEIPTS = [
+    "platform roles: none",
+    "platform roles: {roles:role_list}",
+    "sha256 {sha256:sha256} bytes {bytes:uint} lines {lines:uint}",
+    "refused: {code:code}|{principal:role_or_empty}|{role:role_or_empty}|{object:object}",
+]
+
+
+def _list_live():
+    allowlist = JobAllowlist.load(_TASKS_ROOT / "ops" / "one-off-jobs.json")
+    return allowlist.job("board-move-list-live", {"installation_id": "0b5e8a4c-6a1f-4d2e-9c3b-7f8e1d2a3b4c"})
+
+
+def _printed(job, line: str):
+    """What prod-job prints for ``line``: the first template that matches it whole."""
+    for receipt in job.receipts:
+        fields = receipt.match(line)
+        if fields is not None:
+            return receipt.template, fields
+    return None
+
+
+def test_the_list_live_entry_prints_its_reviewed_receipts_and_completes_on_digest_or_refusal() -> None:
+    job = _list_live()
+
+    assert [receipt.template for receipt in job.receipts] == _LIST_LIVE_RECEIPTS
+    assert job.completes == tuple(_LIST_LIVE_RECEIPTS[2:])
+
+
+def test_the_list_live_entry_parses_the_lines_list_live_emits() -> None:
+    job = _list_live()
+    listing = b"first row\nsecond row\n"
+    # The same formats list-live prints (board_move/__main__.py): the roles line,
+    # move.digest_line, and one "refused: " + Refusal.line() per refusal.
+    roles = ("app_owner", "reader-2")
+    refusals = [
+        move.Refusal("lock_not_held", "app_role", None, "maintained.analysed"),
+        move.Refusal("writer_owns_object", "app_role", "app_role", '"Odd Name"'),
+        move.Refusal("grant_scope", None, None, "f(integer, text)"),
+    ]
+
+    assert _printed(job, f"platform roles: {', '.join(()) or 'none'}") == (_LIST_LIVE_RECEIPTS[0], {})
+    assert _printed(job, f"platform roles: {', '.join(roles) or 'none'}") == (
+        _LIST_LIVE_RECEIPTS[1], {"roles": list(roles)},
+    )
+    assert _printed(job, move.digest_line(listing)) == (
+        _LIST_LIVE_RECEIPTS[2],
+        {"sha256": move.listing_digest(listing), "bytes": len(listing), "lines": 2},
+    )
+    for refusal in refusals:
+        template, fields = _printed(job, f"refused: {refusal.line()}")
+        assert template == _LIST_LIVE_RECEIPTS[3]
+        assert fields == {
+            "code": refusal.code, "principal": refusal.principal or "", "role": refusal.role or "",
+            "object": refusal.object or "",
+        }
+
+
+@pytest.mark.parametrize("line", [
+    "refused: the installation is not exported",
+    "Traceback (most recent call last):",
+    "refused: lock_not_held|role with space||x",
+])
+def test_the_list_live_entry_never_prints_other_lines(line: str) -> None:
+    assert _printed(_list_live(), line) is None

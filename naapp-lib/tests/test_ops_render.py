@@ -1048,10 +1048,10 @@ def test_the_allowlist_file_refuses_an_entry_that_is_not_a_typed_argv(tmp_path: 
 # Running a one-off job.
 
 
-def _run_job(client, config, argv=HELP_ARGV, **kwargs):
+def _run_job(client, config, argv=HELP_ARGV, receipts=(), **kwargs):
     kwargs.setdefault("timeout_seconds", 10)
     kwargs.setdefault("interval_seconds", 0)
-    return jobs.run_job(client, config, argv, **kwargs)
+    return jobs.run_job(client, config, jobs.ListedJob(list(argv), tuple(receipts)), **kwargs)
 
 
 def test_a_job_runs_to_its_terminal_status_and_returns_its_log(fake) -> None:
@@ -1068,6 +1068,7 @@ def test_a_job_runs_to_its_terminal_status_and_returns_its_log(fake) -> None:
     assert result["job"]["status"] == "succeeded"
     assert result["log"] == {
         "lines": 1, "first_at": "2026-11-28T10:00:00Z", "last_at": "2026-11-28T10:00:00Z", "truncated": False,
+        "receipts": [],
     }
 
 
@@ -1091,7 +1092,7 @@ def test_a_job_refused_at_create_is_recorded_with_render_s_answer(fake) -> None:
     assert result["outcome"] == "refused_at_create"
     assert result["refusal"] == {"http_status": 400}
     assert "job" not in result
-    assert result["log"] == {"lines": 0, "first_at": None, "last_at": None, "truncated": False}
+    assert result["log"] == {"lines": 0, "first_at": None, "last_at": None, "truncated": False, "receipts": []}
 
 
 def test_a_job_that_stays_pending_is_canceled_at_the_timeout(fake) -> None:
@@ -1401,7 +1402,7 @@ def test_a_failed_log_read_keeps_the_job_s_result(fake) -> None:
 
     assert result["outcome"] == "succeeded"
     assert result["job"]["id"] == JOB_ID
-    assert result["log"] == {"unavailable": {"http_status": 503}, "lines_before": 0}
+    assert result["log"] == {"unavailable": {"http_status": 503}, "lines_before": 0, "receipts_before": []}
 
 
 def test_a_create_whose_answer_is_lost_is_indeterminate_and_never_retried(fake) -> None:
@@ -1625,7 +1626,7 @@ def test_a_log_longer_than_the_page_cap_is_counted_as_truncated_and_keeps_the_ou
     assert result["job"]["id"] == JOB_ID
     assert result["log"] == {
         "lines": jobs.JOB_LOG_MAX_PAGES, "first_at": "2026-11-28T10:00:01Z", "last_at": "2026-11-28T10:00:01Z",
-        "truncated": True,
+        "truncated": True, "receipts": [],
     }
     assert SECRET not in json.dumps(result)
 
@@ -2420,6 +2421,169 @@ def test_a_suspended_rollback_sets_aside_a_read_naming_another_deploy(fake) -> N
     assert result["discarded_reads"]["count"] == 2
 
 
+# Receipt lines (naapps 28d1dd44, 5f274e87): a listed job's reviewed templates decide
+# which log lines print, parsed into typed fields; every other line is only counted.
+
+LIST_LIVE_RECEIPTS = [
+    "platform roles: none",
+    "platform roles: {roles:role_list}",
+    "sha256 {sha256:sha256} bytes {bytes:uint} lines {lines:uint}",
+    "refused: {code:code}|{principal:role_or_empty}|{role:role_or_empty}|{object:object}",
+]
+DIGEST = "d" * 64
+
+
+def _receipt_jobs(tmp_path: Path, receipts: Any = None) -> Path:
+    return _jobs(tmp_path, {
+        "board-move-help": HELP_ARGV,
+        "fixture-list-live": {
+            "argv": ["python", "-m", "fixture", "list-live", "--installation-id", {"slot": "installation_id", "type": "uuid"}],
+            "receipts": LIST_LIVE_RECEIPTS if receipts is None else receipts,
+        },
+    })
+
+
+def test_a_listed_job_may_declare_receipt_templates(tmp_path: Path) -> None:
+    allowlist = JobAllowlist.load(_receipt_jobs(tmp_path))
+
+    job = allowlist.job("fixture-list-live", {"installation_id": INSTALLATION})
+
+    assert job.argv == ["python", "-m", "fixture", "list-live", "--installation-id", INSTALLATION]
+    assert [receipt.template for receipt in job.receipts] == LIST_LIVE_RECEIPTS
+    assert allowlist.job("board-move-help", {}).receipts == ()
+
+
+@pytest.mark.parametrize(
+    "receipts",
+    [
+        "not a list",
+        [3],
+        ["{name:unknown_type}"],
+        ["{name}"],
+        ["{Name:uint}"],
+        ["{a:uint} and {a:uint}"],
+        ["unbalanced {a:uint"],
+        ["stray } brace"],
+        [""],
+    ],
+    ids=["not-list", "not-string", "unknown-type", "untyped", "bad-name", "duplicate", "open-brace", "close-brace", "empty"],
+)
+def test_a_receipt_template_must_be_typed_whole_line_text(tmp_path: Path, receipts) -> None:
+    with pytest.raises(OpsError, match="one-off job"):
+        JobAllowlist.load(_receipt_jobs(tmp_path, receipts))
+
+
+def test_an_entry_object_takes_exactly_argv_and_receipts(tmp_path: Path) -> None:
+    with pytest.raises(OpsError, match="one-off job"):
+        JobAllowlist.load(_jobs(tmp_path, {"x": {"argv": HELP_ARGV, "receipts": [], "extra": 1}}))
+
+
+LOG_LINES = [
+    "platform roles: none",
+    "platform roles: app_owner, reader-2",
+    f"sha256 {DIGEST} bytes 1204 lines 7",
+    "refused: lock_not_held|app_role||maintained.analysed",
+    'refused: writer_owns_object|app_role|app_role|"Odd Name"',
+    "refused: grant_scope|||f(integer, text)",
+    # Lines that must never print: free-text refusals, tracebacks, secrets, near misses.
+    "refused: the installation is not exported",
+    "Traceback (most recent call last):",
+    f"TASKS_DATABASE_URL=postgres://u:{SECRET}@db/tasks",
+    f"sha256 {DIGEST[:63]} bytes 1204 lines 7",
+    f"sha256 {DIGEST} bytes 1204 lines 7 trailing",
+    f"sha256 {DIGEST} bytes -1 lines 7",
+    "platform roles: app_owner,reader",
+    f"refused: lock_not_held|app_role|x|y|{SECRET}",
+    f"refused: Lock|app_role||{SECRET}",
+    f"refused: code|{SECRET} has space||obj",
+]
+
+
+def test_only_lines_that_match_a_template_print_parsed_and_in_order(fake) -> None:
+    state, config, client = _ready(fake)
+    state.job_logs = LOG_LINES
+    receipts = jobs.compile_receipts("fixture", LIST_LIVE_RECEIPTS)
+
+    result = _run_job(client, config, receipts=receipts)
+
+    assert result["outcome"] == "succeeded"
+    assert result["log"]["lines"] == len(LOG_LINES)
+    assert result["log"]["receipts"] == [
+        {"template": "platform roles: none", "fields": {}},
+        {"template": "platform roles: {roles:role_list}", "fields": {"roles": ["app_owner", "reader-2"]}},
+        {"template": LIST_LIVE_RECEIPTS[2], "fields": {"sha256": DIGEST, "bytes": 1204, "lines": 7}},
+        {"template": LIST_LIVE_RECEIPTS[3], "fields": {"code": "lock_not_held", "principal": "app_role", "role": "", "object": "maintained.analysed"}},
+        {"template": LIST_LIVE_RECEIPTS[3], "fields": {"code": "writer_owns_object", "principal": "app_role", "role": "app_role", "object": '"Odd Name"'}},
+        {"template": LIST_LIVE_RECEIPTS[3], "fields": {"code": "grant_scope", "principal": "", "role": "", "object": "f(integer, text)"}},
+    ]
+    printed = json.dumps(result)
+    assert SECRET not in printed
+    assert "Traceback" not in printed and "not exported" not in printed and "trailing" not in printed
+
+
+def test_a_job_without_templates_prints_no_lines(fake) -> None:
+    state, config, client = _ready(fake)
+    state.job_logs = LOG_LINES
+
+    result = _run_job(client, config)
+
+    assert result["log"]["receipts"] == []
+    assert DIGEST not in json.dumps(result)
+
+
+def test_receipts_are_read_across_log_pages_in_order(fake) -> None:
+    state, config, client = _ready(fake)
+    state.job_logs = [f"sha256 {DIGEST} bytes {n} lines 1" for n in range(4)]
+    state.log_pages = 2
+    receipts = jobs.compile_receipts("fixture", LIST_LIVE_RECEIPTS)
+
+    result = _run_job(client, config, receipts=receipts)
+
+    assert sorted(receipt["fields"]["bytes"] for receipt in result["log"]["receipts"]) == [0, 1, 2, 3]
+
+
+def test_receipts_read_before_an_unreadable_page_are_kept(fake) -> None:
+    state, config, client = _ready(fake)
+    # The fake's two pages take alternate lines: page one is lines 0 and 2.
+    state.job_logs = [f"sha256 {DIGEST} bytes 1 lines 1", "x", "y", f"sha256 {DIGEST} bytes 3 lines 1"]
+    state.log_pages = 2
+    pages = [0]
+
+    def second_page_unavailable(method, path, sent):
+        # Every read's second page fails, so no read is ever whole.
+        if method == "GET" and path.startswith("/v1/logs?"):
+            pages[0] += 1
+            if pages[0] % 2 == 0:
+                return 503, {}
+        return sent
+
+    _rewrite(state, second_page_unavailable)
+    receipts = jobs.compile_receipts("fixture", LIST_LIVE_RECEIPTS)
+
+    result = _run_job(client, config, receipts=receipts)
+
+    assert result["outcome"] == "succeeded"
+    assert result["log"]["unavailable"] == {"http_status": 503}
+    assert [receipt["fields"]["bytes"] for receipt in result["log"]["receipts_before"]] == [1]
+
+
+def test_a_message_with_a_trailing_newline_still_matches_and_an_embedded_one_does_not(fake) -> None:
+    state, config, client = _ready(fake)
+    state.job_logs = ["platform roles: none\n", "platform roles: none\nplatform roles: x"]
+    receipts = jobs.compile_receipts("fixture", LIST_LIVE_RECEIPTS)
+
+    result = _run_job(client, config, receipts=receipts)
+
+    assert result["log"]["receipts"] == [{"template": "platform roles: none", "fields": {}}]
+
+
+def test_the_job_result_says_render_exposes_no_exit_code(fake) -> None:
+    state, config, client = _ready(fake)
+
+    result = _run_job(client, config)
+
+    assert result["exit_code"] is None
+
 # naapp#80 review round 1: the tip is read from the remote in one step; the
 # suspended rollback decides only on a bound read of the created deploy.
 
@@ -2499,3 +2663,145 @@ def test_a_live_read_without_a_commit_stays_unconfirmed(fake) -> None:
 
     assert result["outcome"] == "rollback_unconfirmed"
     assert sum(1 for path, _ in state.posts() if path.endswith("/rollback")) == 1
+
+
+# naapp#81 review round 1: an entry may declare which receipts complete its result,
+# and prod-job keeps reading the log until one appears.
+
+DIGEST_LINE = f"sha256 {DIGEST} bytes 1204 lines 7"
+
+
+def test_an_entry_may_declare_which_receipts_complete_it(tmp_path: Path) -> None:
+    path = _jobs(tmp_path, {"fixture": {
+        "argv": HELP_ARGV, "receipts": LIST_LIVE_RECEIPTS, "completes": LIST_LIVE_RECEIPTS[2:],
+    }})
+
+    job = JobAllowlist.load(path).job("fixture", {})
+
+    assert job.completes == tuple(LIST_LIVE_RECEIPTS[2:])
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        {"argv": HELP_ARGV, "receipts": LIST_LIVE_RECEIPTS[:1], "completes": ["not a listed template"]},
+        {"argv": HELP_ARGV, "receipts": LIST_LIVE_RECEIPTS, "completes": "x"},
+        {"argv": HELP_ARGV, "completes": []},
+    ],
+    ids=["not-a-receipt", "not-a-list", "without-receipts"],
+)
+def test_completing_receipts_must_be_listed_receipts(tmp_path: Path, entry) -> None:
+    with pytest.raises(OpsError, match="one-off job"):
+        JobAllowlist.load(_jobs(tmp_path, {"fixture": entry}))
+
+
+def _completing(receipts=LIST_LIVE_RECEIPTS, completes=LIST_LIVE_RECEIPTS[2:]):
+    return jobs.ListedJob(HELP_ARGV, jobs.compile_receipts("fixture", receipts), tuple(completes))
+
+
+def _log_grows(state: FakeRender, reads_before_rest: int, first: list[str], rest: list[str]) -> None:
+    """The log Render serves: ``first`` alone for the first reads, then ``first + rest``."""
+    reads = [0]
+
+    def rewrite(method, path, sent):
+        if method == "GET" and path.startswith("/v1/logs?"):
+            reads[0] += 1
+            lines = first if reads[0] <= reads_before_rest else first + rest
+            return 200, {
+                "hasMore": False, "nextStartTime": None, "nextEndTime": None,
+                "logs": [{"id": f"l{n}", "message": line, "timestamp": "2026-11-28T10:00:01Z", "labels": []}
+                         for n, line in enumerate(lines)],
+            }
+        return sent
+
+    _rewrite(state, rewrite)
+
+
+def test_prod_job_keeps_reading_until_a_completing_receipt_appears(fake) -> None:
+    state, config, client = _ready(fake)
+    _log_grows(state, 1, ["platform roles: none"], [DIGEST_LINE])
+
+    result = jobs.run_job(client, config, _completing(), timeout_seconds=10, interval_seconds=0)
+
+    assert result["outcome"] == "succeeded"
+    assert [receipt["template"] for receipt in result["log"]["receipts"]] == LIST_LIVE_RECEIPTS[:1] + LIST_LIVE_RECEIPTS[2:3]
+
+
+def test_a_refusal_line_completes_the_result(fake) -> None:
+    state, config, client = _ready(fake)
+    state.job_statuses = ["pending", "running", "failed"]
+    _log_grows(state, 2, ["platform roles: none"], ["refused: lock_not_held|app_role||maintained.analysed"])
+
+    result = jobs.run_job(client, config, _completing(), timeout_seconds=10, interval_seconds=0)
+
+    assert result["outcome"] == "failed"
+    assert result["log"]["receipts"][-1]["fields"]["code"] == "lock_not_held"
+
+
+def test_a_platform_roles_line_alone_never_completes(fake) -> None:
+    state, config, client = _ready(fake)
+    _log_grows(state, 10_000, ["platform roles: none"], [])
+
+    result = jobs.run_job(client, config, _completing(), timeout_seconds=10, interval_seconds=0)
+
+    assert result["outcome"] == "receipts_incomplete"
+    assert result["job"]["status"] == "succeeded"
+    assert [receipt["template"] for receipt in result["log"]["receipts"]] == LIST_LIVE_RECEIPTS[:1]
+    assert ops_cli.exit_status(result) == 3
+
+
+def test_an_entry_without_completing_receipts_stops_at_the_first_lines(fake) -> None:
+    state, config, client = _ready(fake)
+    _log_grows(state, 1, ["platform roles: none"], [DIGEST_LINE])
+
+    result = jobs.run_job(client, config, _completing(completes=()), timeout_seconds=10, interval_seconds=0)
+
+    assert result["outcome"] == "succeeded"
+    assert [receipt["template"] for receipt in result["log"]["receipts"]] == LIST_LIVE_RECEIPTS[:1]
+
+
+# naapp#81 review round 2: a transient unreadable log read stays inside the budget.
+
+
+def _log_sequence(state: FakeRender, answers: list) -> None:
+    """Each log read gets the next answer: a list of lines, or an HTTP status."""
+    reads = [0]
+
+    def rewrite(method, path, sent):
+        if method == "GET" and path.startswith("/v1/logs?"):
+            answer = answers[min(reads[0], len(answers) - 1)]
+            reads[0] += 1
+            if isinstance(answer, int):
+                return answer, {}
+            return 200, {
+                "hasMore": False, "nextStartTime": None, "nextEndTime": None,
+                "logs": [{"id": f"l{n}", "message": line, "timestamp": "2026-11-28T10:00:01Z", "labels": []}
+                         for n, line in enumerate(answer)],
+            }
+        return sent
+
+    _rewrite(state, rewrite)
+
+
+def test_a_transient_log_read_failure_is_retried_and_completes(fake) -> None:
+    state, config, client = _ready(fake)
+    _log_sequence(state, [["platform roles: none"], 503, ["platform roles: none", DIGEST_LINE]])
+
+    result = jobs.run_job(client, config, _completing(), timeout_seconds=10, interval_seconds=0)
+
+    assert result["outcome"] == "succeeded"
+    assert [receipt["template"] for receipt in result["log"]["receipts"]] == [
+        LIST_LIVE_RECEIPTS[0], LIST_LIVE_RECEIPTS[2],
+    ]
+    assert _creates(state) == 1
+
+
+def test_an_unreadable_last_read_keeps_the_earlier_receipts(fake) -> None:
+    state, config, client = _ready(fake)
+    _log_sequence(state, [["platform roles: none"], 503])
+
+    result = jobs.run_job(client, config, _completing(), timeout_seconds=10, interval_seconds=0)
+
+    assert result["outcome"] == "receipts_incomplete"
+    assert [receipt["template"] for receipt in result["log"]["receipts"]] == [LIST_LIVE_RECEIPTS[0]]
+    assert result["log"]["last_read"] == {"unavailable": {"http_status": 503}}

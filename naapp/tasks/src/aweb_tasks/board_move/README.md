@@ -140,7 +140,7 @@ Then grant `tasks.write` and `tasks.override`; our agents switch to `aw tasks`.
 
 **The rollback boundary is the app's first write after opening.** To roll back before it, in this order:
 
-1. **Suspend the Tasks service** with `aweb_naapp.ops prod-suspend`. That target depends on its own task and doesn't exist yet: no ad hoc call stands in for it. Nothing new is admitted, and every admitted request's transaction ends, committed or rolled back.
+1. **Suspend the Tasks service** with `make prod-suspend`, from `naapp/tasks`. Like every production target that changes the service, it needs `APPLY=1` and `CONFIRM_SERVICE_ID` (see the Makefile). Nothing new is admitted, and every admitted request's transaction ends, committed or rolled back.
 2. **Set the installation's grant back to `tasks.read` only.**
 3. **Stay suspended for at least 60 seconds after step 2.** A process judges scopes against the grant answer it last read, and reuses an answer for at most 60 seconds. That bound is aweb's `get_app_grant_max_age_seconds` (aweb `config.py`): 60 by default, and the server refuses values outside 1..60. The installation fence row holds no scopes.
    - This step does not rely on what Render does on resume.
@@ -170,29 +170,32 @@ Then grant `tasks.write` and `tasks.override`; our agents switch to `aw tasks`.
    - **How long the locks are held,** once taken, is the time of the check and the listing. That is apart from the wait to take them.
      - On tasks-db, before JIT was turned off, the check held the locks for about 36 s a run.
      - A read-only EXPLAIN of `writer_authority.sql` then spent 36.1 s of its 36.5 s compiling the plan (JIT), and the read-only preflight without JIT took 318 ms. So the check's transaction runs with JIT off.
-     - The hold with JIT off is the next rehearsal's to measure.
+     - With JIT off, the rehearsal's runs held them 578 ms (R1) and 553 ms (R3, with the service suspended), as seen from the operator's host, round trips included.
    - **A refusal** prints one `refused: code|principal|role|object` line for each reason, and the job exits with status 3. A refusal changes nothing.
    - **A superuser's session makes it refuse at random.** On Render one comes and goes in tasks-db. Refusing is right, because a superuser can write. Rerun the whole command while the hold of steps 1 to 3 remains in effect.
    - **The installation id is taken from the approved listing, not from the grant.** Every dataset row of that listing carries it, so another installation's listing can never equal the baseline. A wrong id can only fail the comparison, never pass it.
-   - **Where it runs:** as a job only once aweb-adzd.8 has observed that Render runs a one-off job on a suspended service. Until then, and before cutover, the operator runs the same check on the Tasks database itself:
+   - **Where it runs.** A one-off job does run on a suspended service: rehearsal R3 observed one (job-dc5hagou). `ops/one-off-jobs.json` lists this one, as `board-move-list-live`, with the installation id as its one argument, typed as a UUID. But `make prod-job` prints nothing a job writes to its log yet, so the job's lines can't be read through it.
+     - Until they can, the operator runs the same check on the Tasks database itself:
 
-         PGOPTIONS='-c search_path=<TASKS_DB_SCHEMA>' psql "service=tasks" -X -At -v ON_ERROR_STOP=1 -c 'BEGIN' \
-           -f naapp/tasks/src/aweb_tasks/board_move/lock.sql \
-           -f naapp/tasks/src/aweb_tasks/board_move/writer_authority.sql \
-           -f naapp/tasks/src/aweb_tasks/board_move/sessions.sql -c 'ROLLBACK'
+           PGOPTIONS='-c search_path=<TASKS_DB_SCHEMA>' psql "service=tasks" -X -At -v ON_ERROR_STOP=1 -c 'BEGIN' \
+             -f naapp/tasks/src/aweb_tasks/board_move/lock.sql \
+             -f naapp/tasks/src/aweb_tasks/board_move/writer_authority.sql \
+             -f naapp/tasks/src/aweb_tasks/board_move/sessions.sql -c 'ROLLBACK'
 
      - A pass prints `BEGIN`, `SET`, `SET`, `DO` and `ROLLBACK`, and nothing else.
      - A refusal prints one `code|principal|role|object` line for each reason, before `ROLLBACK`.
      - A lock timeout stops it with an error instead, and exit status 3.
      - To name platform roles, add `-c board_move.platform_roles=<name,...>` to PGOPTIONS.
-     - It must be shown to refuse while another session is connected to the database, and to pass without one. The listing itself still needs the job.
+     - It must be shown to refuse while another session is connected to the database, and to pass without one.
+     - It checks, but doesn't list. The digest line to compare comes only from list-live, so step 4's comparison waits until prod-job can print the job's lines.
 5. **Return the agents to the old board,** which is untouched.
-6. **Resume** with `aweb_naapp.ops prod-resume`, which also waits on its own task. Then check:
-   - `/live` answers;
-   - the build SHA is this commit;
+6. **Resume** with `make prod-resume`, which also needs `APPLY=1` and `CONFIRM_SERVICE_ID`. Then check:
+   - `/live` answers, and which build SHA it reports;
    - one probe write (`aw tasks create`) is refused with `scope_denied`.
 
    The installation stays read-only.
+   - **Resume doesn't restore the suspended build.** In rehearsal R3, `prod-resume` built a new deploy from the branch tip (dep-dc5haqki at 546598cd), not the suspended 09ebfb89, with autoDeploy off.
+   - Which build must be live after resume, and how that is ensured, is pending a fix proposed for the ops tool: a precondition, or pinned images.
 
 ## The write-authority preflight
 

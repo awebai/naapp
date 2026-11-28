@@ -122,13 +122,22 @@ REF = "journey-0123456789ab"
 PROFILE = f"{PUBLIC}/v1/profiles/{REF}"
 
 
+def summary(**changes: str) -> dict[str, str]:
+    """The shelf summary Library answers for the journey's throwaway profile."""
+    value = {"profile_ref": REF, "version": journey.THROWAWAY_VERSION,
+             "digest": journey.throwaway_digest(REF)}
+    value.update(changes)
+    return value
+
+
 def round_trip(**overrides: journey.Answer) -> dict[tuple[str, str, str], journey.Answer]:
     answers = {
-        ("member", "POST", f"{PUBLIC}/v1/profiles"): ok({"profile_ref": REF}),
-        ("member", "GET", PROFILE): ok({"profile_ref": REF}),
+        ("member", "POST", f"{PUBLIC}/v1/profiles"): ok(summary()),
+        ("member", "GET", PROFILE): ok(summary()),
         ("member", "DELETE", PROFILE): ok({"deleted": True}),
     }
-    keys = {"create": ("member", "POST", f"{PUBLIC}/v1/profiles"), "delete": ("member", "DELETE", PROFILE)}
+    keys = {"create": ("member", "POST", f"{PUBLIC}/v1/profiles"), "delete": ("member", "DELETE", PROFILE),
+            "read": ("member", "GET", PROFILE)}
     for key, answer in overrides.items():
         answers[keys[key]] = answer
     return answers
@@ -249,14 +258,134 @@ def test_the_journey_proves_the_materialize_predicates_and_reports_its_own_check
     ("argv", "message"),
     [
         (["after-repin", "--source-home", "relative", "--aw", "/bin/sh"], "absolute"),
-        (["after-repin", "--source-home", "/tmp", "--aw", "/nonexistent/aw"], "no aw"),
-        (["after-repin", "--source-home", "/tmp", "--aw", "/bin/sh",
+        (["after-repin", "--source-home", "{workspace}", "--aw", "/nonexistent/aw"], "no aw"),
+        (["after-repin", "--source-home", "{workspace}", "--aw", "{aw}",
           "--expected-profile-ref", "developer", "--expected-profile-version", "0.1.8",
           "--expected-profile-digest", "latest"], "sha256"),
     ],
 )
-def test_the_journey_refuses_unusable_inputs_before_any_request(argv, message, monkeypatch, capsys) -> None:
+def test_the_journey_refuses_unusable_inputs_before_any_request(argv, message, tmp_path, monkeypatch, capsys) -> None:
+    workspace = tmp_path / "member"
+    (workspace / ".aw").mkdir(parents=True)
+    aw = tmp_path / "aw"
+    aw.write_text("#!/bin/sh\necho 'aw 1.0.0'\n")
+    aw.chmod(0o755)
+    argv = [item.format(workspace=workspace, aw=aw) for item in argv]
     monkeypatch.setattr(journey.sys, "argv", ["library_member_journey.py", *argv])
     monkeypatch.setattr(journey, "MemberRequests", None)  # any request would fail loudly
+    assert journey.main() == 2
+    assert message in capsys.readouterr().err
+
+
+
+class DroppedReply(Recorded):
+    """A Library that commits the create and then loses its reply: the profile
+    exists, the member sees a 502 or no status at all."""
+
+    def __init__(self, *, lost: str, lookup: journey.Answer | None = None) -> None:
+        super().__init__({})
+        self.lost = lost
+        self.lookup = lookup
+        self.stored = False
+
+    def member(self, method, url, *, body=None, via_origin=False):
+        self.sent.append(("member", method, url, body))
+        if method == "POST":
+            self.stored = True  # the mutation commits
+            if self.lost == "no-status":
+                raise journey.JourneyError("aw request exited 1 with no HTTP status")
+            return journey.Answer(502, b"Bad Gateway")
+        if method == "GET":
+            if self.lookup is not None:
+                return self.lookup
+            return ok(summary()) if self.stored else refused(404, "not_found")
+        if method == "DELETE":
+            self.stored = False
+            return ok({"deleted": True})
+        raise AssertionError((method, url))
+
+
+@pytest.mark.parametrize("lost", ["502", "no-status"])
+def test_an_ambiguous_publish_is_looked_up_and_its_profile_removed(lost: str) -> None:
+    library = DroppedReply(lost=lost)
+    with pytest.raises(journey.JourneyError, match="publish") as raised:
+        journey.check_publish_round_trip(library, PUBLIC, profile_ref=REF)
+    assert not library.stored, "the committed throwaway profile was left behind"
+    methods = [method for _, method, _, _ in library.sent]
+    assert methods.count("POST") == 1, "an ambiguous create is never retried"
+    assert methods == ["POST", "GET", "DELETE", "GET"]
+    assert "removed" in str(raised.value)
+
+
+def test_an_ambiguous_publish_that_wrote_nothing_reports_that_nothing_was_left() -> None:
+    library = DroppedReply(lost="502", lookup=refused(404, "not_found"))
+    with pytest.raises(journey.JourneyError, match="nothing was left"):
+        journey.check_publish_round_trip(library, PUBLIC, profile_ref=REF)
+    assert [method for _, method, _, _ in library.sent] == ["POST", "GET"]
+
+
+def test_an_ambiguous_publish_whose_lookup_is_uncertain_reports_the_ref() -> None:
+    library = DroppedReply(lost="no-status", lookup=journey.Answer(503, b"unavailable"))
+    with pytest.raises(journey.JourneyError, match=f"cleanup uncertain for {REF}") as raised:
+        journey.check_publish_round_trip(library, PUBLIC, profile_ref=REF)
+    assert "503" in str(raised.value) and "unavailable" not in str(raised.value)
+
+
+def test_a_definite_refusal_of_the_publish_needs_no_cleanup() -> None:
+    recorded = AfterDelete(round_trip(create=refused(403)))
+    with pytest.raises(journey.JourneyError, match="refused"):
+        journey.check_publish_round_trip(recorded, PUBLIC, profile_ref=REF)
+    assert [method for _, method, _, _ in recorded.sent] == ["POST"]
+
+
+@pytest.mark.parametrize(
+    "wrong",
+    [{"profile_ref": "someone-else"}, {"version": "9.9.9"}, {"digest": "sha256:" + "0" * 64}],
+)
+def test_a_read_back_of_another_profile_is_a_failure_and_is_still_cleaned_up(wrong: dict) -> None:
+    recorded = AfterDelete(round_trip(read=ok(summary(**wrong))))
+    with pytest.raises(journey.JourneyError, match="read back"):
+        journey.check_publish_round_trip(recorded, PUBLIC, profile_ref=REF)
+    assert [method for _, method, _, _ in recorded.sent][-2:] == ["DELETE", "GET"]
+
+
+def test_the_throwaway_digest_is_libraries_own_profile_digest() -> None:
+    from library.digest import PROFILE_PAYLOAD_SCHEMA, payload_digest
+
+    assert journey.throwaway_digest(REF) == payload_digest(journey.throwaway_profile(REF), PROFILE_PAYLOAD_SCHEMA)
+
+
+@pytest.mark.parametrize(
+    ("setup", "message"),
+    [
+        ("no-workspace", "does not exist"),
+        ("no-aw-dir", "has no .aw"),
+        ("aw-not-executable", "cannot execute"),
+        ("bad-public-url", "https origin"),
+    ],
+)
+def test_unusable_inputs_are_refused_before_any_request(
+    setup: str, message: str, tmp_path, monkeypatch, capsys
+) -> None:
+    workspace = tmp_path / "member"
+    if setup != "no-workspace":
+        workspace.mkdir()
+    if setup not in {"no-workspace", "no-aw-dir"}:
+        (workspace / ".aw").mkdir()
+    aw = tmp_path / "aw"
+    aw.write_text("#!/bin/sh\necho 'aw 1.0.0'\n")
+    aw.chmod(0o644 if setup == "aw-not-executable" else 0o755)
+    config = {"public_url": "https://library.example", "origin_url": "https://origin.example"}
+    if setup == "bad-public-url":
+        config["public_url"] = "https://user@library.example/path"
+    monkeypatch.setattr(journey, "load_config", lambda: config)
+
+    def no_request(*args, **kwargs):
+        raise AssertionError("a request was sent before the inputs were checked")
+
+    monkeypatch.setattr(journey, "check_discovery", no_request)
+    monkeypatch.setattr(journey, "MemberRequests", no_request)
+    monkeypatch.setattr(journey.sys, "argv",
+                        ["library_member_journey.py", "before-repin", "--source-home", str(workspace), "--aw", str(aw)])
     assert journey.main() == 2
     assert message in capsys.readouterr().err

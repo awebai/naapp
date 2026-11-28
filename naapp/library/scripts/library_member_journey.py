@@ -193,36 +193,95 @@ def check_shelf_read(requests: Requests, public_url: str) -> list[str]:
     return list(AFTER_REPIN_PREDICATES[:1])
 
 
+THROWAWAY_VERSION = "0.0.1"
+
+
 def throwaway_profile(profile_ref: str) -> list[dict[str, str]]:
     content = (
-        f"id: {profile_ref}\nversion: 0.0.1\nname: Post-deploy journey\n"
+        f"id: {profile_ref}\nversion: {THROWAWAY_VERSION}\nname: Post-deploy journey\n"
         "mission: A throwaway profile the post-deploy journey creates and removes.\n"
     )
     return [{"path": "profile.yaml", "content_utf8": content,
              "sha256": "sha256:" + hashlib.sha256(content.encode("utf-8")).hexdigest()}]
 
 
-def check_publish_round_trip(requests: Requests, public_url: str, *, profile_ref: str) -> list[str]:
-    body = json.dumps({"files": throwaway_profile(profile_ref), "tags": []}).encode()
-    created = requests.member("POST", f"{public_url}/v1/profiles", body=body)
-    if created.status != 200:
-        raise JourneyError(f"a member's publish of a throwaway profile answered {created.status}")
-    profile_url = f"{public_url}/v1/profiles/{profile_ref}"
-    failure: JourneyError | None = None
+def throwaway_digest(profile_ref: str) -> str:
+    """Library's own digest of the throwaway profile, as its shelf reports it."""
+    from library.digest import PROFILE_PAYLOAD_SCHEMA, payload_digest
+
+    return payload_digest(throwaway_profile(profile_ref), PROFILE_PAYLOAD_SCHEMA)
+
+
+def _identity_problem(answer: Answer, profile_ref: str) -> str | None:
+    """Why ``answer`` is not the journey's throwaway profile, or None if it is."""
+    if answer.status != 200:
+        return f"answered {answer.status}"
     try:
-        read = requests.member("GET", profile_url)
-        if read.status != 200:
-            failure = JourneyError(f"the published throwaway profile read back {read.status}")
-    finally:
+        found = json.loads(answer.body)
+    except ValueError:
+        return "answered 200 with no JSON body"
+    expected = {"profile_ref": profile_ref, "version": THROWAWAY_VERSION,
+                "digest": throwaway_digest(profile_ref)}
+    if not isinstance(found, dict):
+        return "answered 200 with no profile"
+    wrong = sorted(field for field, value in expected.items() if found.get(field) != value)
+    return f"answered another profile (its {', '.join(wrong)} differ)" if wrong else None
+
+
+def _remove(requests: Requests, profile_url: str) -> tuple[bool, str]:
+    """Deletes the throwaway profile and confirms it is gone: whether it is, and
+    the sanitized statuses that say so."""
+    try:
         removed = requests.member("DELETE", profile_url)
         gone = requests.member("GET", profile_url)
-        if removed.status != 200 or gone.status != 404:
+    except JourneyError as exc:
+        return False, f"cleanup request failed ({exc})"
+    return (removed.status == 200 and gone.status == 404,
+            f"delete answered {removed.status} and a read after it answered {gone.status}")
+
+
+def check_publish_round_trip(requests: Requests, public_url: str, *, profile_ref: str) -> list[str]:
+    body = json.dumps({"files": throwaway_profile(profile_ref), "tags": []}).encode()
+    profile_url = f"{public_url}/v1/profiles/{profile_ref}"
+    try:
+        created: Answer | None = requests.member("POST", f"{public_url}/v1/profiles", body=body)
+    except JourneyError as exc:
+        created, lost = None, str(exc)
+    if created is not None and 400 <= created.status < 500:
+        # A definite refusal, before anything was written.
+        raise JourneyError(f"a member's publish of a throwaway profile was refused ({created.status})")
+    if created is None or created.status != 200:
+        # The create may have committed before its reply was lost: never retried,
+        # the generated ref is looked up and anything it left is removed.
+        failure = (f"a member's publish of {profile_ref} had no definite answer "
+                   f"({lost if created is None else created.status})")
+        try:
+            lookup = requests.member("GET", profile_url)
+        except JourneyError as exc:
+            raise JourneyError(f"{failure}; cleanup uncertain for {profile_ref}: lookup failed ({exc})") from None
+        if lookup.status == 404:
+            raise JourneyError(f"{failure}; the lookup found it absent, so nothing was left")
+        problem = _identity_problem(lookup, profile_ref)
+        if problem is not None:
+            raise JourneyError(f"{failure}; cleanup uncertain for {profile_ref}: its lookup {problem}")
+        gone, statuses = _remove(requests, profile_url)
+        if not gone:
+            raise JourneyError(f"{failure}; cleanup uncertain for {profile_ref}: {statuses}")
+        raise JourneyError(f"{failure}; it had been created, and was removed ({statuses})")
+    failure_text: str | None = None
+    try:
+        problem = _identity_problem(requests.member("GET", profile_url), profile_ref)
+        if problem is not None:
+            failure_text = f"the published throwaway profile {profile_ref} read back: it {problem}"
+    finally:
+        gone, statuses = _remove(requests, profile_url)
+        if not gone:
             raise JourneyError(
-                f"cleanup of the throwaway profile {profile_ref} failed: delete answered "
-                f"{removed.status} and a read after it answered {gone.status}"
-            ) from failure
-    if failure is not None:
-        raise failure
+                f"cleanup of the throwaway profile {profile_ref} failed: {statuses}"
+                + (f"; and {failure_text}" if failure_text else "")
+            )
+    if failure_text is not None:
+        raise JourneyError(failure_text)
     return list(AFTER_REPIN_PREDICATES[1:])
 
 
@@ -325,7 +384,10 @@ def load_config(path: Path = CONFIG) -> dict[str, str]:
 
 
 def aw_version(aw: Path) -> str:
-    completed = subprocess.run([str(aw), "version"], capture_output=True, text=True, check=False, timeout=30)
+    try:
+        completed = subprocess.run([str(aw), "version"], capture_output=True, text=True, check=False, timeout=30)
+    except OSError:
+        return "unknown"
     return completed.stdout.splitlines()[0] if completed.returncode == 0 and completed.stdout else "unknown"
 
 
@@ -347,14 +409,22 @@ def main() -> int:
     try:
         if args.source_home is None or not args.source_home.is_absolute():
             raise JourneyError("AW_SOURCE_HOME/--source-home must be the member workspace's absolute path")
+        if not args.source_home.is_dir():
+            raise JourneyError(f"the member workspace {args.source_home} does not exist")
+        if not (args.source_home / ".aw").is_dir():
+            raise JourneyError(f"the member workspace {args.source_home} has no .aw")
         if args.aw is None or not args.aw.is_file():
             raise JourneyError("no aw on PATH; set AW_BINARY or --aw")
+        if not os.access(args.aw, os.X_OK) or aw_version(args.aw) == "unknown":
+            raise JourneyError(f"the member's aw {args.aw} cannot execute")
         if args.phase == "after-repin":
             if not args.expected_profile_ref or not args.expected_profile_version:
                 raise JourneyError("EXPECTED_PROFILE_REF and EXPECTED_PROFILE_VERSION are required")
             if not re.fullmatch(r"sha256:[0-9a-f]{64}", args.expected_profile_digest):
                 raise JourneyError("EXPECTED_PROFILE_DIGEST must be sha256-pinned")
         config = load_config()
+        for key in ("public_url", "origin_url"):
+            gate._https_authority(config[key], label=f"ops/render-production.json {key}")
         with tempfile.TemporaryDirectory(prefix="library-member-journey-") as temporary:
             root = Path(temporary)
             requests = MemberRequests(

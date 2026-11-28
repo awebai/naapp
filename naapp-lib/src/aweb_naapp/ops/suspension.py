@@ -185,7 +185,7 @@ def resume(
     service: dict[str, Any] | None = None
     deploys: list[dict[str, Any]] | None = None
     live: dict[str, Any] | None = None
-    app: dict[str, Any] = {}
+    app: dict[str, Any] = dict.fromkeys(service_urls(config))
     deadline = time.monotonic() + timeout_seconds
     while True:
         waiting, confirmed = "the service could not be read", False
@@ -198,7 +198,10 @@ def resume(
             # observation whatever a later stage finds.
             waiting = "Render's deploy list could not be read"
             settled = _settled_live(reads, client, config)
-            app, app_waiting = _app_at(config, commit)
+            this_round, app_waiting = _app_at(config, commit)
+            # The receipt keeps each URL's last usable identity; only this round's
+            # probes decide whether the app is served.
+            app.update({url: identity for url, identity in this_round.items() if identity is not None})
             if isinstance(settled, str):
                 waiting = settled
             elif settled is not None:

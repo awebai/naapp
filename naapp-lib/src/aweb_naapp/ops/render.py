@@ -684,17 +684,17 @@ def _media_type(headers: Any) -> str:
 
 def probe(url: str) -> dict[str, Any]:
     """What ``url`` itself answers, without following redirects: its status,
-    content type and, for a 200 JSON answer, its body. A rejected answer (any
-    other status) is closed without reading its body, which the app check never
-    needs; a successful body is read inside the transport guard, so a truncated
-    answer is a transport failure, never an escape."""
+    content type and, for a 200 JSON answer, its body. Any other answer is closed
+    without reading its body, which the app check never needs; a 200 body is read
+    inside the transport guard, so a truncated answer is a transport failure,
+    never an escape."""
     request = Request(
         url, method="GET", headers={"Accept": "application/json", "User-Agent": HEALTH_USER_AGENT}
     )
     try:
         with _DIRECT.open(request, timeout=HEALTH_TIMEOUT_SECONDS) as response:
             status, content_type = response.status, _media_type(response.headers)
-            data = response.read() if content_type == "application/json" else b""
+            data = response.read() if status == 200 and content_type == "application/json" else b""
     except HTTPError as exc:
         status, content_type = exc.code, _media_type(exc.headers)
         exc.close()
@@ -702,7 +702,7 @@ def probe(url: str) -> dict[str, Any]:
     except (URLError, OSError, HTTPException) as exc:
         return {"status": None, "content_type": "", "body": None, "error": type(exc).__name__}
     body = None
-    if content_type == "application/json":
+    if status == 200 and content_type == "application/json":
         try:
             body = json.loads(data.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError):

@@ -1895,3 +1895,57 @@ def test_resume_keeps_the_last_usable_deploy_while_a_later_stage_fails(fake) -> 
     assert result["live_deploy"]["id"] == LIVE_DEPLOY
     assert "deploy list" in result["waiting_for"]
     assert result["app"][config.origin_url + "/health"] is None
+
+
+# Review round 5 (naapp#74): the last usable identity per URL; a body only on 200.
+
+
+def _two_urls(config: ProductionConfig) -> ProductionConfig:
+    """The same loopback server under a second name, so origin and public are distinct URLs."""
+    return replace(config, public_url=config.origin_url.replace("127.0.0.1", "localhost"))
+
+
+def test_resume_keeps_each_url_s_last_identity_and_needs_both_in_one_round(fake) -> None:
+    state, config, client = _ready(fake)
+    config = _two_urls(config)
+    _suspended(state)
+    requests = [0]
+
+    def alternating(method, path, sent):
+        if method == "GET" and path == "/health":
+            requests[0] += 1
+            # Round r probes origin then public: (ok, down), then (down, ok), and so on.
+            if requests[0] % 4 not in (1, 0):
+                return 503, RawBody("text/html", b"<html>restarting</html>")
+        return sent
+
+    _rewrite(state, alternating)
+
+    result = suspension.resume(client, config, commit=LIVE_COMMIT, timeout_seconds=0.3, interval_seconds=0.05)
+
+    identity = {"status": 200, "service_id": SERVICE_ID, "git_sha": LIVE_COMMIT}
+    assert result["outcome"] == "resume_unconfirmed"
+    assert result["app"] == {config.origin_url + "/health": identity, config.public_url + "/health": identity}
+    assert "does not serve the app" in result["waiting_for"]
+
+
+def test_resume_confirms_when_both_urls_serve_the_app_in_the_same_round(fake) -> None:
+    state, config, client = _ready(fake)
+    config = _two_urls(config)
+    _suspended(state)
+
+    result = suspension.resume(client, config, commit=LIVE_COMMIT, timeout_seconds=10, interval_seconds=0)
+
+    assert result["outcome"] == "resumed"
+    assert set(result["app"]) == {config.origin_url + "/health", config.public_url + "/health"}
+
+
+def test_a_non_200_success_status_is_recorded_without_reading_its_body(fake) -> None:
+    state, config, client = _ready(fake)
+    state.suspended_page = (202, RawBody("application/json", b'{"status": "ok"', declared_length=4000))
+
+    result = suspension.suspend(client, config, timeout_seconds=10, interval_seconds=0)
+
+    assert result["while_suspended"][config.origin_url + "/health"] == {
+        "status": 202, "content_type": "application/json", "serves_app": False,
+    }

@@ -14,6 +14,7 @@ import time
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import quote
 
 import playwright
 import pytest
@@ -49,6 +50,10 @@ POSTGRES_PASSWORD = "disposable"
 # it is signed for an audience that is not Folio's public origin.
 BACKEND_HOST = "folio-backend.svc.test"
 BACKEND_ORIGIN = f"https://{BACKEND_HOST}"
+# The browser container's control network has a route out; the lane's own does
+# not. Chromium resolves only the names the lane's front serves, so no page a
+# test loads can reach anything outside the lane.
+BROWSER_RESOLVER_RULES = "MAP * ~NOTFOUND, EXCLUDE *.svc.test"
 
 
 @dataclass(frozen=True)
@@ -149,9 +154,11 @@ def create_databases(lane: ComposeLane) -> None:
 
 
 def browser_endpoint(lane: ComposeLane) -> str:
-    """The Playwright server's address on the runner, once it accepts connections."""
+    """The Playwright server's address on the runner, once it accepts
+    connections, asking for a Chromium that resolves only the lane's names."""
     published = lane.checked(lane.compose("port", "playwright", "3000"), "find Playwright")
-    endpoint = f"ws://{published}/"
+    options = json.dumps({"args": [f"--host-resolver-rules={BROWSER_RESOLVER_RULES}"]})
+    endpoint = f"ws://{published}/?launch-options={quote(options, safe='')}"
     deadline = time.monotonic() + 60
     with sync_playwright() as playwright:
         while True:

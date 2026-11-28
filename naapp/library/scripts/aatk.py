@@ -13,8 +13,9 @@ from pathlib import Path
 from typing import Any
 
 try:
-    from scripts import library_prod_gate, render_ops
+    from scripts import library_member_journey, library_prod_gate, render_ops
 except ModuleNotFoundError:  # direct ``python scripts/aatk.py`` execution
+    import library_member_journey  # type: ignore[no-redef]
     import library_prod_gate  # type: ignore[no-redef]
     import render_ops  # type: ignore[no-redef]
 
@@ -115,6 +116,9 @@ def load_object(path: Path, *, label: str) -> dict[str, Any]:
 
 def source_predicates_by_executor() -> dict[str, list[str]]:
     return {
+        "scripts.library_member_journey.POSTDEPLOY_PREDICATES": (
+            library_member_journey.postdeploy_predicate_inventory()
+        ),
         "scripts.library_prod_gate.POSTDEPLOY_PREDICATES": (
             library_prod_gate.postdeploy_predicate_inventory()
         ),
@@ -125,6 +129,7 @@ def source_predicates_by_executor() -> dict[str, list[str]]:
 def source_capability_coverage() -> list[dict[str, Any]]:
     """Return exact source-owned coverage rows from the actual executors."""
     rows = [
+        *library_member_journey.aatk_predicate_coverage(),
         *library_prod_gate.aatk_predicate_coverage(),
         *render_ops.aatk_predicate_coverage(),
     ]
@@ -160,8 +165,10 @@ def source_predicates() -> frozenset[str]:
 
 
 def candidate_only_predicates() -> frozenset[str]:
-    return frozenset(render_ops.CANDIDATE_ONLY_POSTDEPLOY_PREDICATES) | frozenset(
-        library_prod_gate.CANDIDATE_ONLY_POSTDEPLOY_PREDICATES
+    return (
+        frozenset(render_ops.CANDIDATE_ONLY_POSTDEPLOY_PREDICATES)
+        | frozenset(library_prod_gate.CANDIDATE_ONLY_POSTDEPLOY_PREDICATES)
+        | frozenset(library_member_journey.CANDIDATE_ONLY_POSTDEPLOY_PREDICATES)
     )
 
 

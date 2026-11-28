@@ -312,15 +312,13 @@ jobs:
       - name: Install locked dependencies
         run: make sync
 
-      # The smoke drives Folio's present pages in Chromium.
-      - name: Install the test browser
-        run: make browsers
-
       - name: Install the pinned aw release
         run: make aw
 
-      # The stack runs the published awid image pinned in
-      # naapp/folio/docker-compose.e2e.yml.
+      # The lane runs the published awid and aweb server images that
+      # aweb_naapp_testing's lane.compose.yaml pins, and the browser journeys
+      # drive the Chromium of the Playwright image that
+      # naapp/folio/docker-compose.e2e.yml pins.
       - name: Run real-stack e2e
         run: make e2e-folio
 
@@ -413,11 +411,17 @@ jobs:
         run: make test
 
       # A developer's targets work from a clone: make compile, and make run
-      # serves /live against this job's database.
+      # serves /live against this job's database, with a throwaway key for
+      # the grant-read kid Library's manifest declares.
       - name: Library's developer targets work
         env:
           LIBRARY_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/postgres
-        run: make check-library-dev
+        run: |
+          keys="$RUNNER_TEMP/library-keys"
+          mkdir -m 0755 "$keys"
+          printf '%064d' 2 | tr 0 2 > "$keys/grant.hex"
+          chmod 0644 "$keys/grant.hex"
+          LIBRARY_APP_KEY_FILES="{\"library:grant-read-1\": \"$keys/grant.hex\"}" make check-library-dev
 
       - name: Keep the per-test results
         if: always()
@@ -705,6 +709,14 @@ jobs:
           PYTEST_ADDOPTS: -rs
         run: make test
 
+      - name: Rehearse mailbox use with the pinned aw release
+        env:
+          NAAPP_AW_BINARY: ${{ github.workspace }}/.tools/bin/aw
+          PYTEST_ADDOPTS: --junitxml=${{ github.workspace }}/junit/secrets-graph-rehearsal.xml
+        run: |
+          make aw
+          make rehearse-secrets-graph
+
       - name: Keep the per-test results
         if: always()
         uses: actions/upload-artifact@v4
@@ -885,6 +897,20 @@ jobs:
         run: |
           sudo bash scripts/test-egress/install-postgres-client.sh
           echo /usr/lib/postgresql/17/bin >> "$GITHUB_PATH"
+
+      # The writer check's test of a prepared transaction prepares one, and
+      # postgres:17 allows none. The setting takes a server restart.
+      - name: Allow prepared transactions on the test PostgreSQL
+        env:
+          PGPASSWORD: postgres
+        run: |
+          psql -h localhost -U postgres -d postgres -Atc "ALTER SYSTEM SET max_prepared_transactions = 8"
+          docker restart "${{ job.services.postgres.id }}"
+          for _ in $(seq 1 30); do
+            pg_isready -h localhost -U postgres -d postgres && break
+            sleep 2
+          done
+          test "$(psql -h localhost -U postgres -d postgres -Atc 'SHOW max_prepared_transactions')" = 8
 
       - name: Run unit and contract tests
         run: make test

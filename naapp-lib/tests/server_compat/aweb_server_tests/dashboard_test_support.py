@@ -6,7 +6,7 @@ script from the aweb tag this repository pins.
 """
 # ruff: noqa
 
-AWEB_TAG = 'server-v1.27.53'
+AWEB_REF = 'server-v1.27.53'
 AWEB_PATH = 'server/tests/dashboard_test_support.py'
 AWEB_BLOB = '7c385be349baa70e388c5c9705beaae95d1ac101'
 COPIED = {

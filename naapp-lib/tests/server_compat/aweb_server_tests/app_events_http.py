@@ -12,7 +12,7 @@ from fastapi import FastAPI
 from uuid import UUID
 import hashlib
 
-AWEB_TAG = 'server-v1.27.53'
+AWEB_REF = 'server-v1.27.53'
 AWEB_PATH = 'server/tests/test_app_events_http.py'
 AWEB_BLOB = 'f4a82223721dd8428941dd5f96cd962a2773b975'
 COPIED = {

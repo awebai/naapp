@@ -75,6 +75,7 @@
   ],
   "postdeploy_entrypoint": {
     "executor_contracts": [
+      "scripts.library_member_journey.POSTDEPLOY_PREDICATES",
       "scripts.library_prod_gate.POSTDEPLOY_PREDICATES",
       "scripts.render_ops.POSTDEPLOY_PREDICATES"
     ],
@@ -135,9 +136,9 @@
         "allowed_substitutions": [],
         "assertion_code": "client.aw.artifact-sha.postdeploy-pass",
         "layer": "released-client-identity",
-        "make_target": "prod-verify",
+        "make_target": "prod-runtime-fidelity",
         "path_fingerprint": [
-          "make.prod-verify",
+          "make.prod-runtime-fidelity",
           "library-prod-gate.verify-released-aw",
           "client.aw.artifact-sha"
         ],
@@ -220,9 +221,9 @@
         "allowed_substitutions": [],
         "assertion_code": "client.aw.version-metadata.postdeploy-pass",
         "layer": "released-client-identity",
-        "make_target": "prod-verify",
+        "make_target": "prod-runtime-fidelity",
         "path_fingerprint": [
-          "make.prod-verify",
+          "make.prod-runtime-fidelity",
           "library-prod-gate.verify-released-aw",
           "client.aw.version-metadata"
         ],
@@ -305,9 +306,9 @@
         "allowed_substitutions": [],
         "assertion_code": "gate.profile-pin.arguments.postdeploy-pass",
         "layer": "released-client-identity",
-        "make_target": "prod-verify",
+        "make_target": "prod-runtime-fidelity",
         "path_fingerprint": [
-          "make.prod-verify",
+          "make.prod-runtime-fidelity",
           "library-prod-gate.main",
           "gate.profile-pin.arguments"
         ],
@@ -390,9 +391,9 @@
         "allowed_substitutions": [],
         "assertion_code": "gate.public-url.exact.postdeploy-pass",
         "layer": "released-client-identity",
-        "make_target": "prod-verify",
+        "make_target": "prod-runtime-fidelity",
         "path_fingerprint": [
-          "make.prod-verify",
+          "make.prod-runtime-fidelity",
           "library-prod-gate.main",
           "gate.public-url.exact"
         ],
@@ -475,9 +476,9 @@
         "allowed_substitutions": [],
         "assertion_code": "gate.source-home.absolute.postdeploy-pass",
         "layer": "released-client-identity",
-        "make_target": "prod-verify",
+        "make_target": "prod-runtime-fidelity",
         "path_fingerprint": [
-          "make.prod-verify",
+          "make.prod-runtime-fidelity",
           "library-prod-gate.main",
           "gate.source-home.absolute"
         ],
@@ -560,9 +561,9 @@
         "allowed_substitutions": [],
         "assertion_code": "harness.claude-code.artifact.postdeploy-pass",
         "layer": "real-harness",
-        "make_target": "prod-verify",
+        "make_target": "prod-runtime-fidelity",
         "path_fingerprint": [
-          "make.prod-verify",
+          "make.prod-runtime-fidelity",
           "library-prod-gate.run-harness",
           "harness.claude-code.artifact"
         ],
@@ -639,9 +640,9 @@
         "allowed_substitutions": [],
         "assertion_code": "harness.claude-code.command.postdeploy-pass",
         "layer": "real-harness",
-        "make_target": "prod-verify",
+        "make_target": "prod-runtime-fidelity",
         "path_fingerprint": [
-          "make.prod-verify",
+          "make.prod-runtime-fidelity",
           "library-prod-gate.run-harness",
           "harness.claude-code.command"
         ],
@@ -718,9 +719,9 @@
         "allowed_substitutions": [],
         "assertion_code": "harness.claude-code.instructions.postdeploy-pass",
         "layer": "real-harness",
-        "make_target": "prod-verify",
+        "make_target": "prod-runtime-fidelity",
         "path_fingerprint": [
-          "make.prod-verify",
+          "make.prod-runtime-fidelity",
           "library-prod-gate.run-harness",
           "harness.claude-code.instructions"
         ],
@@ -786,9 +787,9 @@
         "allowed_substitutions": [],
         "assertion_code": "harness.pi.artifacts.postdeploy-pass",
         "layer": "real-harness",
-        "make_target": "prod-verify",
+        "make_target": "prod-runtime-fidelity",
         "path_fingerprint": [
-          "make.prod-verify",
+          "make.prod-runtime-fidelity",
           "library-prod-gate.run-harness",
           "harness.pi.artifacts"
         ],
@@ -865,9 +866,9 @@
         "allowed_substitutions": [],
         "assertion_code": "harness.pi.command.postdeploy-pass",
         "layer": "real-harness",
-        "make_target": "prod-verify",
+        "make_target": "prod-runtime-fidelity",
         "path_fingerprint": [
-          "make.prod-verify",
+          "make.prod-runtime-fidelity",
           "library-prod-gate.run-harness",
           "harness.pi.command"
         ],
@@ -944,9 +945,9 @@
         "allowed_substitutions": [],
         "assertion_code": "harness.pi.instructions.postdeploy-pass",
         "layer": "real-harness",
-        "make_target": "prod-verify",
+        "make_target": "prod-runtime-fidelity",
         "path_fingerprint": [
-          "make.prod-verify",
+          "make.prod-runtime-fidelity",
           "library-prod-gate.run-harness",
           "harness.pi.instructions"
         ],
@@ -2264,6 +2265,7 @@
         "make_target": "prod-verify",
         "path_fingerprint": [
           "make.prod-verify",
+          "library-member-journey.check-materialize",
           "library-prod-gate.raw-materialize",
           "materialize.managed-set.claude-code"
         ],
@@ -2360,6 +2362,7 @@
         "make_target": "prod-verify",
         "path_fingerprint": [
           "make.prod-verify",
+          "library-member-journey.check-materialize",
           "library-prod-gate.raw-materialize",
           "materialize.managed-set.pi"
         ],
@@ -2445,6 +2448,7 @@
         "make_target": "prod-verify",
         "path_fingerprint": [
           "make.prod-verify",
+          "library-member-journey.check-materialize",
           "library-prod-gate.raw-materialize",
           "materialize.profile-pin.claude-code"
         ],
@@ -2530,6 +2534,7 @@
         "make_target": "prod-verify",
         "path_fingerprint": [
           "make.prod-verify",
+          "library-member-journey.check-materialize",
           "library-prod-gate.raw-materialize",
           "materialize.profile-pin.pi"
         ],
@@ -2615,6 +2620,7 @@
         "make_target": "prod-verify",
         "path_fingerprint": [
           "make.prod-verify",
+          "library-member-journey.check-materialize",
           "library-prod-gate.raw-materialize",
           "materialize.public.claude-code.http-200"
         ],
@@ -2700,6 +2706,7 @@
         "make_target": "prod-verify",
         "path_fingerprint": [
           "make.prod-verify",
+          "library-member-journey.check-materialize",
           "library-prod-gate.raw-materialize",
           "materialize.public.pi.http-200"
         ],
@@ -2785,6 +2792,7 @@
         "make_target": "prod-verify",
         "path_fingerprint": [
           "make.prod-verify",
+          "library-member-journey.check-materialize",
           "library-prod-gate.raw-materialize",
           "materialize.response-contract.claude-code"
         ],
@@ -2870,6 +2878,7 @@
         "make_target": "prod-verify",
         "path_fingerprint": [
           "make.prod-verify",
+          "library-member-journey.check-materialize",
           "library-prod-gate.raw-materialize",
           "materialize.response-contract.pi"
         ],
@@ -2966,6 +2975,7 @@
         "make_target": "prod-verify",
         "path_fingerprint": [
           "make.prod-verify",
+          "library-member-journey.check-materialize",
           "library-prod-gate.raw-materialize",
           "materialize.runtime-kind.claude-code"
         ],
@@ -3062,6 +3072,7 @@
         "make_target": "prod-verify",
         "path_fingerprint": [
           "make.prod-verify",
+          "library-member-journey.check-materialize",
           "library-prod-gate.raw-materialize",
           "materialize.runtime-kind.pi"
         ],
@@ -3413,6 +3424,7 @@
         "make_target": "prod-verify",
         "path_fingerprint": [
           "make.prod-verify",
+          "library-member-journey.check-materialize",
           "library-prod-gate.strict-materialize",
           "strict-client.claude-code.managed-paths"
         ],
@@ -3509,6 +3521,7 @@
         "make_target": "prod-verify",
         "path_fingerprint": [
           "make.prod-verify",
+          "library-member-journey.check-materialize",
           "library-prod-gate.strict-materialize",
           "strict-client.claude-code.managed-set"
         ],
@@ -3605,6 +3618,7 @@
         "make_target": "prod-verify",
         "path_fingerprint": [
           "make.prod-verify",
+          "library-member-journey.check-materialize",
           "library-prod-gate.strict-materialize",
           "strict-client.claude-code.materialize"
         ],
@@ -3701,6 +3715,7 @@
         "make_target": "prod-verify",
         "path_fingerprint": [
           "make.prod-verify",
+          "library-member-journey.check-materialize",
           "library-prod-gate.strict-materialize",
           "strict-client.claude-code.profile-pin"
         ],
@@ -3797,6 +3812,7 @@
         "make_target": "prod-verify",
         "path_fingerprint": [
           "make.prod-verify",
+          "library-member-journey.check-materialize",
           "library-prod-gate.strict-materialize",
           "strict-client.claude-code.runtime-kind"
         ],
@@ -3893,6 +3909,7 @@
         "make_target": "prod-verify",
         "path_fingerprint": [
           "make.prod-verify",
+          "library-member-journey.check-materialize",
           "library-prod-gate.strict-materialize",
           "strict-client.pi.managed-paths"
         ],
@@ -3989,6 +4006,7 @@
         "make_target": "prod-verify",
         "path_fingerprint": [
           "make.prod-verify",
+          "library-member-journey.check-materialize",
           "library-prod-gate.strict-materialize",
           "strict-client.pi.managed-set"
         ],
@@ -4085,6 +4103,7 @@
         "make_target": "prod-verify",
         "path_fingerprint": [
           "make.prod-verify",
+          "library-member-journey.check-materialize",
           "library-prod-gate.strict-materialize",
           "strict-client.pi.materialize"
         ],
@@ -4181,6 +4200,7 @@
         "make_target": "prod-verify",
         "path_fingerprint": [
           "make.prod-verify",
+          "library-member-journey.check-materialize",
           "library-prod-gate.strict-materialize",
           "strict-client.pi.profile-pin"
         ],
@@ -4277,6 +4297,7 @@
         "make_target": "prod-verify",
         "path_fingerprint": [
           "make.prod-verify",
+          "library-member-journey.check-materialize",
           "library-prod-gate.strict-materialize",
           "strict-client.pi.runtime-kind"
         ],

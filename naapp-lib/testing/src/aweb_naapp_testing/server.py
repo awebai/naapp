@@ -3,8 +3,11 @@
 AWID (``awid_service.testing``) and the aweb server (``aweb.testing``) run
 in-process on their own test databases and the Redis at ``REDIS_URL``. A naapp
 finds the server as it does in production, through the team's AWID
-``aweb.team-server/1`` record, and reaches each service through its recording
-transport.
+``aweb.team-server/1`` record, and reaches it as an operator's own team
+server: a real TLS listener on this host's private address
+(:mod:`aweb_naapp_testing.team_server_site`), through the app's egress guard
+with ``coordination.site``'s settings and resolver. AWID is reached through
+its recording transport.
 
 Load it as a pytest plugin next to pgdbm's fixtures::
 
@@ -27,6 +30,7 @@ import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from pathlib import Path
 
 import httpx
 import pytest_asyncio
@@ -45,6 +49,7 @@ from aweb_naapp.runtime.team_auth import AWIDTeamCache
 from aweb_naapp.runtime.team_server import TeamServerDirectory
 from aweb_naapp_testing import Member
 from aweb_naapp_testing.redis_database import KeyRecordingRedis, redis_test_url
+from aweb_naapp_testing.team_server_site import TeamServerSite, team_server_site
 
 
 @dataclass
@@ -53,6 +58,8 @@ class Coordination:
 
     registry: Registry
     server: Server
+    # Where the server listens: its public origin, its DNS and its CA.
+    site: TeamServerSite
 
     async def add_member(
         self, member: Member, *, namespace_controller: SigningKey | None = None
@@ -132,9 +139,10 @@ async def coordination_registry(test_db_factory) -> AsyncIterator[Registry]:
 
 @asynccontextmanager
 async def coordination_server(
-    registry: Registry, test_db_factory, monkeypatch
+    registry: Registry, test_db_factory, monkeypatch, site_dir: Path
 ) -> AsyncIterator[Coordination]:
-    """A coordination server on its own test database, reading ``registry``."""
+    """A coordination server on its own test database, reading ``registry``,
+    listening as an operator's team server whose TLS material is in ``site_dir``."""
     monkeypatch.setenv("AWEB_DATABASE_URL", "postgresql://unused/aweb")
     monkeypatch.setenv("AWID_SERVICE_TOKEN", SERVICE_TOKEN)
     monkeypatch.setenv("AWID_REGISTRY_URL", REGISTRY_URL)
@@ -142,18 +150,26 @@ async def coordination_server(
     # The server's AWID client caches what it reads in the Redis other runs
     # share; the client removes exactly what it wrote when the server stops.
     async with KeyRecordingRedis.from_url(redis_test_url(), decode_responses=True) as redis:
-        async with running_server(
-            server_db.config.get_dsn(),
-            redis,
-            awid_transport=registry.transport,
-            domain_verifier=awid_dns(registry),
-        ) as server:
-            yield Coordination(registry=registry, server=server)
+        async with (
+            team_server_site(site_dir) as site,
+            running_server(
+                server_db.config.get_dsn(),
+                redis,
+                awid_transport=registry.transport,
+                domain_verifier=awid_dns(registry),
+                public_origin=site.origin,
+            ) as server,
+        ):
+            site.serve_transport(server.transport)
+            yield Coordination(registry=registry, server=server, site=site)
 
 
 @pytest_asyncio.fixture
 async def coordination(
-    test_db_factory, monkeypatch, coordination_registry
+    test_db_factory, monkeypatch, coordination_registry, tmp_path_factory
 ) -> AsyncIterator[Coordination]:
-    async with coordination_server(coordination_registry, test_db_factory, monkeypatch) as served:
+    async with coordination_server(
+        coordination_registry, test_db_factory, monkeypatch,
+        tmp_path_factory.mktemp("coordination-site"),
+    ) as served:
         yield served

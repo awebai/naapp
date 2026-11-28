@@ -50,11 +50,11 @@ async def _cached(member: Member) -> list[str]:
 
 
 async def test_the_coordination_server_leaves_no_team_it_cached_behind(
-    coordination_registry, test_db_factory, monkeypatch
+    coordination_registry, test_db_factory, monkeypatch, tmp_path
 ) -> None:
     known, unknown = _member(), _member()
     async with coordination_server(
-        coordination_registry, test_db_factory, monkeypatch
+        coordination_registry, test_db_factory, monkeypatch, tmp_path
     ) as coordination:
         await coordination.add_member(known)
         await coordination.publish_server(known)

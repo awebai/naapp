@@ -11,7 +11,7 @@ import base64
 import hashlib
 from tests.server_compat.aweb_server_tests.dashboard_privacy import TEAM as LIVE_TEAM
 
-AWEB_TAG = 'server-v1.27.53'
+AWEB_REF = 'server-v1.27.53'
 AWEB_PATH = 'server/tests/test_task_answers.py'
 AWEB_BLOB = 'cd32c4823c73280c370cded3019dc8e6d351b297'
 COPIED = {

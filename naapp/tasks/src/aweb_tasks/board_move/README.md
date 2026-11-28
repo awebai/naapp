@@ -140,7 +140,10 @@ Then grant `tasks.write` and `tasks.override`; our agents switch to `aw tasks`.
 
 **The rollback boundary is the app's first write after opening.** To roll back before it, in this order:
 
-1. **Suspend the Tasks service** with `make prod-suspend`, from `naapp/tasks`. Like every production target that changes the service, it needs `APPLY=1` and `CONFIRM_SERVICE_ID` (see the Makefile). Nothing new is admitted, and every admitted request's transaction ends, committed or rolled back.
+1. **Suspend the Tasks service** with `make prod-suspend`, from `naapp/tasks`. Like every production target that changes the service, it needs `APPLY=1` and `CONFIRM_SERVICE_ID` (see the Makefile).
+   - Go on only on its `outcome: suspended`, which means Render reads the service back as suspended.
+   - Its `while_suspended` URL observations must show that the app is no longer served. The tool records them, but they don't decide its outcome.
+   - Suspension doesn't check that requests or database transactions have ended. Step 4's locked checks, P and C3 (prepared transactions and sessions), are what show the database is quiet when the comparison runs.
 2. **Set the installation's grant back to `tasks.read` only.**
 3. **Stay suspended for at least 60 seconds after step 2.** A process judges scopes against the grant answer it last read, and reuses an answer for at most 60 seconds. That bound is aweb's `get_app_grant_max_age_seconds` (aweb `config.py`): 60 by default, and the server refuses values outside 1..60. The installation fence row holds no scopes.
    - This step does not rely on what Render does on resume.
@@ -189,13 +192,13 @@ Then grant `tasks.write` and `tasks.override`; our agents switch to `aw tasks`.
      - It must be shown to refuse while another session is connected to the database, and to pass without one.
      - It checks, but doesn't list. The digest line to compare comes only from list-live, so step 4's comparison waits until prod-job can print the job's lines.
 5. **Return the agents to the old board,** which is untouched.
-6. **Resume** with `make prod-resume`, which also needs `APPLY=1` and `CONFIRM_SERVICE_ID`. Then check:
-   - `/live` answers, and which build SHA it reports;
-   - one probe write (`aw tasks create`) is refused with `scope_denied`.
-
-   The installation stays read-only.
+6. **Resume** with `make prod-resume`. It needs `APPLY=1`, `CONFIRM_SERVICE_ID`, and the approved build's full 40-character commit SHA in `PROD_COMMIT`. Without `PROD_COMMIT` it stops before sending anything, with exit status 2.
+   - It succeeds only on `outcome: resumed`. That means Render reads the service as not suspended, its single live deploy is that commit, and every configured health URL serves the app at that commit.
+   - A SHA seen on `/live` alone doesn't clear the step. Another build can go live before the tool reports `resume_unconfirmed`.
    - **Resume doesn't restore the suspended build.** In rehearsal R3, `prod-resume` built a new deploy from the branch tip (dep-dc5haqki at 546598cd), not the suspended 09ebfb89, with autoDeploy off.
-   - Which build must be live after resume, and how that is ensured, is pending a fix proposed for the ops tool: a precondition, or pinned images.
+   - So the production resume is pending a fix proposed for the ops tool, a precondition or pinned images, which settles which build is approved and how resume ensures it.
+
+   Then one probe write (`aw tasks create`) must be refused with `scope_denied`. The installation stays read-only.
 
 ## The write-authority preflight
 

@@ -3,6 +3,8 @@
 	prod-suspend prod-resume prod-job
 
 PROD_CONFIG ?= ops/render-production.json
+# The tool reads it from the environment, never from the recipe text.
+export PROD_CONFIG
 
 test:
 	uv run pytest -q -m "not e2e"
@@ -22,25 +24,25 @@ lint:
 # CURRENT_DEPLOY_ID, CURRENT_COMMIT, JOB_NAME, JOB_ARGS (slot=value pairs),
 # RENDER_ENV_FILE.
 prod-status:
-	uv run python -m aweb_naapp.ops --config $(PROD_CONFIG) status
+	uv run python -m aweb_naapp.ops status
 
 prod-deploy:
-	uv run python -m aweb_naapp.ops --config $(PROD_CONFIG) deploy --repo-root ../..
+	uv run python -m aweb_naapp.ops deploy --repo-root ../..
 
 prod-wait:
-	uv run python -m aweb_naapp.ops --config $(PROD_CONFIG) wait
+	uv run python -m aweb_naapp.ops wait
 
 prod-verify:
-	uv run python -m aweb_naapp.ops --config $(PROD_CONFIG) verify
+	uv run python -m aweb_naapp.ops verify
 
 prod-rollback:
-	uv run python -m aweb_naapp.ops --config $(PROD_CONFIG) rollback
+	uv run python -m aweb_naapp.ops rollback
 
 prod-suspend:
-	uv run python -m aweb_naapp.ops --config $(PROD_CONFIG) suspend
+	uv run python -m aweb_naapp.ops suspend
 
 prod-resume:
-	uv run python -m aweb_naapp.ops --config $(PROD_CONFIG) resume
+	uv run python -m aweb_naapp.ops resume
 
 prod-job:
-	uv run python -m aweb_naapp.ops --config $(PROD_CONFIG) job --jobs-file ops/one-off-jobs.json
+	uv run python -m aweb_naapp.ops job --jobs-file ops/one-off-jobs.json

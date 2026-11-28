@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -20,6 +21,7 @@ def test_the_production_manifest_is_valid_and_builds_tasks_from_the_repository_r
     config = _config()
 
     assert canonical_git_repo(config.repo) == "github.com/awebai/naapp"
+    assert config.app_id == "tasks"
     assert config.root_dir == ""
     assert config.docker_context == "."
     assert (_REPO_ROOT / config.dockerfile_path).resolve() == _TASKS_ROOT / "Dockerfile"
@@ -49,9 +51,22 @@ _MAKEFILE = (_TASKS_ROOT / "Makefile").read_text(encoding="utf-8")
 def test_each_production_operation_is_a_make_target_running_the_shared_tool(command: str) -> None:
     recipe = re.search(rf"^prod-{command}:\n((?:\t.*\n)+)", _MAKEFILE, re.MULTILINE)
     assert recipe, f"Makefile has no prod-{command} target"
-    assert re.search(
-        rf"uv run python -m aweb_naapp\.ops --config \$\(PROD_CONFIG\) {command}\b", recipe.group(1)
-    ), recipe.group(1)
+    assert re.search(rf"uv run python -m aweb_naapp\.ops {command}\b", recipe.group(1)), recipe.group(1)
+
+
+@pytest.mark.parametrize(
+    "command", ["status", "deploy", "wait", "verify", "rollback", "suspend", "resume", "job"]
+)
+@pytest.mark.parametrize("variable", ["PROD_CONFIG", "PROD_COMMIT", "JOB_ARGS"])
+def test_a_production_target_never_puts_an_operator_value_into_the_shell(command: str, variable: str) -> None:
+    completed = subprocess.run(
+        ["make", "-n", f"prod-{command}", f"{variable}='; echo INJECTED; #'"],
+        cwd=_TASKS_ROOT,
+        check=True,
+        text=True,
+        capture_output=True,
+    )
+    assert "INJECTED" not in completed.stdout
 
 
 def _image_python() -> str:

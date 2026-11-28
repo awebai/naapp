@@ -310,7 +310,7 @@ def _logged(log: dict[str, Any], listed: ListedJob) -> bool:
     seen = [
         *log.get("receipts", []),
         *log.get("receipts_before", []),
-        *log.get("last_read", {}).get("receipts_before", []),
+        *log.get("prefix_receipts", []),
     ]
     return _completed(seen, listed)
 
@@ -442,18 +442,19 @@ def run_job(
             client, owner_id, job_id, start_time=log_start, max_pages=JOB_LOG_MAX_PAGES,
             receipts=listed.receipts,
         )
+        # The result is the latest whole read, or the latest failed read when no read
+        # was whole; a failed read after a whole one is its last_read. Receipts parsed
+        # from a failed read's readable prefix are kept as prefix_receipts, whatever
+        # any later read finds.
         if "unavailable" in read:
-            # A failed read keeps the receipts it parsed from its readable prefix,
-            # beside the last whole read; a later read that parses none keeps them.
             prefix = read["receipts_before"] or prefix
-            last_read = {"unavailable": read["unavailable"], "receipts_before": prefix}
-            log = {**readable, "last_read": last_read} if readable else read
-            if _logged(log, listed):
-                break
+            log = {**readable, "last_read": {"unavailable": read["unavailable"]}} if readable else read
         else:
             readable = log = read
-            if _logged(read, listed):
-                break
+        if prefix:
+            log = {**log, "prefix_receipts": prefix}
+        if _logged(log, listed):
+            break
         if attempt < attempts - 1:
             sleep(interval_seconds)
     if listed.completes and outcome in JOB_TERMINAL_STATUSES - {"canceled"}:

@@ -3077,3 +3077,37 @@ def test_health_with_a_deployment_block_needs_the_expected_service(monkeypatch: 
     url = _serve_health(monkeypatch, deployment_health_payload())
     with pytest.raises(render_ops.OpsError, match="no expected service"):
         render_ops.verify_health(url, expected_commit=_SHA_A)
+
+
+def test_surfaces_compare_identity_and_checks_never_details(
+    monkeypatch: pytest.MonkeyPatch, config: render_ops.ProductionConfig
+) -> None:
+    """The outbox figures in details move between two reads and are never reported."""
+    ages = {f"{config.origin_url}{config.health_path}": 7.0, f"{config.public_url}{config.health_path}": 8.0}
+
+    class Response:
+        status = 200
+
+        def __init__(self, url: str) -> None:
+            self.url = url
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def geturl(self) -> str:
+            return self.url
+
+        def read(self, *args) -> bytes:
+            return json.dumps(_documented_health(
+                details={"outbox": {"oldest_undelivered_age_seconds": ages[self.url]}}
+            )).encode()
+
+    monkeypatch.setattr(render_ops, "open_health_url", lambda url, timeout, user_agent: Response(url))
+    result = render_ops.verify_health_surfaces(config, expected_commit=_SHA_A)
+    assert result["origin"] == result["public"]
+    for payload in result.values():
+        assert "details" not in payload
+        assert payload["checks"] == {"database": "ok", "outbox": "ok"}

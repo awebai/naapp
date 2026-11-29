@@ -1399,7 +1399,9 @@ def verify_health(
             )
         if deployment["service_id"] != expected_service_id:
             raise OpsError(f"Library health at {url} names a deployment of another Render service")
-    return payload
+    # The runtime's details are figures of the moment (the outbox's age moves
+    # between two reads): never compared, never reported.
+    return {key: value for key, value in payload.items() if key != "details"}
 
 
 def verify_health_surfaces(

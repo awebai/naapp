@@ -7,6 +7,7 @@ deploy."""
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -79,6 +80,8 @@ def test_the_deploy_tool_accepts_library_s_own_health_answer(
     )
 
     # The shape the production deploy met: identity plus the app's own checks.
-    assert {"deployment", "checks", "details"} <= set(payload)
+    assert {"deployment", "checks", "details"} <= set(json.loads(body))
+    # The details are figures of the moment, never compared or reported.
+    assert "details" not in payload
     assert payload["build"]["git_sha"] == _COMMIT
     assert payload["deployment"]["service_id"] == _CONFIG.service_id

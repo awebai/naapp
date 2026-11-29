@@ -90,8 +90,17 @@ async def journey(
         manifest = served_manifest(key_files, origin=ORIGIN)
         servers = {"a": server_a, "b": server_b}
         teams = {}
-        for label, coordination in servers.items():
-            (member,) = team_members(label, ["owner"])
+        # A third team, private in AWID, on server B.
+        (private,) = team_members("private", ["owner"])
+        await coordination_registry.add_team(
+            private.team_id, private.team_did_key, visibility="private",
+            namespace_controller=NAMESPACE_KEY,
+        )
+        for label, coordination, member in (
+            ("a", server_a, None), ("b", server_b, None), ("private", server_b, private),
+        ):
+            if member is None:
+                (member,) = team_members(label, ["owner"])
             await coordination.add_member(member, namespace_controller=NAMESPACE_KEY)
             await coordination.publish_server(member)
             await coordination.connect(member)
@@ -197,3 +206,23 @@ async def test_a_server_refuses_another_teams_event_and_another_servers_audience
     assert await post_to_b(journey.teams["a"].team_id, server_b) == 403
     assert await _stored_events(server_b) == []
 
+
+
+async def test_a_private_teams_cold_route_is_read_on_its_members_request_and_delivered(
+    journey: Journey,
+) -> None:
+    # The request's own grant read resolves the private team's record, with
+    # the authority the app holds for it (the member's certificate, or the
+    # app's service token), and the emit pins that verification.
+    server_b = journey.servers["b"]
+    private = journey.teams["private"]
+    record_reads = _team_server_record_reads(server_b)
+
+    await _create_task(journey, private, "Private")
+
+    async def delivered() -> bool:
+        return (private.team_id, f"{TEST_APP_ID}/task.status") in await _stored_events(server_b)
+
+    await _until(delivered)
+    # One cold read of the private team's record, by its request.
+    assert _team_server_record_reads(server_b) - record_reads == 1

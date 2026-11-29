@@ -279,8 +279,24 @@ posted to `<base>/v1/events/app`.
 
   Switching an app from `fixed`: events enqueued under the fixed origin carry
   no route and keep draining to `<PREFIX>APP_EVENTS_ORIGIN`, whether or not the
-  drain has picked them up yet. Keep it set until they have drained; the app
-  refuses to start in `team-server` routing without it while any remain.
+  drain has picked them up yet. Switch every process of the deployment, so no
+  process still enqueues in `fixed` routing, and keep the same
+  `<PREFIX>APP_EVENTS_ORIGIN` set until the outbox shows those events drained;
+  only then remove it. The app refuses to start in `team-server` routing
+  without the origin while any such event is in its outbox, but that check sees
+  only what is already queued: it cannot tell that an old `fixed` process has
+  stopped enqueueing, which is the operator's to ensure.
+
+  Switching back to `fixed` keeps events already pinned to their teams'
+  servers on those routes, verified before each send as before. An app that
+  stops emitting app events altogether refuses to start while any remain.
+
+  A private team's route is read with authority over that team. On a member's
+  request it is the member's own certificate; a refresh before a later attempt
+  has no member, so retrying a private team's pinned event after its
+  verification has expired needs the deployment's own private-read authority
+  (`<PREFIX>AWID_SERVICE_TOKEN`, or the authority the registry's operator
+  provisions), as a producer with no member request does.
 
 ### The served manifest
 

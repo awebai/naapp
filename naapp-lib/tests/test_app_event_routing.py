@@ -515,6 +515,60 @@ async def test_fixed_origin_events_drain_on_their_original_route_in_every_state(
     ]
 
 
+async def test_switching_back_to_fixed_routing_keeps_valid_pinned_work_in_both_states(
+    db, registry, servers, teams, seed, clock
+) -> None:
+    directory = _directory(registry, clock)
+    reach = _reach(servers)
+    routed = _events(seed, directory, reach)
+    # A pinned event the drain picked up and is retrying, and one it has
+    # not picked up yet.
+    await routed.prefetch(_TEAM_A)
+    await _emit(db, routed, _TEAM_A)
+    servers.status = 503
+    await _pass(db, routed, servers)
+    await routed.prefetch(_TEAM_B)
+    await _emit(db, routed, _TEAM_B)
+    # A fixed-origin neighbour, and a pin of a registry this deployment
+    # does not verify against.
+    async with db.transaction() as tx:
+        await enqueue(tx, _event(_TEAM_A, {}))
+        await enqueue(
+            tx,
+            _event(
+                _TEAM_A,
+                {"route": {**(await _producer(db, (await db.fetch_value(
+                    "SELECT event_id FROM {{tables.outbox_events}} WHERE team_id = $1"
+                    " AND producer ? 'route' LIMIT 1", _TEAM_A,
+                ))))["route"], "registry": "https://other-registry.example"}},
+            ),
+        )
+
+    # The deployment switches back to the fixed origin.
+    fixed = servers.origin(_NAME_A)
+    switched = AppEvents.from_settings(
+        ExampleSettings(
+            _env_file=None, app_events_origin=fixed, app_emit_kid=_KID,
+            app_emit_key_seed_hex=seed,
+        ),
+        _manifest(seed),
+        directory=directory,
+        reach=reach,
+    )
+    servers.status = 202
+    servers.received.clear()
+    await db.execute("UPDATE {{tables.outbox_deliveries}} SET next_attempt_at = NOW()")
+    await _pass(db, switched, servers)
+
+    port = servers.site.tls.port
+    assert sorted((seen["team"], seen["host"], seen["path"]) for seen in servers.received) == [
+        (_TEAM_A, f"{_NAME_A}:{port}", "/api/v1/events/app"),
+        (_TEAM_A, f"{_NAME_A}:{port}", "/v1/events/app"),
+        (_TEAM_B, f"{_NAME_B}:{port}", "/api/v1/events/app"),
+    ]
+    assert ("app-events:refused", "cancelled", None) in await _deliveries(db)
+
+
 async def test_without_its_fixed_origin_a_fixed_origin_event_waits_and_goes_nowhere_else(
     db, registry, servers, teams, seed, clock
 ) -> None:
@@ -583,5 +637,51 @@ async def test_a_team_server_app_does_not_start_without_its_fixed_origin_while_i
     second = runtime()
     restarted = FastAPI(lifespan=second.lifespan)
     with pytest.raises(RuntimeError, match="EXAMPLE_APP_EVENTS_ORIGIN"):
+        async with restarted.router.lifespan_context(restarted):
+            pass
+
+
+async def test_an_app_that_stops_emitting_does_not_start_while_pinned_events_remain(
+    tmp_path, registry, seed, test_db_factory
+) -> None:
+    from aweb_naapp.manifest import write_manifest_file
+    from aweb_naapp.runtime.app import NaappRuntime
+
+    database_url = (await test_db_factory.create_db(suffix="naapp_routing_off")).config.get_dsn()
+    manifest_path = tmp_path / "aweb-app.json"
+    write_manifest_file(
+        manifest_path,
+        {"manifest_version": 1, "app": {"id": "example", "origin": "https://example.test"},
+         "tools": []},
+    )
+    migrations = tmp_path / "migrations"
+    migrations.mkdir()
+
+    def runtime() -> NaappRuntime:
+        # No app-events origin and no team-server routing: it emits nothing.
+        return NaappRuntime(
+            ExampleSettings(
+                _env_file=None, database_url=database_url, awid_registry_url=REGISTRY_URL,
+                awid_service_token=SERVICE_TOKEN,
+            ),
+            module_name="example", migrations_path=migrations, manifest_path=manifest_path,
+            awid_transport=registry.transport,
+        )
+
+    first = runtime()
+    app = FastAPI(lifespan=first.lifespan)
+    async with app.router.lifespan_context(app):
+        async with first.db().transaction() as tx:
+            await enqueue(
+                tx,
+                _event(_TEAM_A, {"route": {
+                    "v": 1, "mode": "team-server", "registry": REGISTRY_URL, "team_id": _TEAM_A,
+                    "team_did_key": "did:key:z6Mk", "server_url": "https://a.coord.test/api",
+                }}),
+            )
+
+    second = runtime()
+    restarted = FastAPI(lifespan=second.lifespan)
+    with pytest.raises(RuntimeError, match="EXAMPLE_APP_EVENTS_ROUTING"):
         async with restarted.router.lifespan_context(restarted):
             pass

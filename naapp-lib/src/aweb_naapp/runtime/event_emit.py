@@ -259,7 +259,7 @@ def _target_for(event: StoredEvent, directory: TeamServerDirectory | None) -> Ta
         return Target(_REFUSED_TARGET, {"reason": "route_malformed"})
     if route["team_id"] != event.team_id:
         return Target(_REFUSED_TARGET, {"reason": "route_other_team"})
-    if directory is None or route["registry"] != directory.registry_origin:
+    if directory is not None and route["registry"] != directory.registry_origin:
         return Target(_REFUSED_TARGET, {"reason": "route_other_registry"})
     return Target(_TEAM_SERVER_TARGET, dict(route))
 
@@ -335,9 +335,11 @@ class AppEvents:
                 )
             return cls(app_id=settings.app_id, origin=None, key=None, policy=policy)
         key = load_app_key(settings, manifest, APP_EVENT)
+        # The directory stays in fixed routing too: events pinned before a
+        # switch back keep their routes, and are verified before each send.
         return cls(
             app_id=settings.app_id, origin=origin, key=key, policy=policy,
-            timeout=settings.app_emit_timeout_seconds,
+            directory=directory, reach=reach, timeout=settings.app_emit_timeout_seconds,
         )
 
     async def prefetch(self, team_id: str) -> bool:
@@ -412,6 +414,23 @@ class AppEvents:
             )
         )
 
+    @staticmethod
+    async def pinned_backlog(db: Any) -> int:
+        """Events pinned to a team's server that have not yet drained,
+        materialized or not."""
+        return int(
+            await db.fetch_value(
+                """
+                SELECT count(*) FROM {{tables.outbox_events}} e
+                WHERE e.channel = $1 AND e.producer -> 'route' ->> 'mode' = 'team-server'
+                  AND (e.materialized_at IS NULL OR EXISTS (
+                        SELECT 1 FROM {{tables.outbox_deliveries}} d
+                        WHERE d.event_id = e.event_id AND d.state IN ('pending', 'stalled')))
+                """,
+                APP_EVENTS_CHANNEL,
+            )
+        )
+
     def drain_options(self, client: httpx.AsyncClient, db: Any = None) -> DrainOptions:
         """The outbox drain arguments that deliver these events through ``client``."""
         if self.key is None:
@@ -434,7 +453,8 @@ class AppEvents:
             ),
             policy=self.policy,
         )
-        if self.routing == "team-server" and directory is not None and db is not None:
+        if directory is not None and db is not None:
+            # In either routing: pinned events keep their routes.
             options["before_pass"] = lambda: self._refresh_pending(db)
         return options
 

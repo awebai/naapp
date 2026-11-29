@@ -363,7 +363,7 @@ class NaappRuntime:
         self._attestation_records = AWIDAttestationRecords(
             registry_url=self.settings.awid_registry_url, transport=self._awid_transport
         )
-        await self._require_fixed_origin_while_its_events_remain(database)
+        await self._require_queued_app_events_can_drain(database)
         stop = asyncio.Event()
         client = httpx.AsyncClient(timeout=self.settings.app_emit_timeout_seconds)
         app_events_drain = (
@@ -401,22 +401,33 @@ class NaappRuntime:
                 if registry_client is not None:
                     await registry_client.aclose()
 
-    async def _require_fixed_origin_while_its_events_remain(self, database: NaappDatabase) -> None:
-        """Refuse to start an app routing events to each team's server
-        without the fixed origin while events enqueued under it remain: they
-        drain only there, and the operator removes the origin after."""
+    async def _require_queued_app_events_can_drain(self, database: NaappDatabase) -> None:
+        """Refuse to start while queued app events could not drain: an app
+        routing to each team's server without the fixed origin while events
+        enqueued under it remain (they drain only there), or an app that emits
+        nothing while events pinned to teams' servers remain."""
         events = self._app_events
-        if events.routing != "team-server" or events.origin is not None or events.key is None:
-            return
-        remaining = await events.fixed_origin_backlog(database.db)
-        if remaining:
+        prefix = self.settings.model_config.get("env_prefix", "")
+        refusal = None
+        if events.key is None:
+            # An app that emits nothing runs no app-event drain.
+            pinned = await events.pinned_backlog(database.db)
+            if pinned:
+                refusal = (
+                    f"{pinned} app events pinned to their teams' servers have not drained: keep "
+                    f"{prefix}APP_EVENTS_ROUTING=team-server and the app-event key until they have"
+                )
+        elif events.routing == "team-server" and events.origin is None:
+            remaining = await events.fixed_origin_backlog(database.db)
+            if remaining:
+                refusal = (
+                    f"{remaining} app events enqueued under the fixed app-events origin have not "
+                    f"drained: keep {prefix}APP_EVENTS_ORIGIN set until they have"
+                )
+        if refusal is not None:
             self._database = None
             await database.disconnect()
-            prefix = self.settings.model_config.get("env_prefix", "")
-            raise RuntimeError(
-                f"{remaining} app events enqueued under the fixed app-events origin have not "
-                f"drained: keep {prefix}APP_EVENTS_ORIGIN set until they have"
-            )
+            raise RuntimeError(refusal)
 
     def _new_registry_client(self) -> RegistryClient:
         return RegistryClient(

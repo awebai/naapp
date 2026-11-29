@@ -22,7 +22,7 @@ from typing import Any
 import asyncpg
 from aweb_naapp.runtime.authorization import GrantUnavailable
 from aweb_naapp.runtime.team_grants import TeamGrantSource
-from awid.team_ids import team_slug
+from awid.team_ids import parse_team_id, team_slug
 from pgdbm import AsyncDatabaseManager, AsyncMigrationManager, DatabaseConfig
 from pgdbm.core import TransactionManager
 from pgdbm.errors import QueryError
@@ -242,6 +242,44 @@ STATUS = {"open": "open", "in_progress": "open", "closed": "closed"}
 TYPE = {"task": "task", "bug": "bug", "feature": "feature", "epic": "epic", "chore": "task"}
 
 
+@dataclass(frozen=True)
+class Mapping:
+    """The move's one reviewed pair: the exported team on the frozen service and
+    the team on the new one whose installation receives its board. It is read
+    from a file reviewed with the move, never typed at a job, and named by the
+    sha256 of that file's bytes."""
+
+    source: str
+    destination: str
+    sha256: str
+
+
+# The reviewed mapping ships with the move's code. It is absent until the
+# destination team is named, and every job that needs it refuses until then.
+MAPPING_FILE = Path(__file__).with_name("mapping.json")
+
+
+def read_mapping(path: Path = MAPPING_FILE) -> Mapping:
+    """The one source-to-destination pair the file names, or a refusal."""
+    try:
+        raw = path.read_bytes()
+    except FileNotFoundError:
+        raise MoveRefused(f"no reviewed team mapping at {path.name}") from None
+    try:
+        pair = json.loads(raw)
+    except ValueError:
+        raise MoveRefused(f"{path.name} is not JSON") from None
+    if not isinstance(pair, dict) or set(pair) != {"source", "destination"}:
+        raise MoveRefused(f"{path.name} must name exactly one source and one destination team")
+    for team_id in pair.values():
+        try:
+            parse_team_id(team_id)
+        except (TypeError, ValueError, AttributeError):
+            raise MoveRefused(f"{path.name} names a team id that is not one") from None
+    return Mapping(source=pair["source"], destination=pair["destination"],
+                   sha256=hashlib.sha256(raw).hexdigest())
+
+
 @dataclass
 class Dataset:
     """The rows of one installation's dataset, table by table, and the source
@@ -255,12 +293,17 @@ def _time(value: str | None) -> datetime | None:
     return None if value is None else datetime.fromisoformat(value)
 
 
-def dataset(export: Export, destination: Destination) -> Dataset:
-    """The export as the rows of the exported team's installation: numbers and
-    the saved counter kept, actors exactly as stored, no lease live, and every
-    original the app has no field for in the task's import entry."""
-    if destination.team_id != export.team_id:
-        raise MoveRefused(f"the export is {export.team_id}'s, the destination {destination.team_id}'s")
+def dataset(export: Export, destination: Destination, mapping: Mapping) -> Dataset:
+    """The export as the rows of the mapped destination team's installation:
+    numbers and the saved counter kept, refs and actors exactly as stored, no
+    lease live, and every original the app has no field for in the task's
+    import entry, which also records the pair the board moved by."""
+    if export.team_id != mapping.source:
+        raise MoveRefused(f"the export is {export.team_id}'s, not the mapping's source {mapping.source}")
+    if destination.team_id != mapping.destination:
+        raise MoveRefused(
+            f"the installation is {destination.team_id}'s, not the mapping's destination {mapping.destination}"
+        )
     refused = stops(export)
     if refused:
         raise MoveRefused("the export has stops: " + ", ".join(stop.code for stop in refused))
@@ -301,7 +344,10 @@ def dataset(export: Export, destination: Destination) -> Dataset:
             "installation_id": installation_id, "number": number, "holder_team": None,
             "holder_identity": None, "holder_alias": None, "revision": 0, "expires_at": None,
         })
-        detail: dict[str, Any] = {"task_id": task["task_id"], "ref": ref}
+        detail: dict[str, Any] = {
+            "task_id": task["task_id"], "ref": ref, "source_team": mapping.source,
+            "destination_team": mapping.destination, "mapping_sha256": mapping.sha256,
+        }
         if STATUS[task["status"]] != task["status"]:
             detail["status"] = task["status"]
         if TYPE[task["task_type"]] != task["task_type"]:
@@ -357,6 +403,7 @@ def dataset(export: Export, destination: Destination) -> Dataset:
             {"kind": "export", "team_id": export.team_id, "sha256": export.sha256,
              "exported_at": export.document["exported_at"],
              "last_write_at": export.document["last_write_at"]},
+            {"kind": "mapping", **dataclasses.asdict(mapping)},
             {"kind": "root_task_counter", "next_number": export.document["root_task_counter"]},
             *({"kind": "deleted_task", "task_id": t["task_id"], "ref": export.ref(t),
                "number": t["task_number"], "deleted_at": t["deleted_at"]}
@@ -508,11 +555,11 @@ async def read_export(target: Target) -> Export:
     return Export(json.loads(text), sha256=recorded)
 
 
-async def stage(target: Target, export: Export, destination: Destination) -> None:
+async def stage(target: Target, export: Export, destination: Destination, mapping: Mapping) -> None:
     """Writes the export's dataset into the staging schema the export was
     loaded into, built by the app's own migrations; no member request reads or
     writes it. A failed stage discards the schema, export included."""
-    data = dataset(export, destination)
+    data = dataset(export, destination, mapping)
     async with _connected(target.dsn, target.live_schema) as live:
         if not await _schema_exists(live, target.staging_schema):
             raise MoveRefused(f"{target.staging_schema} does not exist: load the export first")
@@ -642,7 +689,7 @@ async def live_listing(
 
 
 async def open_staged(
-    target: Target, destination: Destination, *, listing_sha256: str,
+    target: Target, destination: Destination, mapping: Mapping, *, listing_sha256: str,
     current: Callable[[], Awaitable[Destination]],
 ) -> None:
     """Copies the staged rows into the live tables and drops the staging schema,
@@ -668,6 +715,8 @@ async def open_staged(
             staged = await _staged(tx, schema=staging)
             if listing_digest(listing(staged)) != listing_sha256:
                 raise MoveRefused(f"{staging} does not list as the approved listing {listing_sha256}")
+            if {"kind": "mapping", **dataclasses.asdict(mapping)} not in staged.source:
+                raise MoveRefused(f"{staging} was staged by another team mapping, not {mapping.sha256}")
             if staged.source[0] != {"kind": "destination", **dataclasses.asdict(destination)}:
                 raise MoveRefused(f"{staging} was staged for {staged.source[0]}, not {destination}")
             for table in TABLES:

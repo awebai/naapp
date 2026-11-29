@@ -453,6 +453,11 @@ async def test_the_destination_refuses_an_installation_that_grants_writes(
 INSTALLATION = "installation-mapping"
 
 
+def same_team(team_id: str) -> move.Mapping:
+    """The pair of a move within one team, as the existing tests move."""
+    return move.Mapping(source=team_id, destination=team_id, sha256="1" * 64)
+
+
 def destination_of(exported: move.Export) -> move.Destination:
     """A destination value for the pure mapping; staging and opening read the live grant."""
     return move.Destination(
@@ -512,7 +517,7 @@ async def test_the_dataset_follows_each_mapping_rule(board: OldBoard, tmp_path: 
     by_id = {task["task_id"]: task for task in exported.tasks}
     number = {name: task["task_number"] for name, task in tasks.items()}
 
-    data = move.dataset(exported, destination_of(exported))
+    data = move.dataset(exported, destination_of(exported), same_team(exported.team_id))
     rows = data.rows
     staged = {task["number"]: task for task in rows["tasks"]}
     imported = {e["number"]: e["detail"] for e in rows["events"] if e["kind"] == "imported"}
@@ -564,11 +569,12 @@ async def test_the_dataset_follows_each_mapping_rule(board: OldBoard, tmp_path: 
     ]
     # What the app does not hold is in the listing's source facts.
     kinds = [record["kind"] for record in data.source]
-    assert kinds == ["destination", "export", "root_task_counter", "deleted_task", "expired_lock"]
+    assert kinds == ["destination", "export", "mapping", "root_task_counter", "deleted_task", "expired_lock"]
     assert data.source[0] == {"kind": "destination", **dataclasses.asdict(destination_of(exported))}
-    assert data.source[2]["next_number"] == exported.document["root_task_counter"]
-    assert data.source[3]["ref"] == tasks["gone"]["task_ref"]
-    assert data.source[4]["resource_key"] == "old/lock"
+    assert data.source[2] == {"kind": "mapping", **dataclasses.asdict(same_team(exported.team_id))}
+    assert data.source[3]["next_number"] == exported.document["root_task_counter"]
+    assert data.source[4]["ref"] == tasks["gone"]["task_ref"]
+    assert data.source[5]["resource_key"] == "old/lock"
 
 
 async def test_the_dataset_is_only_for_the_exported_teams_destination(
@@ -578,8 +584,8 @@ async def test_the_dataset_is_only_for_the_exported_teams_destination(
     exported = await export_of(board, tmp_path)
     elsewhere = dataclasses.replace(destination_of(exported), team_id="other-team:board.example")
 
-    with pytest.raises(move.MoveRefused, match="the destination other-team"):
-        move.dataset(exported, elsewhere)
+    with pytest.raises(move.MoveRefused, match="not the mapping's destination"):
+        move.dataset(exported, elsewhere, same_team(exported.team_id))
 
 
 async def staged(board: OldBoard, live: Any, deployment: Deployment, tmp_path: Path,
@@ -587,7 +593,7 @@ async def staged(board: OldBoard, live: Any, deployment: Deployment, tmp_path: P
     """Steps 3 to 5: the export, staged for the team's installation, and its listing."""
     exported = await loaded(board, live, tmp_path)
     destination = await deployment.destination(board.team_id)
-    await move.stage(target(live), exported, destination)
+    await move.stage(target(live), exported, destination, same_team(board.team_id))
     return exported, destination, await move.staged_listing(target(live))
 
 
@@ -598,7 +604,7 @@ async def test_the_staged_board_lists_exactly_as_its_export(
 
     exported, destination, from_staging = await staged(board, live, deployment, tmp_path)
 
-    assert from_staging == move.listing(move.dataset(exported, destination))
+    assert from_staging == move.listing(move.dataset(exported, destination, same_team(exported.team_id)))
     assert destination.installation_id == installed["installation_id"]
     # Staging is out of reach of the installation's members: the live tables hold none of it.
     for table in ("installations", "tasks", "claims", "locks", "comments", "dependencies", "events"):
@@ -616,7 +622,7 @@ async def test_a_staged_row_that_differs_from_the_export_shows_in_the_listing(
         "Written by someone else", tasks["script"]["task_number"],
     )
 
-    assert await move.staged_listing(target(live)) != move.listing(move.dataset(exported, destination))
+    assert await move.staged_listing(target(live)) != move.listing(move.dataset(exported, destination, same_team(exported.team_id)))
 
 
 async def test_stage_refuses_an_export_with_stops(
@@ -640,11 +646,11 @@ async def test_a_retry_stages_only_from_a_new_load_after_a_discard(
     await board.create("alice", title="Two")
 
     with pytest.raises(move.MoveRefused, match="already staged"):
-        await move.stage(target(live), await export_of(board, tmp_path), destination)
+        await move.stage(target(live), await export_of(board, tmp_path), destination, same_team(board.team_id))
     assert await move.discard(target(live)) is True
     exported, destination, from_staging = await staged(board, live, deployment, tmp_path)
 
-    assert from_staging == move.listing(move.dataset(exported, destination))
+    assert from_staging == move.listing(move.dataset(exported, destination, same_team(exported.team_id)))
     assert [task["title"] for task in exported.tasks] == ["One", "Two"]
 
 
@@ -703,7 +709,7 @@ async def test_a_board_larger_than_ours_loads_and_stages_whole(
     assert (len(exported.tasks), len(exported.comments)) == (750, 4500)
     assert (tmp_path / "export.json").stat().st_size > 5_000_000
     assert exported.sha256 == hashlib.sha256(loaded_text(tmp_path / "export.json").encode()).hexdigest()
-    assert from_staging == move.listing(move.dataset(exported, destination))
+    assert from_staging == move.listing(move.dataset(exported, destination, same_team(exported.team_id)))
 
 
 async def test_open_makes_the_approved_staging_the_installation_dataset(
@@ -712,9 +718,9 @@ async def test_open_makes_the_approved_staging_the_installation_dataset(
     tasks = await full_board(board)
     exported, destination, from_staging = await staged(board, live, deployment, tmp_path)
 
-    await move.open_staged(target(live), destination, listing_sha256=move.listing_digest(from_staging), current=lambda: deployment.destination(board.team_id))
+    await move.open_staged(target(live), destination, same_team(board.team_id), listing_sha256=move.listing_digest(from_staging), current=lambda: deployment.destination(board.team_id))
 
-    data = move.dataset(exported, destination)
+    data = move.dataset(exported, destination, same_team(exported.team_id))
     assert await move.live_listing(target(live), destination.installation_id) == move.listing(data, source=False)
     assert not await staging_exists(live)
     # The app itself reads and writes the moved board.
@@ -758,7 +764,7 @@ async def test_a_rolled_back_installation_refuses_every_write_once_resumed(
 ) -> None:
     await board.create("alice", title="Old")
     _, destination, approved = await staged(board, live, deployment, tmp_path)
-    await move.open_staged(target(live), destination, listing_sha256=move.listing_digest(approved), current=lambda: deployment.destination(board.team_id))
+    await move.open_staged(target(live), destination, same_team(board.team_id), listing_sha256=move.listing_digest(approved), current=lambda: deployment.destination(board.team_id))
     opened = await deployment.install(
         board.team_id, ["tasks.read", "tasks.write", "tasks.override"],
         expected_generation=installed["generation"],
@@ -777,9 +783,9 @@ async def test_a_rolled_back_installation_refuses_every_write_once_resumed(
 async def opened(board: OldBoard, live: Any, deployment: Deployment, tmp_path: Path) -> move.Dataset:
     """Steps 3 to 6: the board moved into the team's installation."""
     exported, destination, approved = await staged(board, live, deployment, tmp_path)
-    await move.open_staged(target(live), destination, listing_sha256=move.listing_digest(approved),
+    await move.open_staged(target(live), destination, same_team(board.team_id), listing_sha256=move.listing_digest(approved),
                            current=lambda: deployment.destination(board.team_id))
-    return move.dataset(exported, destination)
+    return move.dataset(exported, destination, same_team(exported.team_id))
 
 
 async def test_the_rollback_compare_lists_the_live_dataset_with_no_writer_left(
@@ -848,7 +854,7 @@ async def test_open_refuses_staging_that_changed_after_its_listing_was_approved(
     changed = await move.staged_listing(target(live))
 
     with pytest.raises(move.MoveRefused, match="does not list as the approved listing"):
-        await move.open_staged(target(live), destination, listing_sha256=move.listing_digest(approved), current=lambda: deployment.destination(board.team_id))
+        await move.open_staged(target(live), destination, same_team(board.team_id), listing_sha256=move.listing_digest(approved), current=lambda: deployment.destination(board.team_id))
 
     assert await move.staged_listing(target(live)) == changed
     assert await move.live_listing(target(live), destination.installation_id) == b""
@@ -864,7 +870,7 @@ async def test_open_refuses_a_stage_replaced_after_its_listing_was_approved(
     _, _, replacement = await staged(board, live, deployment, tmp_path)
 
     with pytest.raises(move.MoveRefused, match="does not list as the approved listing"):
-        await move.open_staged(target(live), destination, listing_sha256=move.listing_digest(approved), current=lambda: deployment.destination(board.team_id))
+        await move.open_staged(target(live), destination, same_team(board.team_id), listing_sha256=move.listing_digest(approved), current=lambda: deployment.destination(board.team_id))
 
     assert await move.staged_listing(target(live)) == replacement
     assert await move.live_listing(target(live), destination.installation_id) == b""
@@ -887,7 +893,7 @@ async def test_open_refuses_when_the_installation_changed_after_staging(
             return now
 
         with pytest.raises(move.MoveRefused, match="was staged for"):
-            await move.open_staged(target(live), now, listing_sha256=move.listing_digest(approved), current=current)
+            await move.open_staged(target(live), now, same_team(board.team_id), listing_sha256=move.listing_digest(approved), current=current)
 
     assert await move.staged_listing(target(live)) == approved
 
@@ -911,7 +917,7 @@ async def test_open_refuses_an_installation_changed_while_it_waited_for_the_stag
         # A writer on the staging tables: open waits for it.
         await writer.execute(f'LOCK TABLE "{target(live).staging_schema}".tasks IN ROW EXCLUSIVE MODE')
         opening = asyncio.ensure_future(move.open_staged(
-            target(live), destination, listing_sha256=move.listing_digest(approved), current=current,
+            target(live), destination, same_team(board.team_id), listing_sha256=move.listing_digest(approved), current=current,
         ))
         await waiting_on_locks(live, 1)
         await deployment.install(board.team_id, scopes, expected_generation=installed["generation"])
@@ -934,7 +940,7 @@ async def test_open_refuses_an_installation_that_already_has_rows(
     before = await move.live_listing(target(live), destination.installation_id)
 
     with pytest.raises(move.MoveRefused, match="already has"):
-        await move.open_staged(target(live), destination, listing_sha256=move.listing_digest(approved), current=lambda: deployment.destination(board.team_id))
+        await move.open_staged(target(live), destination, same_team(board.team_id), listing_sha256=move.listing_digest(approved), current=lambda: deployment.destination(board.team_id))
 
     assert await move.live_listing(target(live), destination.installation_id) == before
     assert await move.staged_listing(target(live)) == approved
@@ -949,12 +955,15 @@ def app_options(coordination: Any) -> dict[str, Any]:
     }
 
 
-async def command(deployment: Deployment, coordination: Any, *args: str) -> str:
+async def command(
+    deployment: Deployment, coordination: Any, *args: str, mapping_path: Path = move.MAPPING_FILE,
+) -> str:
     """One operator job, in-process, with the deployment's settings; the app
     reaches the in-process registry through its transport and the server at its site."""
     out = io.StringIO()
     status = await cli.run(
         list(args), settings=deployment.settings, out=out, app_options=app_options(coordination),
+        mapping_path=mapping_path,
     )
     assert status == 0
     return out.getvalue()
@@ -987,8 +996,9 @@ async def test_the_operator_moves_the_board_with_the_jobs(
 
     checked = await command(deployment, coordination, "check")
     assert checked == f"no stops in export sha256 {exported.sha256}\n"
-    export_line = await command(deployment, coordination, "list-export")
-    staged_line = await command(deployment, coordination, "stage")
+    within = mapping_file(tmp_path, board.team_id, board.team_id)
+    export_line = await command(deployment, coordination, "list-export", mapping_path=within)
+    staged_line = await command(deployment, coordination, "stage", mapping_path=within)
     assert staged_line == (
         f"staged {installed['installation_id']} generation {installed['generation']}"
         f" in {target(live).staging_schema}\n"
@@ -1023,7 +1033,7 @@ async def test_the_operator_moves_the_board_with_the_jobs(
         "dataset sha256 {sha256:sha256} bytes {bytes:uint} lines {lines:uint}", digest_fields(baseline),
     )
 
-    await command(deployment, coordination, "open", "--listing-sha256", digest)
+    await command(deployment, coordination, "open", "--listing-sha256", digest, mapping_path=within)
 
     live_line = await command(deployment, coordination, "list-live", "--installation-id", installed["installation_id"])
     assert live_line == f"platform roles: none\n{move.digest_line(baseline)}\n"
@@ -1089,3 +1099,120 @@ async def test_the_jobs_exit_with_the_stop_or_the_refusal(
     assert receipt("board-move-check", missing.stderr.decode()) == (
         "refused: {schema:object} does not exist: load the export first", schema,
     )
+
+
+# --- the team mapping (Tasks spec section 8, draft 10) --------------------------
+# The board moves from its team on the frozen service to a team on the new one,
+# by one reviewed pair of team ids. The existing tests move within one team,
+# a pair whose source and destination are the same.
+
+def mapping_file(tmp_path: Path, source: str, destination: str) -> Path:
+    path = tmp_path / "mapping.json"
+    path.write_text(json.dumps({"source": source, "destination": destination}) + "\n", encoding="utf-8")
+    return path
+
+
+@pytest.mark.parametrize(("content", "refused"), [
+    (None, True),
+    ('{"source": "a:x.example"}', True),
+    ('{"source": "a:x.example", "destination": "b:y.example", "extra": "c:z.example"}', True),
+    ('{"source": "not a team", "destination": "b:y.example"}', True),
+    ('[["a:x.example", "b:y.example"]]', True),
+    ('{"source": "a:x.example", "destination": "b:y.example"}', False),
+])
+def test_the_mapping_names_exactly_one_source_and_one_destination_team(
+    tmp_path: Path, content: str | None, refused: bool,
+) -> None:
+    path = tmp_path / "mapping.json"
+    if content is not None:
+        path.write_text(content, encoding="utf-8")
+
+    if refused:
+        with pytest.raises(move.MoveRefused):
+            move.read_mapping(path)
+    else:
+        assert move.read_mapping(path) == move.Mapping(
+            source="a:x.example", destination="b:y.example",
+            sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+        )
+
+
+@pytest.fixture
+async def elsewhere(coordination: Any, tasks_db: Any, deployment: Deployment) -> dict:
+    """The destination team on the new service, with the app installed read-only."""
+    destination = await old_board(coordination, tasks_db, ["carol"])
+    return {"team_id": destination.team_id, **await deployment.install(destination.team_id, ["tasks.read"])}
+
+
+async def test_the_board_moves_to_the_mapped_destination_team(
+    board: OldBoard, live: Any, deployment: Deployment, elsewhere: dict, tmp_path: Path,
+) -> None:
+    tasks = await full_board(board)
+    mapping = move.read_mapping(mapping_file(tmp_path, board.team_id, elsewhere["team_id"]))
+    exported = await loaded(board, live, tmp_path)
+    destination = await deployment.destination(elsewhere["team_id"])
+
+    await move.stage(target(live), exported, destination, mapping)
+    approved = await move.staged_listing(target(live))
+    await move.open_staged(target(live), destination, mapping, listing_sha256=move.listing_digest(approved),
+                           current=lambda: deployment.destination(elsewhere["team_id"]))
+
+    data = move.dataset(exported, destination, mapping)
+    assert await move.live_listing(target(live), elsewhere["installation_id"]) == move.listing(data, source=False)
+    imported = [e["detail"] for e in data.rows["events"] if e["kind"] == "imported"]
+    # The old ref, from the source team's slug, and the pair it moved by, in every import entry.
+    script = tasks["script"]
+    entry = next(d for d in imported if d["task_id"] == script["task_id"])
+    assert entry["ref"] == script["task_ref"]
+    assert all(
+        (d["source_team"], d["destination_team"], d["mapping_sha256"])
+        == (board.team_id, elsewhere["team_id"], mapping.sha256)
+        for d in imported
+    )
+    assert {"kind": "mapping", "source": board.team_id, "destination": elsewhere["team_id"],
+            "sha256": mapping.sha256} in data.source
+
+
+async def test_stage_refuses_an_export_or_a_destination_outside_the_mapping(
+    board: OldBoard, live: Any, deployment: Deployment, installed: dict, elsewhere: dict, tmp_path: Path,
+) -> None:
+    await board.create("alice", title="Old")
+    exported = await loaded(board, live, tmp_path)
+    to_elsewhere = await deployment.destination(elsewhere["team_id"])
+    to_board = await deployment.destination(board.team_id)
+
+    # Another team's export.
+    with pytest.raises(move.MoveRefused):
+        await move.stage(target(live), exported, to_elsewhere,
+                         move.read_mapping(mapping_file(tmp_path, elsewhere["team_id"], elsewhere["team_id"])))
+    # The installation found is not on the pair's destination.
+    with pytest.raises(move.MoveRefused):
+        await move.stage(target(live), exported, to_board,
+                         move.read_mapping(mapping_file(tmp_path, board.team_id, elsewhere["team_id"])))
+    assert not await live.fetch_value(
+        "SELECT to_regclass($1)", f"{target(live).staging_schema}.installations"
+    )
+
+
+async def test_open_refuses_staging_bound_to_another_mapping_or_reopened(
+    board: OldBoard, live: Any, deployment: Deployment, elsewhere: dict, tmp_path: Path,
+) -> None:
+    await board.create("alice", title="Old")
+    mapping = move.read_mapping(mapping_file(tmp_path, board.team_id, elsewhere["team_id"]))
+    exported = await loaded(board, live, tmp_path)
+    destination = await deployment.destination(elsewhere["team_id"])
+    await move.stage(target(live), exported, destination, mapping)
+    approved = move.listing_digest(await move.staged_listing(target(live)))
+    current = lambda: deployment.destination(elsewhere["team_id"])  # noqa: E731
+
+    # The same pair in another file is another reviewed mapping.
+    respelled = move.Mapping(mapping.source, mapping.destination, "0" * 64)
+    with pytest.raises(move.MoveRefused):
+        await move.open_staged(target(live), destination, respelled, listing_sha256=approved, current=current)
+
+    await move.open_staged(target(live), destination, mapping, listing_sha256=approved, current=current)
+    before = await move.live_listing(target(live), elsewhere["installation_id"])
+    # An exact retry creates no second import and changes no number.
+    with pytest.raises(move.MoveRefused):
+        await move.open_staged(target(live), destination, mapping, listing_sha256=approved, current=current)
+    assert await move.live_listing(target(live), elsewhere["installation_id"]) == before

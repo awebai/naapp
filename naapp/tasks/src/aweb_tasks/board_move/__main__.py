@@ -20,6 +20,7 @@ import json
 import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any, TextIO
 
 from aweb_tasks.app import create_app
@@ -69,8 +70,10 @@ async def destination_of(
 
 async def run(
     argv: list[str], *, settings: TasksSettings, out: TextIO,
-    app_options: dict[str, Any] | None = None,
+    app_options: dict[str, Any] | None = None, mapping_path: Path = move.MAPPING_FILE,
 ) -> int:
+    """``mapping_path`` is the reviewed team mapping the image ships; a test
+    names its own. The operator never names it at a job."""
     args = _parser().parse_args(argv)
     target = move.Target(dsn=settings.database_url, live_schema=settings.db_schema)
     if args.command == "discard":
@@ -99,21 +102,23 @@ async def run(
             return 2
         print(f"no stops in export sha256 {export.sha256}", file=out)
         return 0
-    async with destination_of(export.team_id, settings, app_options or {}) as destination:
+    # Every job that names the installation reads the mapped destination team's grant.
+    mapping = move.read_mapping(mapping_path)
+    async with destination_of(mapping.destination, settings, app_options or {}) as destination:
         if args.command == "list-export":
-            data = move.listing(move.dataset(export, destination))
+            data = move.listing(move.dataset(export, destination, mapping))
             print("export " + await move.store_listing(target, "export", data), file=out)
         elif args.command == "stage":
-            await move.stage(target, export, destination)
+            await move.stage(target, export, destination, mapping)
             print(f"staged {destination.installation_id} generation {destination.generation}"
                   f" in {target.staging_schema}", file=out)
         elif args.command == "open":
             async def current() -> move.Destination:
-                async with destination_of(export.team_id, settings, app_options or {}) as now:
+                async with destination_of(mapping.destination, settings, app_options or {}) as now:
                     return now
 
             await move.open_staged(
-                target, destination, listing_sha256=args.listing_sha256, current=current,
+                target, destination, mapping, listing_sha256=args.listing_sha256, current=current,
             )
             print(f"opened {destination.installation_id}; {target.staging_schema} dropped", file=out)
     return 0

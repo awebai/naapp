@@ -148,20 +148,31 @@ async def test_authority_lapsing_while_the_effect_runs_refuses_at_check_and_roll
     # The server answers with authority fresh for two seconds only.
     grants.grant = dataclasses.replace(standing, fresh_until=time.monotonic_ns() + seconds_to_ns(2))
 
-    async def slow_work() -> None:
-        # The effect's work outlasts that authority, after prepare.
-        while time.monotonic_ns() <= grants.grant.fresh_until + 500_000_000:
-            await asyncio.sleep(0.1)
+    async def wait_for_fence_expiry() -> None:
+        # After the real enqueue, wait on the deadline written by refresh.
+        # The final fence checks this deadline against PostgreSQL's own clock.
+        async with asyncio.timeout(5):
+            deadline = await world.db.fetch_value(
+                "SELECT fresh_until FROM {{tables.installation_fences}} "
+                "WHERE app_id=$1 AND team_id=$2",
+                APP_ID,
+                TEAM_ID,
+            )
+            assert deadline is not None
+            await world.db.execute("SELECT pg_sleep_until($1::timestamptz)", deadline)
 
     device = SoftAuthenticator(ORIGIN)
     async with console(world) as client:
         before, handed = await effect_state(world), len(world.handed)
-        world.pause_after_enqueue[0] = slow_work
-        refused = await enrol(client, token, device)
-        world.pause_after_enqueue[0] = None
-        assert (refused.status_code, refused.json()) == (403, {"detail": "enrolment_refused"})
+        world.pause_after_enqueue[0] = wait_for_fence_expiry
+        try:
+            refused = await enrol(client, token, device)
+        finally:
+            world.pause_after_enqueue[0] = None
         # The effect reached its event before the refusal: it was check that refused.
         assert len(world.handed) == handed + 1
+        assert refused.status_code == 403, refused.status_code
+        assert refused.json() == {"detail": "enrolment_refused"}
         assert await effect_state(world) == before
         # Fresh authority again; the link was not spent and a fresh ceremony completes.
         grants.grant = dataclasses.replace(

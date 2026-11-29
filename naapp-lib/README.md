@@ -251,6 +251,37 @@ setting is the core's base URL, not a bare origin: https, or http on `127.0.0.1`
 (`https://core.example/api`), and no query, fragment or userinfo. Events are
 posted to `<base>/v1/events/app`.
 
+### Where app events go
+
+`<PREFIX>APP_EVENTS_ROUTING` chooses where each team's app events go.
+
+- `fixed`, the default: every team's events go to `<PREFIX>APP_EVENTS_ORIGIN`,
+  as above.
+- `team-server`: each team's events go to the server its controller-signed
+  `aweb.team-server/1` record names, the same record grant and hook reads
+  follow. The base in the record carries any mount, so a server behind `/api`
+  is signed for `/api/v1/events/app`, with its origin as the audience. The
+  deployment's one configured AWID registry is the only issuer; a team whose
+  domain names another is refused.
+
+  An event is pinned to its team's route when it is enqueued, from what the
+  app last verified for that team, with no I/O in the caller's transaction: a
+  member's request has just verified its team's route, and other producers call
+  `await runtime.app_events.prefetch(team_id)` before their transaction. An
+  event whose route is not verified then is recorded as blocked: the write
+  commits, and the event is never sent. Ahead of each drain pass, outside the
+  drain's locks, the app verifies again the routes of teams with pinned
+  deliveries due; each send then checks that still-fresh verification against
+  the pin and posts once through the egress guard, as team-server reads go
+  (`TEAM_SERVER_INTERNAL_ORIGINS` for an operator's own servers). A team whose record changed after its events were pinned
+  stalls them (`route_changed` in the outbox status) and nothing is re-signed
+  for the new route; a route not verified in time waits (`route_unverified`).
+
+  Switching an app from `fixed`: events enqueued under the fixed origin carry
+  no route and keep draining to `<PREFIX>APP_EVENTS_ORIGIN`, whether or not the
+  drain has picked them up yet. Keep it set until they have drained; the app
+  refuses to start in `team-server` routing without it while any remain.
+
 ### The served manifest
 
 The committed `aweb-app.json` is a template. It declares the app's kids and the

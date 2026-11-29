@@ -1194,6 +1194,12 @@ def _bounded_health_body(stream: Any) -> tuple[bytes, bool]:
     return body_with_marker[:HEALTH_BODY_CAPTURE_LIMIT], complete
 
 
+# Library's /health as the naapp runtime serves it: its identity, and, when
+# present, the deployment identity, the dependency checks and their details.
+HEALTH_REQUIRED_FIELDS = frozenset({"status", "service", "build"})
+HEALTH_PAYLOAD_FIELDS = HEALTH_REQUIRED_FIELDS | {"deployment", "checks", "details"}
+
+
 def verify_health(
     url: str,
     *,
@@ -1321,9 +1327,10 @@ def verify_health(
                 subject_sha256=subject_sha256,
             )
         raise OpsError(f"Library health returned missing build identity from {url}")
-    if not isinstance(payload, dict) or set(payload) not in (
-        {"status", "service", "build"},
-        {"status", "service", "build", "deployment"},
+    if (
+        not isinstance(payload, dict)
+        or not HEALTH_REQUIRED_FIELDS <= set(payload)
+        or not set(payload) <= HEALTH_PAYLOAD_FIELDS
     ):
         if capability is not None:
             capability.terminal_child(
@@ -1342,6 +1349,17 @@ def verify_health(
                 subject_sha256=subject_sha256,
             )
         raise OpsError(f"unexpected Library health payload from {url}")
+    # The runtime's dependency checks must all be ok; its details are never read.
+    checks = payload.get("checks", {})
+    if not isinstance(checks, dict) or any(value != "ok" for value in checks.values()):
+        if capability is not None:
+            capability.terminal_child(
+                f"health.{capability_surface}.payload-contract",
+                outcome="expected-failure",
+                assertion_code=f"health.{capability_surface}.payload-contract.rejected",
+                subject_sha256=subject_sha256,
+            )
+        raise OpsError(f"Library health checks are not all ok from {url}")
     build = payload["build"]
     if not isinstance(build, dict) or set(build) != {"git_sha"}:
         if capability is not None:

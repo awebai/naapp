@@ -15,7 +15,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from urllib.parse import quote
@@ -246,16 +246,48 @@ class TeamServerReach:
         server's team over the exact URL sent; ``None`` sends a public read.
         ``timeout`` bounds the read, both attempts together."""
         read = _Read(server=server, signer=signer, max_bytes=max_bytes, timeout=timeout)
+        return await self._send(
+            "GET", server, path, sign=read.headers, body=b"", max_bytes=max_bytes, timeout=timeout
+        )
+
+    async def post(
+        self,
+        server: TeamServer,
+        path: str,
+        *,
+        body: bytes,
+        sign: Callable[[str], Mapping[str, str]],
+        max_bytes: int,
+        timeout: float,
+    ) -> TeamServerAnswer:
+        """POST ``body`` to ``path`` under the server's URL. ``sign`` is given
+        the exact URL sent and returns the request's headers, its credential
+        among them. ``timeout`` bounds the send, both attempts together."""
+        return await self._send(
+            "POST", server, path, sign=sign, body=body, max_bytes=max_bytes, timeout=timeout
+        )
+
+    async def _send(
+        self,
+        method: str,
+        server: TeamServer,
+        path: str,
+        *,
+        sign: Callable[[str], Mapping[str, str]],
+        body: bytes,
+        max_bytes: int,
+        timeout: float,
+    ) -> TeamServerAnswer:
         url = f"{server.server_url}{path}"
         deadline = asyncio.get_running_loop().time() + timeout
         try:
             canonical = canonical_url(url)
-            headers = list(read.headers(str(canonical)).items())
+            headers = list(sign(str(canonical)).items())
             entry = {
                 "host": canonical.host,
                 "port": canonical.port,
                 "path": canonical.path,
-                "methods": ["GET"],
+                "methods": [method],
             }
             public = parse_destination(
                 entry, internal_destinations=self._egress.addresses.internal_destinations
@@ -264,21 +296,23 @@ class TeamServerReach:
             async def send(destination: Destination) -> Response:
                 remaining = max(deadline - asyncio.get_running_loop().time(), 0.001)
                 return await self._egress.send(
-                    "GET",
+                    method,
                     canonical,
                     destination,
-                    # Every header is the app credential, injected; the read
-                    # sends no caller headers for the credential detector to judge.
+                    # Every header is the caller's credential handling, injected;
+                    # the request sends no caller headers for the credential
+                    # detector to judge.
                     header_rules=HeaderRules(
                         injected=[name for name, _ in headers],
                         amz_allowed=(),
                         is_credential=lambda value: False,
                     ),
                     injected=headers,
+                    body=body,
                     bounds=Bounds(
                         connect_timeout=min(remaining, CONNECT_TIMEOUT_SECONDS),
                         total_timeout=min(remaining, TOTAL_TIMEOUT_SECONDS),
-                        max_response_bytes=read.max_bytes,
+                        max_response_bytes=max_bytes,
                     ),
                 )
 

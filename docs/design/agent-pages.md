@@ -8,9 +8,9 @@ lane's own tasks, which D1 checks for fit; the joint assurance policy remains
 a recommendation to Juan. Juan's 2026-10-19
 approved direction and its six binding decisions govern it. No implementation,
 production probes or customer writes are part of D1. Scope changes below are
-recommendations to Juan. `aweb_naapp` builds the outsider action links
-([page-links.md](../page-links.md)) and page export, deletion, backup and
-retention ([page-store.md](../page-store.md)).
+recommendations to Juan. `aweb_naapp` builds the shared capability-link runtime
+([page-links.md](../page-links.md)) and page export, deletion, retention and
+backup-expiry coverage ([page-store.md](../page-store.md)).
 
 In this design, Cloud means aweb's hosted operator. Every requirement placed on
 it is stated generically, so it holds for any hosted operator or custodial
@@ -449,8 +449,10 @@ signature and certificate alongside it. The task service verifies signature,
 certificate binding/current revocation, audience, active installation generation,
 `requests:create` scope, exact body hash, target and validity before dedup/commit.
 Original actor is not supplied through a trusted-header shortcut. Replays return
-the existing task only to an authorized caller; changed body conflicts. Expired
-or revoked authority is refused; it is never silently replaced by another actor.
+the existing task only to an authorized caller; changed body conflicts. The
+receiving service must refuse expired or revoked authority, and must never
+silently replace it with another actor. `aweb_naapp`'s verifier refuses an
+authorization outside its validity window (`authorization_expired`).
 
 App transport uses the installed app's registered key, but a **new purpose**
 `auth: "app-request"` and `Authorization: AWEB-App-Request DIDKey …`, binding the
@@ -1064,8 +1066,9 @@ property owner, approves only as an owner-designated app-local passkey approver
 through the same B2/B3 primitive as secrets; the one-use link only locates the
 request. Outsiders can therefore decide, by passkey and never by bearer link.
 The link-write binding, nonce store, expiry/revocation race and replay vectors
-are frozen with Athena at C4. `aweb_naapp` builds these action links
-([page-links.md](../page-links.md)).
+are frozen with Athena at C4. `aweb_naapp` builds the shared capability-link
+runtime that admits link actions ([page-links.md](../page-links.md)); each
+workflow above is a requirement on the host app's action handler.
 
 The prompt-injection control is structural, not instructional. External
 effects need member or passkey approval, consumed at an enforcing adapter

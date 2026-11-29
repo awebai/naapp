@@ -12,6 +12,7 @@ verified, and checked again before each send; nothing is ever sent to a route
 the event was not pinned to.
 """
 
+import asyncio
 import base64
 import json
 import secrets
@@ -77,6 +78,8 @@ class Servers:
     site: TeamServerSite
     received: list[dict[str, Any]] = field(default_factory=list)
     status: int = 202
+    # Seconds each answer is held, as a slow server holds it.
+    hold: float = 0.0
 
     def origin(self, name: str) -> str:
         return f"https://{name}:{self.site.tls.port}"
@@ -97,6 +100,8 @@ def _receiving(servers: Servers) -> FastAPI:
                 "signed": _signed(request.headers["x-aweb-signed-payload"]),
             }
         )
+        if servers.hold:
+            await asyncio.sleep(servers.hold)
         return Response(status_code=servers.status)
 
     return app
@@ -429,6 +434,43 @@ async def test_a_route_pinned_to_another_team_is_refused(
     delivered = [seen["team"] for seen in servers.received]
     assert delivered == [_TEAM_B]
     assert ("app-events:refused", "cancelled", None) in await _deliveries(db)
+
+
+async def test_a_held_post_is_bounded_retried_and_sent_nowhere_else(
+    db, registry, servers, teams, seed, clock
+) -> None:
+    directory = _directory(registry, clock)
+    events = _events(seed, directory, _reach(servers), app_emit_timeout_seconds=0.5)
+    await events.prefetch(_TEAM_A)
+    await _emit(db, events, _TEAM_A)
+    servers.hold = 3.0
+
+    started = asyncio.get_running_loop().time()
+    await _pass(db, events, servers)
+
+    # The send gave up within its bound, and the delivery waits to be retried
+    # on the same pinned route.
+    assert asyncio.get_running_loop().time() - started < 2.5
+    [(target, state, error)] = await _deliveries(db)
+    assert (target, state) == ("app-events:team-server", "pending")
+    assert error is not None
+    assert [seen["host"] for seen in servers.received] == [f"{_NAME_A}:{servers.site.tls.port}"]
+
+
+async def test_competing_drains_send_each_pinned_event_once(
+    db, registry, servers, teams, seed, clock
+) -> None:
+    directory = _directory(registry, clock)
+    events = _events(seed, directory, _reach(servers))
+    for team_id in (_TEAM_A, _TEAM_B):
+        await events.prefetch(team_id)
+        await _emit(db, events, team_id)
+    servers.hold = 0.3
+
+    await asyncio.gather(*(_pass(db, events, servers) for _ in range(3)))
+
+    assert sorted(seen["team"] for seen in servers.received) == [_TEAM_A, _TEAM_B]
+    assert {state for _, state, _ in await _deliveries(db)} == {"delivered"}
 
 
 async def test_fixed_origin_events_drain_on_their_original_route_in_every_state(

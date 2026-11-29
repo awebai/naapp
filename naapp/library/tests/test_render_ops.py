@@ -460,7 +460,7 @@ def test_health_accepts_public_deployment_identity(
     )
 
     assert render_ops.verify_health(
-        "https://library.example/health", expected_commit=_SHA_A
+        "https://library.example/health", expected_commit=_SHA_A, expected_service_id="srv-abc123"
     ) == payload
 
 
@@ -1435,10 +1435,12 @@ def test_health_client_proof_requires_same_path_red_then_green(
         url: str,
         *,
         expected_commit: str,
+        expected_service_id: str,
         allow_legacy_missing_build: bool,
         user_agent: str,
         evidence,
     ):
+        assert expected_service_id == config.service_id
         calls.append((url, user_agent, expected_commit, allow_legacy_missing_build))
         evidence.record(
             {
@@ -3061,3 +3063,17 @@ def test_health_with_checks_still_refuses_a_wrong_status_service_or_build(
     with pytest.raises(error) as raised:
         render_ops.verify_health(url, expected_commit=_SHA_A)
     assert _DETAILS_MARKER not in str(raised.value)
+
+
+
+def test_health_refuses_a_deployment_of_another_render_service(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Another service running the same commit is not the pinned deploy."""
+    url = _serve_health(monkeypatch, deployment_health_payload(service_id="srv-other999"))
+    with pytest.raises(render_ops.OpsError, match="another Render service"):
+        render_ops.verify_health(url, expected_commit=_SHA_A, expected_service_id="srv-abc123")
+
+
+def test_health_with_a_deployment_block_needs_the_expected_service(monkeypatch: pytest.MonkeyPatch) -> None:
+    url = _serve_health(monkeypatch, deployment_health_payload())
+    with pytest.raises(render_ops.OpsError, match="no expected service"):
+        render_ops.verify_health(url, expected_commit=_SHA_A)

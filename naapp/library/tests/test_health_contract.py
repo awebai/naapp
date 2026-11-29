@@ -74,7 +74,9 @@ def test_the_deploy_tool_accepts_library_s_own_health_answer(
             return body
 
     monkeypatch.setattr(render_ops, "open_health_url", lambda url, timeout, user_agent: Response())
-    payload = render_ops.verify_health(url, expected_commit=_COMMIT)
+    payload = render_ops.verify_health(
+        url, expected_commit=_COMMIT, expected_service_id=_CONFIG.service_id
+    )
 
     # The shape the production deploy met: identity plus the app's own checks.
     assert {"deployment", "checks", "details"} <= set(payload)

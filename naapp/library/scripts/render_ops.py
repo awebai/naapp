@@ -1204,6 +1204,7 @@ def verify_health(
     url: str,
     *,
     expected_commit: str,
+    expected_service_id: str | None = None,
     allow_legacy_missing_build: bool = False,
     timeout: float = HEALTH_REQUEST_TIMEOUT_SECONDS,
     user_agent: str = HEALTH_USER_AGENT,
@@ -1388,7 +1389,16 @@ def verify_health(
             f"Library health build mismatch from {url}: observed {observed}, expected {expected}"
         )
     if "deployment" in payload:
-        _validated_public_deployment_identity(payload["deployment"], expected_commit=observed)
+        deployment = _validated_public_deployment_identity(
+            payload["deployment"], expected_commit=observed
+        )
+        # The same commit served by another Render service is not the pinned deploy.
+        if expected_service_id is None:
+            raise OpsError(
+                f"Library health at {url} names a deployment, and no expected service was given"
+            )
+        if deployment["service_id"] != expected_service_id:
+            raise OpsError(f"Library health at {url} names a deployment of another Render service")
     return payload
 
 
@@ -1425,6 +1435,7 @@ def verify_health_surfaces(
             origin = verify_health(
                 origin_url,
                 expected_commit=expected_commit,
+                expected_service_id=config.service_id,
                 allow_legacy_missing_build=allow_legacy_missing_build,
                 timeout=min(HEALTH_REQUEST_TIMEOUT_SECONDS, remaining),
                 evidence=evidence,
@@ -1439,6 +1450,7 @@ def verify_health_surfaces(
             public = verify_health(
                 public_url,
                 expected_commit=expected_commit,
+                expected_service_id=config.service_id,
                 allow_legacy_missing_build=allow_legacy_missing_build,
                 timeout=min(HEALTH_REQUEST_TIMEOUT_SECONDS, remaining),
                 evidence=evidence,
@@ -1594,6 +1606,7 @@ def command_health_client_proof(args: argparse.Namespace) -> dict[str, Any]:
         verify_health(
             url,
             expected_commit=expected_commit,
+            expected_service_id=config.service_id,
             allow_legacy_missing_build=allow_legacy_missing_build,
             user_agent=BLOCKED_BASELINE_USER_AGENT,
             evidence=evidence,
@@ -1633,6 +1646,7 @@ def command_health_client_proof(args: argparse.Namespace) -> dict[str, Any]:
         payload = verify_health(
             url,
             expected_commit=expected_commit,
+            expected_service_id=config.service_id,
             allow_legacy_missing_build=allow_legacy_missing_build,
             user_agent=HEALTH_USER_AGENT,
             evidence=evidence,

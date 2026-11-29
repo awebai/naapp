@@ -146,9 +146,14 @@ Go on on `outcome: succeeded` and its receipt, `<staging schema> dropped` or `<s
 
     make prod-job JOB_NAME=board-move-open JOB_ARGS=listing_sha256=<the approved digest>
 
-- **Go on only on both:** `outcome: succeeded`, and the receipt `opened <installation>; <staging schema> dropped`.
-- A refusal shows as `outcome: failed` and its `refused:` receipt. An exact retry refuses, because the installation already has live rows, so it creates no second import and changes no number.
-- Two refusals print the whole installation they compared, which the receipt types refuse: "the installation changed while open waited" and "was staged for". They are only counted, and end `receipts_incomplete`, and a rerun ends the same way while the cause holds.
+- **Its receipt `opened <installation>; <staging schema> dropped`, with `outcome: succeeded`, means open committed.** It is not yet the go-ahead for writes: the readback below is.
+- A refusal shows as `outcome: failed` and its `refused:` receipt, and copies nothing.
+- Two refusals print the whole installation they compared, which the receipt types refuse: "the installation changed while open waited" and "was staged for". They are only counted, and end `receipts_incomplete`.
+- **A rerun after a committed open refuses, and creates no second import.** It refuses because open dropped the staging schema with the export it held, so the rerun stops at `<staging schema> does not exist: load the export first`. That is the same receipt as a load that never happened, so it says nothing about whether open committed.
+
+**If open's receipt is missing, incomplete or a refusal, don't rerun open to find out.** The old writers stay quiesced and the grant stays `tasks.read` only. The readback below decides:
+- Its digest matches the approved `dataset` line: open committed. Go on as below.
+- Otherwise nothing more runs. The verifier decides between rolling back and a new attempt, with `list-staged` showing whether staging still exists.
 
 It reads the team's grant afresh, then in one transaction:
 - locks the staging tables, so nothing changes them until the transaction ends;
@@ -161,7 +166,14 @@ A refusal copies and drops nothing.
 
 **Operator hold: make no installation change from step 4 until open has finished.** The grant can't be read in the same transaction as the copy, so a change after open's last read and before its commit is outside what open can refuse.
 
-Then grant `tasks.write` and `tasks.override`; our agents switch to `aw tasks`.
+**Then read the installation back, before any grant changes or any agent switches.** With the old writers still quiesced and the grant still `tasks.read` only, run the job as [rolling back](#rolling-back)'s step 4 does: the same command, with the installation id in the approved listing, and the same reading of its result.
+
+    make prod-job JOB_NAME=board-move-list-live JOB_ARGS=installation_id=<the installation id in the approved listing>
+
+- **Go on only on both:** `outcome: succeeded`, and a `sha256` receipt whose sha256, bytes and lines equal the approved `dataset` line from step 5. A digest receipt alone isn't enough: one can come back from a job that failed.
+- `outcome: receipts_incomplete`: rerun the job. A refusal: nothing more runs until the verifier has read it.
+
+Only then grant `tasks.write` and `tasks.override`. Our agents switch to `aweb tasks`, the new client's tasks commands (Tasks spec, draft 10), from their awebai.org identities. The old writers stay stopped from then on: the rollback below returns to them.
 
 ## Rolling back
 
@@ -230,7 +242,7 @@ Then grant `tasks.write` and `tasks.override`; our agents switch to `aw tasks`.
      - **Keep a merge freeze on naapp main for the whole window.** A merge after the check and before Render's build would still be built, and its startup would run.
      - **A same-commit rebuild can resolve newer base layers,** that is, the base image tag and system packages. It is the same source, not necessarily the same image. Pinned images (aweb-advk.10) are the lasting fix.
 
-   Then one probe write (`aw tasks create`) must be refused with `scope_denied`. The installation stays read-only.
+   Then one probe write (`aweb tasks create`) must be refused with `scope_denied`. The installation stays read-only.
 
 ## The write-authority preflight
 

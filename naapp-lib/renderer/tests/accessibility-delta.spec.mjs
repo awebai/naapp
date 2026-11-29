@@ -110,7 +110,6 @@ test("English chrome and formatted dates keep their language inside authored con
     ".pagination button",
     ".collection-count",
     ".timeline-time",
-    ".widget-agent_presence > p:not(.widget-label)",
     ".decision-metadata dt",
     ".decision-metadata dd:last-child",
     ".widget-decision_card summary",

@@ -23,7 +23,8 @@
     "asset_origin_only": "the asset loads only from the app's asset origin, never inline in the host origin",
     "text_escaped": "the text renders verbatim as text",
     "table_url_link": "the URL cell displays the normalized host, has the full normalized HTTPS URL in its accessible name, and activates only through existing host confirmation",
-    "table_url_inert": "the URL cell displays ordinary isolated text with no active destination or navigation"
+    "table_url_inert": "the URL cell displays ordinary isolated text with no active destination or navigation",
+    "unknown_widget_fallback": "the widget renders as an unknown widget: its fallback text, and no read of any host surface for it"
   },
   "bases": {
     "price-proposal": {
@@ -115,13 +116,6 @@
             },
             "source_version": "pms-v7",
             "expires_at": "2026-10-21T10:00:00Z"
-          }
-        },
-        {
-          "id": "agent",
-          "type": "agent_presence",
-          "props": {
-            "subject": "agent-fixture"
           }
         }
       ],
@@ -1510,6 +1504,60 @@
             "layer": "schema",
             "code": "schema",
             "pointer": "/layout/1/props"
+          }
+        ]
+      }
+    },
+    {
+      "name": "retired-agent-presence-with-fallback",
+      "input": {
+        "base": "fixture",
+        "patch": [
+          {
+            "op": "add",
+            "path": "/layout/-",
+            "value": {
+              "id": "agent",
+              "type": "agent_presence",
+              "fallback": "An agent status widget this renderer no longer shows.",
+              "props": {
+                "subject": "agent-fixture"
+              }
+            }
+          }
+        ]
+      },
+      "expect": {
+        "valid": true,
+        "errors": []
+      },
+      "render": "unknown_widget_fallback"
+    },
+    {
+      "name": "retired-agent-presence-without-fallback",
+      "input": {
+        "base": "fixture",
+        "patch": [
+          {
+            "op": "add",
+            "path": "/layout/-",
+            "value": {
+              "id": "agent",
+              "type": "agent_presence",
+              "props": {
+                "subject": "agent-fixture"
+              }
+            }
+          }
+        ]
+      },
+      "expect": {
+        "valid": false,
+        "errors": [
+          {
+            "layer": "schema",
+            "code": "schema",
+            "pointer": "/layout/2"
           }
         ]
       }

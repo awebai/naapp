@@ -498,3 +498,48 @@ def _event(team_id: str, producer: dict[str, Any]) -> OutboxEvent:
         producer=producer,
         channel=APP_EVENTS_CHANNEL,
     )
+
+
+async def test_a_team_server_app_does_not_start_without_its_fixed_origin_while_its_events_remain(
+    tmp_path, registry, seed, test_db_factory
+) -> None:
+    from aweb_naapp.manifest import write_manifest_file
+    from aweb_naapp.runtime.app import NaappRuntime
+
+    database_url = (await test_db_factory.create_db(suffix="naapp_routing_app")).config.get_dsn()
+    manifest_path = tmp_path / "aweb-app.json"
+    write_manifest_file(
+        manifest_path,
+        {
+            "manifest_version": 1,
+            "app": {"id": "example", "origin": "https://example.test"},
+            "tools": [],
+            "event_emitters": [{"kid": _KID}],
+        },
+    )
+    migrations = tmp_path / "migrations"
+    migrations.mkdir()
+
+    def runtime() -> NaappRuntime:
+        settings = ExampleSettings(
+            _env_file=None, app_events_routing="team-server", app_emit_kid=_KID,
+            app_emit_key_seed_hex=seed, database_url=database_url,
+            awid_registry_url=REGISTRY_URL, awid_service_token=SERVICE_TOKEN,
+        )
+        return NaappRuntime(
+            settings, module_name="example", migrations_path=migrations,
+            manifest_path=manifest_path, awid_transport=registry.transport,
+        )
+
+    first = runtime()
+    app = FastAPI(lifespan=first.lifespan)
+    async with app.router.lifespan_context(app):
+        # An event a fixed-origin writer enqueued, still undrained.
+        async with first.db().transaction() as tx:
+            await enqueue(tx, _event(_TEAM_A, {}))
+
+    second = runtime()
+    restarted = FastAPI(lifespan=second.lifespan)
+    with pytest.raises(RuntimeError, match="EXAMPLE_APP_EVENTS_ORIGIN"):
+        async with restarted.router.lifespan_context(restarted):
+            pass

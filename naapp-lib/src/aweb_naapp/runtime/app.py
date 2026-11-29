@@ -222,7 +222,6 @@ class NaappRuntime:
             else None
         )
         self._declared_tools = DeclaredTools.from_manifest(self._manifest)
-        self._app_events = AppEvents.from_settings(settings, self._manifest)
         # Configuration only: these objects perform no I/O until a request.
         # Grant sources and guards must be wired before lifespan validation.
         self._awid_member_credentials = read_member_credentials(settings.awid_member_credentials)
@@ -236,6 +235,9 @@ class NaappRuntime:
         self._egress = egress if egress is not None else OperatorEgress.from_settings(settings)
         team_server_reach = TeamServerReach(
             egress=self._egress.egress, internal=self._egress.team_servers
+        )
+        self._app_events = AppEvents.from_settings(
+            settings, self._manifest, directory=self._team_server_directory, reach=team_server_reach
         )
         self._installation_fence: InstallationFence | None = None
         self._installation_grants = self._installation_grant_source(settings, team_server_reach)
@@ -361,11 +363,14 @@ class NaappRuntime:
         self._attestation_records = AWIDAttestationRecords(
             registry_url=self.settings.awid_registry_url, transport=self._awid_transport
         )
+        await self._require_fixed_origin_while_its_events_remain(database)
         stop = asyncio.Event()
         client = httpx.AsyncClient(timeout=self.settings.app_emit_timeout_seconds)
         app_events_drain = (
             asyncio.create_task(
-                run_drain(database.db, stop=stop, **self._app_events.drain_options(client))
+                run_drain(
+                    database.db, stop=stop, **self._app_events.drain_options(client, database.db)
+                )
             )
             if self._app_events.key is not None
             else None
@@ -395,6 +400,23 @@ class NaappRuntime:
                 self._registry_client = None
                 if registry_client is not None:
                     await registry_client.aclose()
+
+    async def _require_fixed_origin_while_its_events_remain(self, database: NaappDatabase) -> None:
+        """Refuse to start an app routing events to each team's server
+        without the fixed origin while events enqueued under it remain: they
+        drain only there, and the operator removes the origin after."""
+        events = self._app_events
+        if events.routing != "team-server" or events.origin is not None or events.key is None:
+            return
+        remaining = await events.fixed_origin_backlog(database.db)
+        if remaining:
+            self._database = None
+            await database.disconnect()
+            prefix = self.settings.model_config.get("env_prefix", "")
+            raise RuntimeError(
+                f"{remaining} app events enqueued under the fixed app-events origin have not "
+                f"drained: keep {prefix}APP_EVENTS_ORIGIN set until they have"
+            )
 
     def _new_registry_client(self) -> RegistryClient:
         return RegistryClient(

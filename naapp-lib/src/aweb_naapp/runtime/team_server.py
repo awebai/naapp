@@ -103,6 +103,15 @@ class TeamServerDirectory:
             timeout=TEAM_SERVER_TIMEOUT_SECONDS, follow_redirects=False, transport=self._transport
         )
 
+    def cached(self, team_id: str) -> TeamServer | None:
+        """The team's server as last verified, while that verification is
+        still fresh; otherwise None. It reads nothing, so it may run where no
+        AWID or DNS work is allowed, such as under a delivery's row lock."""
+        cached = self._cache.get((self._team_cache.registry_origin, team_id))
+        if cached is None or cached.expires_at <= self._clock():
+            return None
+        return cached
+
     async def resolve(self, team_id: str, certificate_id: str | None = None) -> TeamServer:
         """The team's server. ``certificate_id`` is the verified member's
         certificate; it is needed only when the app has no AWID service token."""

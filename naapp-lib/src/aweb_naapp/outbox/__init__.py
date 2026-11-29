@@ -666,9 +666,14 @@ async def run_drain(
     stop: asyncio.Event,
     interval_seconds: float = 1.0,
     prune_interval_seconds: float = DRAINED_PRUNE_INTERVAL_SECONDS,
+    before_pass: Callable[[], Awaitable[None]] | None = None,
 ) -> None:
     """Drain until ``stop`` is set, waiting ``interval_seconds`` whenever a pass
     found nothing to do. A failing pass is logged and retried.
+
+    ``before_pass`` runs ahead of each pass, in no transaction and holding no
+    row lock, so it may do the network work a resolver or transport must not
+    do under the drain's locks. A failing one is logged, and the pass runs.
 
     After a pass, once per ``prune_interval_seconds``, the loop prunes one batch
     of drained events past their retention (:func:`prune_drained`), and again
@@ -676,6 +681,11 @@ async def run_drain(
     logged and tried again an interval later; it never fails the pass."""
     next_prune = time.monotonic()
     while not stop.is_set():
+        if before_pass is not None:
+            try:
+                await before_pass()
+            except Exception:
+                logger.exception("Outbox drain's before-pass failed")
         try:
             result = await drain(
                 db, channel=channel, resolver=resolver, transport=transport, policy=policy

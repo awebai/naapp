@@ -979,7 +979,8 @@ async def fetched(live: Any, name: str) -> bytes:
 def receipt(job: str, line: str) -> tuple[str, dict[str, Any]] | None:
     """What prod-job prints of a line the job emitted: the checked-in entry's
     first template that matches it whole, with its typed fields."""
-    listed = JobAllowlist.load(Path(__file__).resolve().parents[1] / "ops" / "one-off-jobs.json").job(job, {})
+    args = {"listing_sha256": "0" * 64} if job == "board-move-open" else {}
+    listed = JobAllowlist.load(Path(__file__).resolve().parents[1] / "ops" / "one-off-jobs.json").job(job, args)
     for template in listed.receipts:
         fields = template.match(line)
         if fields is not None:
@@ -1033,7 +1034,16 @@ async def test_the_operator_moves_the_board_with_the_jobs(
         "dataset sha256 {sha256:sha256} bytes {bytes:uint} lines {lines:uint}", digest_fields(baseline),
     )
 
-    await command(deployment, coordination, "open", "--listing-sha256", digest, mapping_path=within)
+    opened_line = await command(deployment, coordination, "open", "--listing-sha256", digest, mapping_path=within)
+    assert receipt("board-move-stage", staged_line) == (
+        "staged {installation:object} generation {generation:uint} in {schema:object}",
+        {"installation": installed["installation_id"], "generation": installed["generation"],
+         "schema": target(live).staging_schema},
+    )
+    assert receipt("board-move-open", opened_line) == (
+        "opened {installation:object}; {schema:object} dropped",
+        {"installation": installed["installation_id"], "schema": target(live).staging_schema},
+    )
 
     live_line = await command(deployment, coordination, "list-live", "--installation-id", installed["installation_id"])
     assert live_line == f"platform roles: none\n{move.digest_line(baseline)}\n"
@@ -1216,3 +1226,26 @@ async def test_open_refuses_staging_bound_to_another_mapping_or_reopened(
     with pytest.raises(move.MoveRefused):
         await move.open_staged(target(live), destination, mapping, listing_sha256=approved, current=current)
     assert await move.live_listing(target(live), elsewhere["installation_id"]) == before
+
+
+def test_the_reviewed_mapping_moves_our_team_to_its_awebai_org_team() -> None:
+    # Named by the pilot lead (a4c5a9a0): our team on the frozen service, to
+    # the aweb team on awebai.org.
+    mapping = move.read_mapping()
+
+    assert (mapping.source, mapping.destination) == ("aweb:juan.aweb.ai", "aweb:awebai.org")
+
+
+async def test_a_job_against_a_destination_team_that_does_not_exist_refuses_and_writes_nothing(
+    board: OldBoard, live: Any, deployment: Deployment, coordination: Any, installed: dict, tmp_path: Path,
+) -> None:
+    await board.create("alice", title="Old")
+    await loaded(board, live, tmp_path)
+    absent = mapping_file(tmp_path, board.team_id, "absent:awebai.example")
+
+    with pytest.raises(move.MoveRefused):
+        await cli.run(["stage"], settings=deployment.settings, out=io.StringIO(),
+                      app_options=app_options(coordination), mapping_path=absent)
+    assert not await live.fetch_value(
+        "SELECT to_regclass($1)", f"{target(live).staging_schema}.installations"
+    )

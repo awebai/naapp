@@ -179,6 +179,16 @@ _DESTINATION_REFUSALS = [
     "refused: {team:team_id} has no active installation of {app:object}",
     "refused: the installation for {team:team_id} grants {scopes:scope_list}, not only tasks.read",
 ]
+# The reviewed team mapping (Tasks spec s8 draft 10), as every job that names
+# the installation reads it.
+_MAPPING_REFUSALS = [
+    "refused: no reviewed team mapping at {file:object}",
+    "refused: {file:object} is not JSON",
+    "refused: {file:object} must name exactly one source and one destination team",
+    "refused: {file:object} names a team id that is not one",
+    "refused: the export is {export:team_id}'s, not the mapping's source {source:team_id}",
+    "refused: the installation is {team:team_id}'s, not the mapping's destination {destination:team_id}",
+]
 _MOVE_JOBS = {
     # A check that stops prints its stops as JSON, which is never printed, and
     # exits 2: with nothing to complete, the job reads failed.
@@ -200,15 +210,38 @@ _MOVE_JOBS = {
         slice(1, None),
     ),
     "board-move-discard": (["discard"], ["{schema:object} dropped", "{schema:object} did not exist"], None),
+    "board-move-stage": (
+        ["stage"],
+        ["staged {installation:object} generation {generation:uint} in {schema:object}",
+         *_LOAD_REFUSALS, *_MAPPING_REFUSALS, *_DESTINATION_REFUSALS,
+         "refused: {schema:object} is already staged: discard it, then load and stage a new export",
+         "refused: the export has stops: {stops:object}"],
+        None,
+    ),
+    "board-move-open": (
+        ["open", "--listing-sha256", "{listing_sha256}"],
+        ["opened {installation:object}; {schema:object} dropped",
+         *_LOAD_REFUSALS, *_MAPPING_REFUSALS, *_DESTINATION_REFUSALS,
+         "refused: {schema:object} does not exist",
+         "refused: {schema:object} does not list as the approved listing {sha256:sha256}",
+         "refused: {schema:object} was staged by another team mapping, not {mapping:sha256}",
+         "refused: the installation already has live {table:object}"],
+        None,
+    ),
 }
 
 
 @pytest.mark.parametrize("name", sorted(_MOVE_JOBS))
 def test_each_move_job_runs_its_command_and_prints_only_its_reviewed_receipts(name: str) -> None:
     command, receipts, completes = _MOVE_JOBS[name]
-    job = JobAllowlist.load(_TASKS_ROOT / "ops" / "one-off-jobs.json").job(name, {})
+    digest = "a" * 64
+    args = {"listing_sha256": digest} if "{listing_sha256}" in command else {}
+    job = JobAllowlist.load(_TASKS_ROOT / "ops" / "one-off-jobs.json").job(name, args)
 
-    assert job.argv == [_image_python(), "-m", "aweb_tasks.board_move", *command]
+    assert job.argv == [
+        _image_python(), "-m", "aweb_tasks.board_move",
+        *(digest if part == "{listing_sha256}" else part for part in command),
+    ]
     assert [receipt.template for receipt in job.receipts] == receipts
     expected = receipts if completes is None else (receipts[completes] if isinstance(completes, slice) else completes)
     assert job.completes == tuple(expected)
@@ -237,3 +270,11 @@ def test_the_list_export_job_prints_the_destination_refusals_move_raises() -> No
         _DESTINATION_REFUSALS[1], {"team": team, "scopes": ["tasks.read", "tasks.write"]},
     )
     assert _printed(job, "refused: the installation authority is unavailable: registry timed out") is None
+
+
+def test_the_open_job_takes_only_a_sha256_for_the_approved_listing() -> None:
+    allowlist = JobAllowlist.load(_TASKS_ROOT / "ops" / "one-off-jobs.json")
+
+    for args in ({"listing_sha256": "not-a-digest"}, {}, {"listing_sha256": "a" * 64, "extra": "b" * 64}):
+        with pytest.raises(OpsError):
+            allowlist.argv("board-move-open", args)

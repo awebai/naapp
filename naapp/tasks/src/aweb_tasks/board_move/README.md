@@ -27,7 +27,11 @@ A job inherits the Tasks service's own environment. Nothing is set by hand:
 - `service=tasks`: the Tasks database, with its owner URL;
 - for the export, a service naming the aweb production database (for example `service=aweb`).
 
-**The destination is never typed in.** Every job that names the installation reads the exported team's live grant with the deployment's grant-read key, as the running app does, and starts the app's runtime to do so.
+**The destination is never typed in.** The board moves from our team on the frozen service, `aweb:juan.aweb.ai`, to the `aweb` team on awebai.org, `aweb:awebai.org` (Tasks spec section 8, draft 10). The pair is the reviewed file `board_move/mapping.json`, which ships with the code and names exactly one source and one destination team. No job takes it as an argument.
+- Every job that names the installation (list-export, stage and open) reads **the destination team's** live grant with the deployment's grant-read key, as the running app does, and starts the app's runtime to do so.
+- It refuses unless the export's team is the mapping's source and the installation it finds is on the mapping's destination. A destination team that doesn't exist yet has no installation, so every such job refuses.
+- Each task's import entry records both team ids and the mapping's sha256. The listing's source facts carry the pair beside the export's sha256 and the destination's installation and generation, so the verifier's approval binds all of them. open refuses staging made under another mapping.
+- Refs keep the source team's slug, as the server formed them. Actors and assignees carry over exactly as stored: as history, granting nothing on the destination.
 - That start is the app's own. It runs the outbox drains, so a job can deliver the app's pending events, even while the service is suspended.
 - It writes nothing in the installation's dataset. It refuses (exit 3) unless that grant is active and grants exactly `tasks.read`. The listings name the installation id and generation it found.
 
@@ -37,7 +41,7 @@ A job inherits the Tasks service's own environment. Nothing is set by hand:
 
 - **The Tasks service runs this commit.** The job's image contains the script.
 - **Step 1:** the app is installed on the team, granting only `tasks.read`.
-- **Step 2:** every writer is stopped, and that has been shown.
+- **Step 2:** every writer is stopped, and that has been shown. **Keep the old writers quiesced until the recorded move and readback,** that is, until after step 6's open and its readback.
 
 ## Step 3: export, load and check
 
@@ -73,9 +77,10 @@ Then, as a job, from `naapp/tasks` with `APPLY=1` and `CONFIRM_SERVICE_ID`:
 
 ## Step 4: stage
 
-    /app/.venv/bin/python -m aweb_tasks.board_move stage
+    make prod-job JOB_NAME=board-move-stage
 
-- Its prod-job entry waits on the destination-team mapping for the move to the new organisation, so for now the command is as above.
+- **Go on only on both:** `outcome: succeeded`, and the receipt `staged <installation> generation <n> in <staging schema>`, naming the installation and generation step 1 installed.
+- A refusal shows as `outcome: failed` and its `refused:` receipt.
 
 - This writes the board into the staging schema, built by the app's own migrations.
 - Nothing in the live tables changes, so `tasks.read` can't reach the staged rows.
@@ -139,9 +144,11 @@ Go on on `outcome: succeeded` and its receipt, `<staging schema> dropped` or `<s
 
 ## Step 6: open
 
-    /app/.venv/bin/python -m aweb_tasks.board_move open --listing-sha256 <the approved digest>
+    make prod-job JOB_NAME=board-move-open JOB_ARGS=listing_sha256=<the approved digest>
 
-- Like stage's, its prod-job entry waits on the destination-team mapping.
+- **Go on only on both:** `outcome: succeeded`, and the receipt `opened <installation>; <staging schema> dropped`.
+- A refusal shows as `outcome: failed` and its `refused:` receipt. An exact retry refuses, because the installation already has live rows, so it creates no second import and changes no number.
+- Two refusals print the whole installation they compared, which the receipt types refuse: "the installation changed while open waited" and "was staged for". They are only counted, and end `receipts_incomplete`, and a rerun ends the same way while the cause holds.
 
 It reads the team's grant afresh, then in one transaction:
 - locks the staging tables, so nothing changes them until the transaction ends;

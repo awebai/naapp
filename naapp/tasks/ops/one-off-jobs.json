@@ -66,5 +66,82 @@
     "argv": ["/app/.venv/bin/python", "-m", "aweb_tasks.board_move", "discard"],
     "receipts": ["{schema:object} dropped", "{schema:object} did not exist"],
     "completes": ["{schema:object} dropped", "{schema:object} did not exist"]
+  },
+  "board-move-stage": {
+    "argv": ["/app/.venv/bin/python", "-m", "aweb_tasks.board_move", "stage"],
+    "receipts": [
+      "staged {installation:object} generation {generation:uint} in {schema:object}",
+      "refused: {schema:object} does not exist: load the export first",
+      "refused: {schema:object} holds {exports:uint} exports, not one",
+      "refused: the loaded export does not match its sha256 {sha256:sha256}",
+      "refused: no reviewed team mapping at {file:object}",
+      "refused: {file:object} is not JSON",
+      "refused: {file:object} must name exactly one source and one destination team",
+      "refused: {file:object} names a team id that is not one",
+      "refused: the export is {export:team_id}'s, not the mapping's source {source:team_id}",
+      "refused: the installation is {team:team_id}'s, not the mapping's destination {destination:team_id}",
+      "refused: {team:team_id} has no active installation of {app:object}",
+      "refused: the installation for {team:team_id} grants {scopes:scope_list}, not only tasks.read",
+      "refused: {schema:object} is already staged: discard it, then load and stage a new export",
+      "refused: the export has stops: {stops:object}"
+    ],
+    "completes": [
+      "staged {installation:object} generation {generation:uint} in {schema:object}",
+      "refused: {schema:object} does not exist: load the export first",
+      "refused: {schema:object} holds {exports:uint} exports, not one",
+      "refused: the loaded export does not match its sha256 {sha256:sha256}",
+      "refused: no reviewed team mapping at {file:object}",
+      "refused: {file:object} is not JSON",
+      "refused: {file:object} must name exactly one source and one destination team",
+      "refused: {file:object} names a team id that is not one",
+      "refused: the export is {export:team_id}'s, not the mapping's source {source:team_id}",
+      "refused: the installation is {team:team_id}'s, not the mapping's destination {destination:team_id}",
+      "refused: {team:team_id} has no active installation of {app:object}",
+      "refused: the installation for {team:team_id} grants {scopes:scope_list}, not only tasks.read",
+      "refused: {schema:object} is already staged: discard it, then load and stage a new export",
+      "refused: the export has stops: {stops:object}"
+    ]
+  },
+  "board-move-open": {
+    "argv": [
+      "/app/.venv/bin/python", "-m", "aweb_tasks.board_move", "open",
+      "--listing-sha256", {"slot": "listing_sha256", "type": "sha256"}
+    ],
+    "receipts": [
+      "opened {installation:object}; {schema:object} dropped",
+      "refused: {schema:object} does not exist: load the export first",
+      "refused: {schema:object} holds {exports:uint} exports, not one",
+      "refused: the loaded export does not match its sha256 {sha256:sha256}",
+      "refused: no reviewed team mapping at {file:object}",
+      "refused: {file:object} is not JSON",
+      "refused: {file:object} must name exactly one source and one destination team",
+      "refused: {file:object} names a team id that is not one",
+      "refused: the export is {export:team_id}'s, not the mapping's source {source:team_id}",
+      "refused: the installation is {team:team_id}'s, not the mapping's destination {destination:team_id}",
+      "refused: {team:team_id} has no active installation of {app:object}",
+      "refused: the installation for {team:team_id} grants {scopes:scope_list}, not only tasks.read",
+      "refused: {schema:object} does not exist",
+      "refused: {schema:object} does not list as the approved listing {sha256:sha256}",
+      "refused: {schema:object} was staged by another team mapping, not {mapping:sha256}",
+      "refused: the installation already has live {table:object}"
+    ],
+    "completes": [
+      "opened {installation:object}; {schema:object} dropped",
+      "refused: {schema:object} does not exist: load the export first",
+      "refused: {schema:object} holds {exports:uint} exports, not one",
+      "refused: the loaded export does not match its sha256 {sha256:sha256}",
+      "refused: no reviewed team mapping at {file:object}",
+      "refused: {file:object} is not JSON",
+      "refused: {file:object} must name exactly one source and one destination team",
+      "refused: {file:object} names a team id that is not one",
+      "refused: the export is {export:team_id}'s, not the mapping's source {source:team_id}",
+      "refused: the installation is {team:team_id}'s, not the mapping's destination {destination:team_id}",
+      "refused: {team:team_id} has no active installation of {app:object}",
+      "refused: the installation for {team:team_id} grants {scopes:scope_list}, not only tasks.read",
+      "refused: {schema:object} does not exist",
+      "refused: {schema:object} does not list as the approved listing {sha256:sha256}",
+      "refused: {schema:object} was staged by another team mapping, not {mapping:sha256}",
+      "refused: the installation already has live {table:object}"
+    ]
   }
 }

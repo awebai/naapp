@@ -172,6 +172,13 @@ _LOAD_REFUSALS = [
     "refused: {schema:object} holds {exports:uint} exports, not one",
     "refused: the loaded export does not match its sha256 {sha256:sha256}",
 ]
+# The team's installation as list-export reads it (move.destination). An
+# unavailable installation authority carries its error's free text: it is only
+# counted, and a rerun once the authority is back changes the outcome.
+_DESTINATION_REFUSALS = [
+    "refused: {team:team_id} has no active installation of {app:object}",
+    "refused: the installation for {team:team_id} grants {scopes:scope_list}, not only tasks.read",
+]
 _MOVE_JOBS = {
     # A check that stops prints its stops as JSON, which is never printed, and
     # exits 2: with nothing to complete, the job reads failed.
@@ -179,7 +186,7 @@ _MOVE_JOBS = {
     "board-move-list-export": (
         ["list-export"],
         ["export sha256 {sha256:sha256} bytes {bytes:uint} lines {lines:uint}", *_LOAD_REFUSALS,
-         "refused: {schema:object} does not exist"],
+         "refused: {schema:object} does not exist", *_DESTINATION_REFUSALS],
         None,
     ),
     # The dataset line comes last, so it is the one that completes.
@@ -216,3 +223,17 @@ def test_the_check_job_never_prints_stops_or_free_refusals(line: str) -> None:
     job = JobAllowlist.load(_TASKS_ROOT / "ops" / "one-off-jobs.json").job("board-move-check", {})
 
     assert _printed(job, line) is None
+
+
+def test_the_list_export_job_prints_the_destination_refusals_move_raises() -> None:
+    job = JobAllowlist.load(_TASKS_ROOT / "ops" / "one-off-jobs.json").job("board-move-list-export", {})
+    team = "aweb:juan.aweb.ai"
+    # The same text move.destination raises, as main prints it.
+    missing = f"refused: {team} has no active installation of tasks"
+    writable = f"refused: the installation for {team} grants {sorted({'tasks.read', 'tasks.write'})}, not only tasks.read"
+
+    assert _printed(job, missing) == (_DESTINATION_REFUSALS[0], {"team": team, "app": "tasks"})
+    assert _printed(job, writable) == (
+        _DESTINATION_REFUSALS[1], {"team": team, "scopes": ["tasks.read", "tasks.write"]},
+    )
+    assert _printed(job, "refused: the installation authority is unavailable: registry timed out") is None

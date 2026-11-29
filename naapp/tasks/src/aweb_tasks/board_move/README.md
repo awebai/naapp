@@ -62,6 +62,12 @@ Then, as a job, from `naapp/tasks` with `APPLY=1` and `CONFIRM_SERVICE_ID`:
 - Prints `no stops in export sha256 <hex>`, or one JSON line per stop (`code`, `reason`, `subjects`) and exits 2.
 - **Go on only on both:** `outcome: succeeded`, and the `no stops in export sha256` receipt naming the sha256 the load printed.
 - **A stop isn't printed.** Its JSON is free text, so prod-job only counts it, and the job shows `outcome: failed` with no receipt but any refusal.
+- **To read the stops,** the operator runs the same check from their own host, at the deployed commit, the way they run `load_export.sql`:
+
+      TASKS_DATABASE_URL=<the Tasks database URL, from the psql service file> TASKS_DB_SCHEMA=<the job's TASKS_DB_SCHEMA> \
+        uv run --project naapp/tasks python -m aweb_tasks.board_move check
+
+  It needs only those two variables: it reads the loaded export and nothing else, with no grant, no app key and no app runtime. Each stop prints in full as its JSON line.
 - A stop needs an explicit disposition with its reason before the board moves. The script never decides one by itself.
 - After a disposition, either the source is put right and a new export is loaded (discard first), or a reviewed change to the script handles the stop.
 
@@ -85,7 +91,9 @@ As jobs, from `naapp/tasks` with `APPLY=1` and `CONFIRM_SERVICE_ID`:
 
 They store the listings `export` and `staged`. `list-staged` also logs a `dataset` line for the listing's first lines, before its source facts: the rollback baseline.
 - **Go on only on `outcome: succeeded`** and the job's receipts: `export sha256 … bytes … lines …` from the first; `staged sha256 …` and `dataset sha256 …` from the second.
-- A refusal shows as `outcome: failed` and its `refused:` receipt. `outcome: receipts_incomplete` means no result line was read in time: rerun. A refusal naming a team, or carrying the installation authority's error, has text the receipt types refuse, so it is only counted and also ends `receipts_incomplete`.
+- A refusal shows as `outcome: failed` and its `refused:` receipt, including one naming the team whose installation `list-export` reads.
+- `outcome: receipts_incomplete` means no result line was read in time: rerun.
+- An unavailable installation authority carries its error's free text, so it is only counted and also ends `receipts_incomplete`. It is transient: rerun once the authority is back.
 
 The operator fetches each listing with:
 

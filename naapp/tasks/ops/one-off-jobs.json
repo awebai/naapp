@@ -32,14 +32,18 @@
       "refused: {schema:object} does not exist: load the export first",
       "refused: {schema:object} holds {exports:uint} exports, not one",
       "refused: the loaded export does not match its sha256 {sha256:sha256}",
-      "refused: {schema:object} does not exist"
+      "refused: {schema:object} does not exist",
+      "refused: {team:team_id} has no active installation of {app:object}",
+      "refused: the installation for {team:team_id} grants {scopes:scope_list}, not only tasks.read"
     ],
     "completes": [
       "export sha256 {sha256:sha256} bytes {bytes:uint} lines {lines:uint}",
       "refused: {schema:object} does not exist: load the export first",
       "refused: {schema:object} holds {exports:uint} exports, not one",
       "refused: the loaded export does not match its sha256 {sha256:sha256}",
-      "refused: {schema:object} does not exist"
+      "refused: {schema:object} does not exist",
+      "refused: {team:team_id} has no active installation of {app:object}",
+      "refused: the installation for {team:team_id} grants {scopes:scope_list}, not only tasks.read"
     ]
   },
   "board-move-list-staged": {

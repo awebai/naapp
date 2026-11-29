@@ -2899,3 +2899,49 @@ def test_a_prefix_survives_later_whole_reads_without_receipts(fake) -> None:
     assert [r["fields"] for r in result["log"]["prefix_receipts"]] == [{"roles": ["app_owner"]}]
     assert result["log"]["receipts"] == []
     assert "last_read" not in result["log"]
+
+
+# A team id names its team and namespace ("aweb:juan.aweb.ai"), and an
+# installation's scopes print as a sorted list. Narrow types let a refusal that
+# names them print; any other shape is only counted.
+
+def _typed(tmp_path: Path, template: str):
+    jobs = _jobs(tmp_path, {"fixture-job": {"argv": ["python", "-m", "fixture"], "receipts": [template]}})
+    return JobAllowlist.load(jobs).job("fixture-job", {}).receipts[0]
+
+
+@pytest.mark.parametrize(("value", "printed"), [
+    ("aweb:juan.aweb.ai", True),
+    ("backend:acme.com", True),
+    ("other-team:board.example", True),
+    ("team_1:x.example", True),
+    ("aweb:juan.aweb.ai|x", False),
+    ("aweb :juan.aweb.ai", False),
+    ("aweb", False),
+    ("Aweb:juan.aweb.ai", False),
+    ("aweb:juan.aweb.ai:extra", False),
+    (":juan.aweb.ai", False),
+])
+def test_a_team_id_receipt_field_takes_a_team_and_namespace_only(tmp_path: Path, value: str, printed: bool) -> None:
+    receipt = _typed(tmp_path, "refused: {team:team_id} has no active installation of {app:object}")
+
+    fields = receipt.match(f"refused: {value} has no active installation of tasks")
+
+    assert (fields == {"team": value, "app": "tasks"}) if printed else fields is None
+
+
+@pytest.mark.parametrize(("value", "scopes"), [
+    ("['tasks.read', 'tasks.write']", ["tasks.read", "tasks.write"]),
+    ("['tasks.override']", ["tasks.override"]),
+    ("[]", []),
+    ("['tasks.read', 'x y']", None),
+    ("['tasks.read'", None),
+    ("[\"tasks.read\"]", None),
+    ("['tasks.read'] | x", None),
+])
+def test_a_scope_list_receipt_field_takes_a_sorted_scope_list_only(tmp_path: Path, value: str, scopes) -> None:
+    receipt = _typed(tmp_path, "refused: the installation for {team:team_id} grants {scopes:scope_list}, not only tasks.read")
+
+    fields = receipt.match(f"refused: the installation for aweb:juan.aweb.ai grants {value}, not only tasks.read")
+
+    assert fields == ({"team": "aweb:juan.aweb.ai", "scopes": scopes} if scopes is not None else None)

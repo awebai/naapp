@@ -97,6 +97,7 @@ def _element(job: str, raw: object) -> Element:
 # names are narrower than PostgreSQL allows, so an unusual name fails closed: its
 # line is only counted.
 _ROLE = r"[A-Za-z0-9_$-]{1,63}"
+_SCOPE = r"'[a-z][a-z0-9._-]{0,62}'"
 RECEIPT_TYPES: dict[str, tuple[str, Callable[[str], Any]]] = {
     "sha256": (r"[0-9a-f]{64}", str),
     "uint": (r"0|[1-9][0-9]{0,18}", int),
@@ -105,6 +106,13 @@ RECEIPT_TYPES: dict[str, tuple[str, Callable[[str], Any]]] = {
     "role_or_empty": (f"(?:{_ROLE})?", str),
     "role_list": (f"{_ROLE}(?:, {_ROLE})*", lambda value: value.split(", ")),
     "object": (r'[A-Za-z0-9_.(), "$-]{0,256}', str),
+    # A team id, "<team>:<namespace>" as awid builds it, lowercase.
+    "team_id": (r"[a-z0-9][a-z0-9_-]{0,62}:[a-z0-9][a-z0-9.-]{0,252}", str),
+    # Granted scopes as Python prints a sorted list of them.
+    "scope_list": (
+        rf"\[(?:{_SCOPE}(?:, {_SCOPE})*)?\]",
+        lambda value: [scope.strip("'") for scope in value[1:-1].split(", ") if scope],
+    ),
 }
 _TEMPLATE_PART = re.compile(r"\{([^{}]*)\}")
 _RECEIPT_FIELD = re.compile(r"^([a-z][a-z0-9_]*):([a-z_0-9]+)$")

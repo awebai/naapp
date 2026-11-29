@@ -55,17 +55,21 @@ The query stops, writing nothing, if any task table has columns other than those
 - It prints `loaded export sha256 <hex>`, the sha256 of the file's text without its final newline: `printf %s "$(cat export.json)" | shasum -a 256`.
 - It refuses if the staging schema exists.
 
-Then, as a job:
+Then, as a job, from `naapp/tasks` with `APPLY=1` and `CONFIRM_SERVICE_ID`:
 
-    /app/.venv/bin/python -m aweb_tasks.board_move check
+    make prod-job JOB_NAME=board-move-check
 
 - Prints `no stops in export sha256 <hex>`, or one JSON line per stop (`code`, `reason`, `subjects`) and exits 2.
+- **Go on only on both:** `outcome: succeeded`, and the `no stops in export sha256` receipt naming the sha256 the load printed.
+- **A stop isn't printed.** Its JSON is free text, so prod-job only counts it, and the job shows `outcome: failed` with no receipt but any refusal.
 - A stop needs an explicit disposition with its reason before the board moves. The script never decides one by itself.
 - After a disposition, either the source is put right and a new export is loaded (discard first), or a reviewed change to the script handles the stop.
 
 ## Step 4: stage
 
     /app/.venv/bin/python -m aweb_tasks.board_move stage
+
+- Its prod-job entry waits on the destination-team mapping for the move to the new organisation, so for now the command is as above.
 
 - This writes the board into the staging schema, built by the app's own migrations.
 - Nothing in the live tables changes, so `tasks.read` can't reach the staged rows.
@@ -74,12 +78,16 @@ Then, as a job:
 
 ## Step 5: verify
 
-As jobs:
+As jobs, from `naapp/tasks` with `APPLY=1` and `CONFIRM_SERVICE_ID`:
 
-    /app/.venv/bin/python -m aweb_tasks.board_move list-export
-    /app/.venv/bin/python -m aweb_tasks.board_move list-staged
+    make prod-job JOB_NAME=board-move-list-export
+    make prod-job JOB_NAME=board-move-list-staged
 
-They store the listings `export` and `staged`. `list-staged` also logs a `dataset` line for the listing's first lines, before its source facts: the rollback baseline. The operator fetches each listing with:
+They store the listings `export` and `staged`. `list-staged` also logs a `dataset` line for the listing's first lines, before its source facts: the rollback baseline.
+- **Go on only on `outcome: succeeded`** and the job's receipts: `export sha256 … bytes … lines …` from the first; `staged sha256 …` and `dataset sha256 …` from the second.
+- A refusal shows as `outcome: failed` and its `refused:` receipt. `outcome: receipts_incomplete` means no result line was read in time: rerun. A refusal naming a team, or carrying the installation authority's error, has text the receipt types refuse, so it is only counted and also ends `receipts_incomplete`.
+
+The operator fetches each listing with:
 
     psql "service=tasks" -X -q -At -v ON_ERROR_STOP=1 -v schema=<staging schema> \
       -v name=<export | staged> -f naapp/tasks/src/aweb_tasks/board_move/fetch_listing.sql \
@@ -117,11 +125,15 @@ It must match the `dataset` line's sha256 and bytes, and every remaining line mu
 
 **If verification fails,** discard. The old board stays authoritative, and a retry starts from a new export and load:
 
-    /app/.venv/bin/python -m aweb_tasks.board_move discard
+    make prod-job JOB_NAME=board-move-discard
+
+Go on on `outcome: succeeded` and its receipt, `<staging schema> dropped` or `<staging schema> did not exist`.
 
 ## Step 6: open
 
     /app/.venv/bin/python -m aweb_tasks.board_move open --listing-sha256 <the approved digest>
+
+- Like stage's, its prod-job entry waits on the destination-team mapping.
 
 It reads the team's grant afresh, then in one transaction:
 - locks the staging tables, so nothing changes them until the transaction ends;

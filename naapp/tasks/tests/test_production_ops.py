@@ -68,7 +68,9 @@ def test_the_one_off_jobs_are_exactly_the_reviewed_board_move_jobs() -> None:
     allowlist = JobAllowlist.load(_TASKS_ROOT / "ops" / "one-off-jobs.json")
     installation = "0b5e8a4c-6a1f-4d2e-9c3b-7f8e1d2a3b4c"
 
-    assert sorted(allowlist.jobs) == ["board-move-help", "board-move-list-live"]
+    assert sorted(allowlist.jobs) == sorted([
+        "board-move-help", "board-move-list-live", *_MOVE_JOBS,
+    ])
     assert allowlist.argv("board-move-help", {}) == [
         _image_python(), "-m", "aweb_tasks.board_move", "--help",
     ]
@@ -159,3 +161,58 @@ def test_the_list_live_entry_parses_the_lines_list_live_emits() -> None:
 ])
 def test_the_list_live_entry_never_prints_other_lines(line: str) -> None:
     assert _printed(_list_live(), line) is None
+
+
+# The move's other jobs. Each prints its result and its refusals as fixed text
+# with typed fields (board_move/__main__.py and move.py), so only those lines
+# are printed. A refusal naming a team or carrying a provider's error has a
+# colon or free text the types refuse, so it is only counted.
+_LOAD_REFUSALS = [
+    "refused: {schema:object} does not exist: load the export first",
+    "refused: {schema:object} holds {exports:uint} exports, not one",
+    "refused: the loaded export does not match its sha256 {sha256:sha256}",
+]
+_MOVE_JOBS = {
+    # A check that stops prints its stops as JSON, which is never printed, and
+    # exits 2: with nothing to complete, the job reads failed.
+    "board-move-check": (["check"], ["no stops in export sha256 {sha256:sha256}", *_LOAD_REFUSALS], []),
+    "board-move-list-export": (
+        ["list-export"],
+        ["export sha256 {sha256:sha256} bytes {bytes:uint} lines {lines:uint}", *_LOAD_REFUSALS,
+         "refused: {schema:object} does not exist"],
+        None,
+    ),
+    # The dataset line comes last, so it is the one that completes.
+    "board-move-list-staged": (
+        ["list-staged"],
+        ["staged sha256 {sha256:sha256} bytes {bytes:uint} lines {lines:uint}",
+         "dataset sha256 {sha256:sha256} bytes {bytes:uint} lines {lines:uint}",
+         "refused: {schema:object} does not exist",
+         "refused: {schema:object} is not staged",
+         "refused: the staging schema holds {installations:uint} installations, not one"],
+        slice(1, None),
+    ),
+    "board-move-discard": (["discard"], ["{schema:object} dropped", "{schema:object} did not exist"], None),
+}
+
+
+@pytest.mark.parametrize("name", sorted(_MOVE_JOBS))
+def test_each_move_job_runs_its_command_and_prints_only_its_reviewed_receipts(name: str) -> None:
+    command, receipts, completes = _MOVE_JOBS[name]
+    job = JobAllowlist.load(_TASKS_ROOT / "ops" / "one-off-jobs.json").job(name, {})
+
+    assert job.argv == [_image_python(), "-m", "aweb_tasks.board_move", *command]
+    assert [receipt.template for receipt in job.receipts] == receipts
+    expected = receipts if completes is None else (receipts[completes] if isinstance(completes, slice) else completes)
+    assert job.completes == tuple(expected)
+
+
+@pytest.mark.parametrize("line", [
+    '{"code": "blank_title", "reason": "a task\'s title is blank, which the app refuses", "subjects": ["t-1"]}',
+    "refused: aweb:juan.aweb.ai has no active installation of tasks",
+    "Traceback (most recent call last):",
+])
+def test_the_check_job_never_prints_stops_or_free_refusals(line: str) -> None:
+    job = JobAllowlist.load(_TASKS_ROOT / "ops" / "one-off-jobs.json").job("board-move-check", {})
+
+    assert _printed(job, line) is None

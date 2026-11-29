@@ -15,5 +15,52 @@
       "sha256 {sha256:sha256} bytes {bytes:uint} lines {lines:uint}",
       "refused: {code:code}|{principal:role_or_empty}|{role:role_or_empty}|{object:object}"
     ]
+  },
+  "board-move-check": {
+    "argv": ["/app/.venv/bin/python", "-m", "aweb_tasks.board_move", "check"],
+    "receipts": [
+      "no stops in export sha256 {sha256:sha256}",
+      "refused: {schema:object} does not exist: load the export first",
+      "refused: {schema:object} holds {exports:uint} exports, not one",
+      "refused: the loaded export does not match its sha256 {sha256:sha256}"
+    ]
+  },
+  "board-move-list-export": {
+    "argv": ["/app/.venv/bin/python", "-m", "aweb_tasks.board_move", "list-export"],
+    "receipts": [
+      "export sha256 {sha256:sha256} bytes {bytes:uint} lines {lines:uint}",
+      "refused: {schema:object} does not exist: load the export first",
+      "refused: {schema:object} holds {exports:uint} exports, not one",
+      "refused: the loaded export does not match its sha256 {sha256:sha256}",
+      "refused: {schema:object} does not exist"
+    ],
+    "completes": [
+      "export sha256 {sha256:sha256} bytes {bytes:uint} lines {lines:uint}",
+      "refused: {schema:object} does not exist: load the export first",
+      "refused: {schema:object} holds {exports:uint} exports, not one",
+      "refused: the loaded export does not match its sha256 {sha256:sha256}",
+      "refused: {schema:object} does not exist"
+    ]
+  },
+  "board-move-list-staged": {
+    "argv": ["/app/.venv/bin/python", "-m", "aweb_tasks.board_move", "list-staged"],
+    "receipts": [
+      "staged sha256 {sha256:sha256} bytes {bytes:uint} lines {lines:uint}",
+      "dataset sha256 {sha256:sha256} bytes {bytes:uint} lines {lines:uint}",
+      "refused: {schema:object} does not exist",
+      "refused: {schema:object} is not staged",
+      "refused: the staging schema holds {installations:uint} installations, not one"
+    ],
+    "completes": [
+      "dataset sha256 {sha256:sha256} bytes {bytes:uint} lines {lines:uint}",
+      "refused: {schema:object} does not exist",
+      "refused: {schema:object} is not staged",
+      "refused: the staging schema holds {installations:uint} installations, not one"
+    ]
+  },
+  "board-move-discard": {
+    "argv": ["/app/.venv/bin/python", "-m", "aweb_tasks.board_move", "discard"],
+    "receipts": ["{schema:object} dropped", "{schema:object} did not exist"],
+    "completes": ["{schema:object} dropped", "{schema:object} did not exist"]
   }
 }

@@ -29,6 +29,7 @@ import pytest
 from aweb.app_manifests import FetchedManifest
 from aweb.installations import install_verified_manifest_on, uninstall_installation_on
 from aweb_naapp.manifest import load_manifest
+from aweb_naapp.ops.jobs import JobAllowlist
 from aweb_naapp.outbox import RetryPolicy
 from aweb_naapp.runtime.event_emit import AppEvents
 from awid.team_ids import team_slug
@@ -966,6 +967,17 @@ async def fetched(live: Any, name: str) -> bytes:
     return base64.b64decode(result.stdout)
 
 
+def receipt(job: str, line: str) -> tuple[str, dict[str, Any]] | None:
+    """What prod-job prints of a line the job emitted: the checked-in entry's
+    first template that matches it whole, with its typed fields."""
+    listed = JobAllowlist.load(Path(__file__).resolve().parents[1] / "ops" / "one-off-jobs.json").job(job, {})
+    for template in listed.receipts:
+        fields = template.match(line)
+        if fields is not None:
+            return template.template, fields
+    return None
+
+
 async def test_the_operator_moves_the_board_with_the_jobs(
     board: OldBoard, live: Any, deployment: Deployment, coordination: Any, installed: dict,
     tmp_path: Path,
@@ -996,6 +1008,20 @@ async def test_the_operator_moves_the_board_with_the_jobs(
     assert staging_lines[1] == f"dataset {move.digest_line(baseline)}"
     assert all(b'"table":"source"' in line for line in from_staging.splitlines()[dataset_lines:])
     digest = hashlib.sha256(from_staging).hexdigest()
+    # prod-job prints each of these lines, typed, from the job's log.
+    digest_fields = lambda data: {"sha256": move.listing_digest(data), "bytes": len(data), "lines": data.count(b"\n")}  # noqa: E731
+    assert receipt("board-move-check", checked) == (
+        "no stops in export sha256 {sha256:sha256}", {"sha256": exported.sha256},
+    )
+    assert receipt("board-move-list-export", export_line) == (
+        "export sha256 {sha256:sha256} bytes {bytes:uint} lines {lines:uint}", digest_fields(from_export),
+    )
+    assert receipt("board-move-list-staged", staging_lines[0]) == (
+        "staged sha256 {sha256:sha256} bytes {bytes:uint} lines {lines:uint}", digest_fields(from_staging),
+    )
+    assert receipt("board-move-list-staged", staging_lines[1]) == (
+        "dataset sha256 {sha256:sha256} bytes {bytes:uint} lines {lines:uint}", digest_fields(baseline),
+    )
 
     await command(deployment, coordination, "open", "--listing-sha256", digest)
 
@@ -1053,3 +1079,13 @@ async def test_the_jobs_exit_with_the_stop_or_the_refusal(
         3, f"refused: {target(live).staging_schema} does not exist: load the export first\n".encode(),
     )
     assert not await staging_exists(live)
+    # prod-job prints the refusals and the discard typed, and never the stops.
+    schema = {"schema": target(live).staging_schema}
+    assert receipt("board-move-check", checked.stdout.decode()) is None
+    assert receipt("board-move-list-staged", listed.stderr.decode()) == (
+        "refused: {schema:object} is not staged", schema,
+    )
+    assert receipt("board-move-discard", discarded.stdout.decode()) == ("{schema:object} dropped", schema)
+    assert receipt("board-move-check", missing.stderr.decode()) == (
+        "refused: {schema:object} does not exist: load the export first", schema,
+    )

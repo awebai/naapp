@@ -40,16 +40,18 @@ from awid_service.testing import (
     REGISTRY_URL,
     SERVICE_TOKEN,
     Registry,
+    ServiceTransport,
     fixture_domain_authority,
     running_registry,
 )
+from fastapi import FastAPI
 from nacl.signing import SigningKey
 
 from aweb_naapp.runtime.team_auth import AWIDTeamCache
 from aweb_naapp.runtime.team_server import TeamServerDirectory
 from aweb_naapp_testing import Member
 from aweb_naapp_testing.redis_database import KeyRecordingRedis, redis_test_url
-from aweb_naapp_testing.team_server_site import TeamServerSite, team_server_site
+from aweb_naapp_testing.team_server_site import SITE_NAME, TeamServerSite, team_server_site
 
 
 @dataclass
@@ -60,6 +62,16 @@ class Coordination:
     server: Server
     # Where the server listens: its public origin, its DNS and its CA.
     site: TeamServerSite
+    # The base URL its teams publish: its public origin, plus the path it is
+    # mounted under when it has one (as a server behind /api is).
+    base: str = ""
+    # What its listener answers with: the server itself, or the server
+    # mounted under its path.
+    served: httpx.AsyncBaseTransport | None = None
+
+    def __post_init__(self) -> None:
+        self.base = self.base or self.server.url
+        self.served = self.served or self.server.transport
 
     async def add_member(
         self, member: Member, *, namespace_controller: SigningKey | None = None
@@ -78,7 +90,7 @@ class Coordination:
     async def publish_server(self, member: Member) -> None:
         """Publishes the server as the member's team server, signed by the team key."""
         await self.registry.publish_team_server(
-            member.team_id, member.team_key, server_url=self.server.url
+            member.team_id, member.team_key, server_url=self.base
         )
 
     async def connect(self, member: Member) -> dict:
@@ -139,10 +151,18 @@ async def coordination_registry(test_db_factory) -> AsyncIterator[Registry]:
 
 @asynccontextmanager
 async def coordination_server(
-    registry: Registry, test_db_factory, monkeypatch, site_dir: Path
+    registry: Registry,
+    test_db_factory,
+    monkeypatch,
+    site_dir: Path,
+    *,
+    name: str = SITE_NAME,
+    mount: str = "",
 ) -> AsyncIterator[Coordination]:
     """A coordination server on its own test database, reading ``registry``,
-    listening as an operator's team server whose TLS material is in ``site_dir``."""
+    listening as an operator's team server named ``name`` whose TLS material
+    is in ``site_dir``. With ``mount`` (such as ``/api``) it is served only
+    under that path, and its teams publish the base that includes it."""
     monkeypatch.setenv("AWEB_DATABASE_URL", "postgresql://unused/aweb")
     monkeypatch.setenv("AWID_SERVICE_TOKEN", SERVICE_TOKEN)
     monkeypatch.setenv("AWID_REGISTRY_URL", REGISTRY_URL)
@@ -151,7 +171,7 @@ async def coordination_server(
     # share; the client removes exactly what it wrote when the server stops.
     async with KeyRecordingRedis.from_url(redis_test_url(), decode_responses=True) as redis:
         async with (
-            team_server_site(site_dir) as site,
+            team_server_site(site_dir, name=name) as site,
             running_server(
                 server_db.config.get_dsn(),
                 redis,
@@ -160,8 +180,15 @@ async def coordination_server(
                 public_origin=site.origin,
             ) as server,
         ):
-            site.serve_transport(server.transport)
-            yield Coordination(registry=registry, server=server, site=site)
+            served: httpx.AsyncBaseTransport = server.transport
+            if mount:
+                mounted = FastAPI()
+                mounted.mount(mount, server.app)
+                served = ServiceTransport(mounted)
+            site.serve_transport(served)
+            yield Coordination(
+                registry=registry, server=server, site=site, base=server.url + mount, served=served
+            )
 
 
 @pytest_asyncio.fixture

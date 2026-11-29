@@ -151,7 +151,7 @@ Go on on `outcome: succeeded` and its receipt, `<staging schema> dropped` or `<s
 - Two refusals print the whole installation they compared, which the receipt types refuse: "the installation changed while open waited" and "was staged for". They are only counted, and end `receipts_incomplete`.
 - **A rerun after a committed open refuses, and creates no second import.** It refuses because open dropped the staging schema with the export it held, so the rerun stops at `<staging schema> does not exist: load the export first`. That is the same receipt as a load that never happened, so it says nothing about whether open committed.
 
-**If open's receipt is missing, incomplete or a refusal, don't rerun open to find out.** The old writers stay quiesced and the grant stays `tasks.read` only. The readback below decides:
+**If open's receipt is missing, incomplete or a refusal, don't rerun open to find out.** The old writers stay quiesced and the grant stays `tasks.read` only. The suspended readback below decides:
 - Its digest matches the approved `dataset` line: open committed. Go on as below.
 - Otherwise nothing more runs. The verifier decides between rolling back and a new attempt, with `list-staged` showing whether staging still exists.
 
@@ -164,16 +164,21 @@ It reads the team's grant afresh, then in one transaction:
 
 A refusal copies and drops nothing.
 
-**Operator hold: make no installation change from step 4 until open has finished.** The grant can't be read in the same transaction as the copy, so a change after open's last read and before its commit is outside what open can refuse.
+**Operator hold: make no installation change from step 4 until the write grant below.** The grant can't be read in the same transaction as the copy, so a change after open's last read and before its commit is outside what open can refuse. list-live reads the installation it is named and no grant, so a change during the readback is outside what it can refuse too.
 
-**Then read the installation back, before any grant changes or any agent switches.** With the old writers still quiesced and the grant still `tasks.read` only, run the job as [rolling back](#rolling-back)'s step 4 does: the same command, with the installation id in the approved listing, and the same reading of its result.
+**Then read the installation back, suspended, before any grant changes or any agent switches.** The old writers stay quiesced and the grant stays `tasks.read` only throughout. With the grant at `tasks.read` no member can write, but the running app's own processes can still hold an owner transaction, which C3 refuses, or touch the event log. Suspending makes the readback a reading of the move alone. Nobody is served meanwhile: the destination is read-only until the readback passes.
 
-    make prod-job JOB_NAME=board-move-list-live JOB_ARGS=installation_id=<the installation id in the approved listing>
+1. **Suspend** with `make prod-suspend`, as in [rolling back](#rolling-back)'s step 1: go on only on `outcome: suspended`, with its `while_suspended` observations showing that the app is no longer served.
+2. **List the installation,** as rolling back's step 4 does: the same command, with the installation id in the approved listing, and the same reading of its result.
 
-- **Go on only on both:** `outcome: succeeded`, and a `sha256` receipt whose sha256, bytes and lines equal the approved `dataset` line from step 5. A digest receipt alone isn't enough: one can come back from a job that failed.
-- `outcome: receipts_incomplete`: rerun the job. A refusal: nothing more runs until the verifier has read it.
+       make prod-job JOB_NAME=board-move-list-live JOB_ARGS=installation_id=<the installation id in the approved listing>
 
-Only then grant `tasks.write` and `tasks.override`. Our agents switch to `aweb tasks`, the new client's tasks commands (Tasks spec, draft 10), from their awebai.org identities. The old writers stay stopped from then on: the rollback below returns to them.
+   - **Go on only on both:** `outcome: succeeded`, and a `sha256` receipt whose sha256, bytes and lines equal the approved `dataset` line from step 5. A digest receipt alone isn't enough: one can come back from a job that failed.
+   - `outcome: receipts_incomplete`: rerun the job. A refusal: nothing more runs until the verifier has read it, and the service stays suspended.
+3. **Bring the service back** by the path P0, the resume-safety observation, established. Its result is the deciding receipt; this runbook does not choose between the two:
+   - `make prod-rollback ALLOW_SUSPENDED=1` to the recorded deploy, if P0 showed that Render brings a suspended service up from its artifact without a build;
+   - or `make prod-resume` with `PROD_COMMIT`, under its tip guard (rolling back's step 6) and the merge freeze.
+4. **Only then grant `tasks.write` and `tasks.override`.** Our agents switch to `aweb tasks`, the new client's tasks commands (Tasks spec, draft 10), from their awebai.org identities. The old writers stay stopped from then on: the rollback below returns to them.
 
 ## Rolling back
 

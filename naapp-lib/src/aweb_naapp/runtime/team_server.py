@@ -103,6 +103,11 @@ class TeamServerDirectory:
             timeout=TEAM_SERVER_TIMEOUT_SECONDS, follow_redirects=False, transport=self._transport
         )
 
+    @property
+    def registry_origin(self) -> str:
+        """The one AWID registry this directory verifies records against."""
+        return self._team_cache.registry_origin
+
     def cached(self, team_id: str) -> TeamServer | None:
         """The team's server as last verified, while that verification is
         still fresh; otherwise None. It reads nothing, so it may run where no

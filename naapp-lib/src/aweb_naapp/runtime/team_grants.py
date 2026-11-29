@@ -127,6 +127,9 @@ class TeamGrantSource:
         started = time.monotonic()
         try:
             return await self._bounded_status_for(team_id, certificate_id)
+        except TeamServerNotAllowed:
+            # The reach already logged the egress refusal.
+            raise
         except GrantUnavailable as unavailable:
             code = str(unavailable)
             logger.warning(

@@ -11,6 +11,7 @@ address is inside the operator's network.
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -163,19 +164,25 @@ async def _database_url(test_db_factory) -> str:
 
 
 async def test_a_loopback_team_server_is_refused_without_a_connection(
-    tmp_path, registry, test_db_factory
+    tmp_path, registry, test_db_factory, caplog
 ):
     async with listener("127.0.0.1") as (port, connections):
         member = await _member_of_team_serving_at(registry, f"http://127.0.0.1:{port}/x")
         runtime = _runtime(tmp_path, registry, database_url=await _database_url(test_db_factory))
         async with serving(runtime) as client:
-            response = await _member_request(client, member)
+            with caplog.at_level(logging.WARNING):
+                response = await _member_request(client, member)
             with pytest.raises(HookResolutionUnavailable) as refused:
                 await runtime.hook_resolver().core_producer_keys(TEAM_ID)
 
     assert connections == []
     _assert_actionable_refusal(response)
     assert refused.value.code == REFUSED
+    # The reach logs the egress refusal once; the grant read adds no second
+    # warning with the server's URL in place of a code.
+    assert not [
+        record for record in caplog.records if record.name == "aweb_naapp.runtime.team_grants"
+    ]
 
 
 @asynccontextmanager

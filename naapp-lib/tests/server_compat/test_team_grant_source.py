@@ -476,12 +476,25 @@ async def test_another_purpose_is_refused_at_construction(installed, purpose):
     assert not stack.aweb.calls
 
 
-@pytest.mark.parametrize("content", [b"not json", b"[]", b"{}", b"x" * ((1 << 20) + 1)])
-async def test_malformed_or_oversize_body_fails_closed(installed, content):
+@pytest.mark.parametrize(
+    "content,code",
+    [
+        (b"not json", "grant_answer_malformed"),
+        (b"[]", "grant_answer_malformed"),
+        (b"{}", "grant_answer_malformed"),
+        (b"x" * ((1 << 20) + 1), "grant_answer_too_large"),
+    ],
+)
+async def test_malformed_or_oversize_body_fails_closed(installed, content, code, caplog):
     stack, source, _, _ = installed
     stack.aweb.fault = lambda request, response: httpx.Response(200, content=content)
-    with pytest.raises(GrantUnavailable):
+    with caplog.at_level(logging.WARNING, logger=GRANTS_LOGGER), pytest.raises(GrantUnavailable):
         await source.grant_for(TEAM)
+    # The refusal is logged by its code alone: a parse failure's traceback
+    # could quote the answer, which must not reach the log.
+    [record] = [record for record in caplog.records if record.name == GRANTS_LOGGER]
+    assert record.getMessage().endswith(f": {code}")
+    assert not record.exc_info
 
 
 @pytest.mark.parametrize("max_age,window", [(1, 1), (120, 60)])

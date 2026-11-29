@@ -360,6 +360,7 @@ async def test_a_binding_required_answer_is_logged_with_its_team(team, caplog):
         r"failed after \d+\.\d\d s: hook_binding_required",
         record.getMessage(),
     )
+    assert not record.exc_info
 
 
 @pytest.mark.asyncio
@@ -469,7 +470,7 @@ async def test_an_own_binding_of_another_app_or_origin_fails_closed(team, change
 
 
 @pytest.mark.asyncio
-async def test_an_answer_that_is_not_json_fails_closed(team):
+async def test_an_answer_that_is_not_json_fails_closed(team, caplog):
     resolver = await team["resolver_for"](SECRETS)
 
     def not_json(request, response):
@@ -477,8 +478,15 @@ async def test_an_answer_that_is_not_json_fails_closed(team):
         response.headers["content-length"] = "6"
 
     team["stack"].aweb.fault = not_json
-    with pytest.raises(HookResolutionUnavailable):
+    with caplog.at_level(logging.WARNING, logger=RESOLVER_LOGGER), pytest.raises(
+        HookResolutionUnavailable
+    ):
         await resolver.registrations(TEAM, *HOOK)
+    # The refusal is logged by its code alone: a parse failure's traceback
+    # could quote the answer, which must not reach the log.
+    [record] = [record for record in caplog.records if record.name == RESOLVER_LOGGER]
+    assert record.getMessage().endswith(": answer_malformed")
+    assert not record.exc_info
 
 
 @pytest.mark.asyncio

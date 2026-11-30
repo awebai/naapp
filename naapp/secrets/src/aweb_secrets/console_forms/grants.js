@@ -9,6 +9,8 @@
     secret_ref: "Enter the name of an active secret in this team.",
     mailbox: "Check the mailbox object ID and email address, the Graph certificate configuration and the vault member DIDs.",
     vault_agents: "Enter one distinct vault member DID per line.",
+    include_writes: "Choose whether to allow sending and replying.",
+    include_archive: "Choose whether to allow moving messages to Archive.",
     role: "Enter an owner-defined role, such as secrets.role.deployers.",
     operation_id: "Enter an operation name using lowercase letters, numbers, underscores or hyphens.",
     method: "Choose a supported HTTP method.",
@@ -37,6 +39,7 @@
     const data = Object.fromEntries(new FormData(form));
     if (form.id === "graph-mailbox") {
       data.vault_agents = data.vault_agents.split(/\r?\n/).map(value => value.trim()).filter(Boolean);
+      data.include_writes = form.elements.include_writes.checked;
       data.include_archive = form.elements.include_archive.checked;
     } else {
       data.projection = data.projection.split(/\r?\n/).map(value => value.trim()).filter(Boolean);

@@ -35,7 +35,10 @@ PAGE = "/grants/new"
 DRAFT = f"/installations/{INSTALLATION_ID}/grants/drafts"
 
 
-async def test_owner_confirms_a_graph_mailbox_draft_in_the_browser(world, service, browser):
+@pytest.mark.parametrize("include_writes", [False, True], ids=["read-only", "send-and-reply"])
+async def test_owner_confirms_a_graph_mailbox_draft_in_the_browser(
+    world, service, browser, include_writes,
+):
     from tests.test_admission import BOB
 
     record = graph_secret()
@@ -49,6 +52,11 @@ async def test_owner_confirms_a_graph_mailbox_draft_in_the_browser(world, servic
         await page.get_by_label("Mailbox object ID").fill(MAILBOX)
         await page.get_by_label("Mailbox email address").fill(SENDER)
         await page.get_by_label("Vault member DIDs, one per line").fill(BOB.did_key)
+        writes = page.get_by_role("checkbox", name="Allow sending and replying")
+        await expect(writes).not_to_be_checked()
+        await expect(page.get_by_role("checkbox", name="Allow moving to Archive")).not_to_be_checked()
+        if include_writes:
+            await writes.check()
         url = service + f"/installations/{INSTALLATION_ID}/grants/graph-mailbox/drafts"
         async with page.expect_response(url) as submitted:
             await page.get_by_role("button", name="Save a draft for review", exact=True).click()
@@ -67,10 +75,11 @@ async def test_owner_confirms_a_graph_mailbox_draft_in_the_browser(world, servic
             tx, INSTALLATION_ID, record.secret_id,
             principal_did=BOB.did_key, roles=[],
         )
-    assert len(grants) == 2
-    assert {operation for grant in grants for operation, _ in grant.operations} == {
-        "list-messages", "get-message", "send-mail", "reply",
-    }
+    expected = {"list-messages", "get-message"}
+    if include_writes:
+        expected.update({"send-mail", "reply"})
+    assert len(grants) == (2 if include_writes else 1)
+    assert {operation for grant in grants for operation, _ in grant.operations} == expected
 
 
 @pytest.mark.parametrize("grant_state", ["open-use", "run", "revoked-use"])
@@ -103,7 +112,7 @@ async def test_mailbox_confirmation_refuses_a_secret_with_any_prior_grant(world,
             json={
                 "secret_ref": record.ref, "mailbox": MAILBOX, "mailbox_address": SENDER,
                 "vault_agents": [BOB.did_key],
-                "include_archive": False, "reason": "",
+                "include_writes": False, "include_archive": False, "reason": "",
             },
             headers=headers,
         )

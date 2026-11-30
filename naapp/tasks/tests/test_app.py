@@ -128,6 +128,7 @@ async def world_fixture(coordination, test_db_factory, tmp_path):
         settings, awid_transport=coordination.registry.transport,
         awid_txt_resolver=dns_naming(DOMAIN, NAMESPACE_KEY),
         resolver=coordination.site.resolver(), clock=clock,
+        standing_clock=clock,
     )
     async with app.router.lifespan_context(app):
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=ORIGIN) as client:

@@ -15,7 +15,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -104,12 +104,20 @@ async def test_a_member_request_without_a_statement_is_refused_before_any_effect
     assert await task_count(world) == 0
 
 
-async def test_a_member_with_its_registry_statement_is_admitted(world: World) -> None:
+async def test_a_cold_app_admits_a_member_once_its_feed_reaches_the_statement(world: World) -> None:
     alice, _ = world.teams["ours"]
+    issued = await statement(world, alice)
 
-    response = await create(world, alice, [await statement(world, alice)])
+    # The first statement anchors the cold feed view; nothing is admitted on
+    # a feed this process has not read.
+    cold = await create(world, alice, [issued])
+    assert (cold.status_code, code(cold)) == (503, "standing_unavailable")
+    assert await task_count(world) == 0
 
-    assert response.status_code == 200, response.text
+    await world.runtime.member_standing().sync_once()
+    admitted = await create(world, alice, [issued])
+
+    assert admitted.status_code == 200, admitted.text
     assert await task_count(world) == 1
 
 
@@ -133,3 +141,37 @@ async def test_a_statement_signed_by_a_key_the_pin_does_not_name_is_refused(worl
 
     assert (response.status_code, code(response)) == (401, "standing_invalid")
     assert await task_count(world) == 0
+
+
+async def admitted_once(world: World, member: Member) -> dict[str, Any]:
+    """The member's statement, admitted once its cold feed has been read."""
+    issued = await statement(world, member)
+    await create(world, member, [issued])
+    await world.runtime.member_standing().sync_once()
+    response = await create(world, member, [issued])
+    assert response.status_code == 200, response.text
+    return issued
+
+
+async def test_a_revoked_member_is_denied_once_the_feed_shows_it(world: World) -> None:
+    alice, _ = world.teams["ours"]
+    issued = await admitted_once(world, alice)
+    await world.coordination.registry.revoke(alice.certificate_id, team_id=alice.team_id)
+
+    await world.runtime.member_standing().sync_once()
+    response = await create(world, alice, [issued])
+
+    assert (response.status_code, code(response)) == (403, "standing_denied")
+    assert await task_count(world) == 1
+
+
+async def test_a_feed_not_observed_within_its_freshness_is_unavailable(world: World) -> None:
+    alice, _ = world.teams["ours"]
+    issued = await admitted_once(world, alice)
+    # The feed was last observed more than its 30 s freshness ago.
+    world.clock.offset += timedelta(seconds=31)
+
+    response = await create(world, alice, [issued])
+
+    assert (response.status_code, code(response)) == (503, "standing_unavailable")
+    assert await task_count(world) == 1

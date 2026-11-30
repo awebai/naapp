@@ -10,6 +10,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Literal, Self
 
+from awid.did import public_key_from_did
+from awid.external_authority import canonical_registry_origin
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 from pydantic.fields import FieldInfo
 from pydantic_settings import (
@@ -111,6 +113,15 @@ class NaappSettings(BaseSettings, OperatorNetworkSettings):
     enforce_team_key_pins: bool = Field(
         default=False, validation_alias="AWEB_ENFORCE_TEAM_KEY_PINS"
     )
+    # The fleet-wide member standing cutover and its registry key pins, with
+    # the aweb server's names (docs/team-auth-envelope-v2.md, "Ordinary
+    # member standing"): ON, every ordinary member request carries the
+    # registry's statement. A pin maps a canonical HTTPS registry origin to
+    # its Ed25519 did:key and is never replaced by the registry's own answer.
+    member_standing: bool = Field(default=False, validation_alias="AWEB_MEMBER_STANDING")
+    standing_key_pins: dict[str, str] = Field(
+        default_factory=dict, validation_alias="AWEB_STANDING_KEY_PINS"
+    )
     db_pool_min_connections: int = Field(default=1, ge=1)
     db_pool_max_connections: int = Field(default=5, ge=1)
     db_statement_cache_size: int = Field(default=0, ge=0)
@@ -154,6 +165,20 @@ class NaappSettings(BaseSettings, OperatorNetworkSettings):
             prefix = cls.model_config.get("env_prefix", "")
             raise ValueError(f"{prefix}AWID_SERVICE_TOKEN must contain at least 32 bytes")
         return token
+
+    @field_validator("standing_key_pins")
+    @classmethod
+    def validate_standing_key_pins(cls, pins: dict[str, str]) -> dict[str, str]:
+        try:
+            for origin, did_key in pins.items():
+                if canonical_registry_origin(origin) != origin or not origin.startswith("https://"):
+                    raise ValueError("origin is not a canonical HTTPS registry origin")
+                public_key_from_did(did_key)
+        except (ValueError, TypeError) as exc:
+            raise ValueError(
+                "AWEB_STANDING_KEY_PINS must map canonical HTTPS registry origins to Ed25519 did:key values"
+            ) from exc
+        return pins
 
     @model_validator(mode="after")
     def validate_db_pool(self) -> Self:

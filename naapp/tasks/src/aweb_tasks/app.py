@@ -7,6 +7,7 @@ installation and the verified principal.
 """
 
 from collections.abc import Callable
+from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
@@ -127,9 +128,11 @@ def create_app(
     awid_txt_resolver: TXTOutcomeResolver | None = None,
     resolver: Resolver | None = None,
     clock: Clock = utc_now,
+    standing_clock: Callable[[], datetime | None] | None = None,
 ) -> FastAPI:
     """Tasks' app. Hook events and team-server reads leave through the guard
-    the settings configure; ``resolver`` replaces its DNS resolver."""
+    the settings configure; ``resolver`` replaces its DNS resolver.
+    ``standing_clock`` is the qualified time member standing is decided at."""
     resolved = settings or TasksSettings()
     runtime = NaappRuntime(
         resolved,
@@ -140,6 +143,7 @@ def create_app(
         awid_transport=awid_transport,
         awid_txt_resolver=awid_txt_resolver,
         egress=OperatorEgress.from_settings(resolved, resolver=resolver),
+        standing_clock=standing_clock,
     )
     app = FastAPI(title="tasks", lifespan=runtime.lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.runtime = runtime

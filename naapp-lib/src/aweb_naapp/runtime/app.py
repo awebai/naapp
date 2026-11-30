@@ -46,7 +46,7 @@ from uuid import UUID
 
 import httpx
 from awid.dns_verify import DomainVerifier
-from awid.external_authority import TXTOutcomeResolver
+from awid.external_authority import TXTOutcomeResolver, canonical_registry_origin
 from awid.registry import RegistryClient
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.dependencies.models import Dependant
@@ -110,6 +110,7 @@ from aweb_naapp.runtime.installation import (
     InstallationRefused,
 )
 from aweb_naapp.runtime.manifest_hooks import ManifestEvidence, bounded_body, prepare
+from aweb_naapp.runtime.member_standing import MemberStanding
 from aweb_naapp.runtime.operator_egress import OperatorEgress
 from aweb_naapp.runtime.principal_status import (
     PrincipalStatusReason,
@@ -197,6 +198,7 @@ class NaappRuntime:
         stores: Sequence[Store] = (),
         egress: OperatorEgress | None = None,
         monotonic: MonotonicClock = monotonic_ns,
+        standing_clock: Callable[[], datetime | None] | None = None,
     ) -> None:
         """``egress`` is the deployment's one guard; by default it is built
         from ``settings`` with the system resolver. ``monotonic`` is the one
@@ -213,6 +215,19 @@ class NaappRuntime:
         self._awid_transport = awid_transport
         self._awid_domain_verifier = awid_domain_verifier
         self._registry_client: RegistryClient | None = None
+        # Past the standing cutover, the qualified UTC time member standing is
+        # decided at: None from the clock refuses.
+        self._member_standing: MemberStanding | None = None
+        if settings.member_standing:
+            if standing_clock is None:
+                raise RuntimeError(
+                    "AWEB_MEMBER_STANDING needs a qualified clock for member standing"
+                )
+            self._member_standing = MemberStanding(
+                issuer=canonical_registry_origin(settings.awid_registry_url),
+                clock=standing_clock,
+                key_pins=settings.standing_key_pins,
+            )
         self._database: NaappDatabase | None = None
         self._attestation_records: AWIDAttestationRecords | None = None
         self._manifest, self._manifest_variants = _published_manifests(
@@ -392,9 +407,13 @@ class NaappRuntime:
         try:
             registry_client = self._new_registry_client()
             self._registry_client = registry_client
+            if self._member_standing is not None:
+                self._member_standing.start(registry_client)
             yield
         finally:
             try:
+                if self._member_standing is not None:
+                    await self._member_standing.aclose()
                 stop.set()
                 drains = [task for task in (app_events_drain, hooks_drain) if task is not None]
                 if drains:
@@ -706,7 +725,12 @@ class NaappRuntime:
             team_cache=self.team_cache(),
             timestamp_skew_seconds=self.settings.timestamp_skew_seconds,
             did_aw_profile=self.settings.did_aw_profile,
+            standing=self._member_standing,
         )
+
+    def member_standing(self) -> MemberStanding | None:
+        """Member standing past the cutover; None before it."""
+        return self._member_standing
 
     def authorized(
         self, *, grants: GrantSource, policy: ActionPolicy, action_kind: ActionKind | None = None

@@ -71,6 +71,7 @@ from fastapi import HTTPException, Request
 from pgdbm import AsyncDatabaseManager
 
 from aweb_naapp.runtime.clock import seconds_to_ns
+from aweb_naapp.runtime.member_standing import MemberStanding
 
 logger = logging.getLogger(__name__)
 
@@ -984,7 +985,11 @@ async def authenticate_request(
     timestamp_skew_seconds: int = MAX_TIMESTAMP_SKEW_SECONDS,
     did_aw_profile: DidAwProfile = DidAwProfile.REQUIRE,
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
+    standing: MemberStanding | None = None,
 ) -> Principal:
+    """The member who signed ``request``. Past the standing cutover
+    (``standing``), only a member whose registry statement its applied feed
+    admits."""
     auth_header = request.headers.get("Authorization") or request.headers.get("authorization") or ""
     if not auth_header:
         raise refusal(401, "authorization_missing", "The Authorization header is required")
@@ -1016,7 +1021,7 @@ async def authenticate_request(
     body = await request.body()
     request.state.cached_body = body
     request.state.body_sha256 = hashlib.sha256(body).hexdigest()
-    _verified_signed_payload(
+    payload = _verified_signed_payload(
         request,
         public_origin=public_origin,
         did_key=did_key,
@@ -1041,6 +1046,13 @@ async def authenticate_request(
         )
     except TeamCertificateError as exc:
         raise _certificate_refusal(exc) from exc
+    if standing is not None:
+        standing.admit(
+            payload=payload,
+            cert_header=cert_header,
+            did_key=did_key,
+            team_did_key=facts.team_did_key,
+        )
     alias = cert["alias"]
 
     did_aw = str(cert.get("member_did_aw") or "").strip() or None

@@ -175,3 +175,13 @@ async def test_a_feed_not_observed_within_its_freshness_is_unavailable(world: Wo
 
     assert (response.status_code, code(response)) == (503, "standing_unavailable")
     assert await task_count(world) == 1
+
+
+def test_standing_is_decided_at_the_qualified_clock_unless_one_is_injected(world: World) -> None:
+    from awid.standing_clock import QualifiedClock
+
+    from aweb_tasks.app import create_app
+
+    app = create_app(world.settings, awid_transport=world.coordination.registry.transport)
+
+    assert isinstance(app.state.runtime.member_standing().clock, QualifiedClock)

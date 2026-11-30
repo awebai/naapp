@@ -48,6 +48,7 @@ import httpx
 from awid.dns_verify import DomainVerifier
 from awid.external_authority import TXTOutcomeResolver, canonical_registry_origin
 from awid.registry import RegistryClient
+from awid.standing_clock import QualifiedClock
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.dependencies.models import Dependant
 from fastapi.responses import HTMLResponse, PlainTextResponse, Response
@@ -215,17 +216,14 @@ class NaappRuntime:
         self._awid_transport = awid_transport
         self._awid_domain_verifier = awid_domain_verifier
         self._registry_client: RegistryClient | None = None
-        # Past the standing cutover, the qualified UTC time member standing is
-        # decided at: None from the clock refuses.
+        # Past the standing cutover, member standing is decided at the
+        # qualified UTC time (awid.standing_clock), and None from the clock
+        # refuses. It is unknown off Linux: local runs inject ``standing_clock``.
         self._member_standing: MemberStanding | None = None
         if settings.member_standing:
-            if standing_clock is None:
-                raise RuntimeError(
-                    "AWEB_MEMBER_STANDING needs a qualified clock for member standing"
-                )
             self._member_standing = MemberStanding(
                 issuer=canonical_registry_origin(settings.awid_registry_url),
-                clock=standing_clock,
+                clock=standing_clock if standing_clock is not None else QualifiedClock(),
                 key_pins=settings.standing_key_pins,
             )
         self._database: NaappDatabase | None = None

@@ -92,6 +92,7 @@ from aweb_naapp.runtime.authorization import (
     is_placeholder,
 )
 from aweb_naapp.runtime.awid_member_credentials import read_member_credentials
+from aweb_naapp.runtime.clock import MonotonicClock
 from aweb_naapp.runtime.db import NaappDatabase, Store
 from aweb_naapp.runtime.event_emit import AppEvents
 from aweb_naapp.runtime.health import CheckResult, HealthCheck, mount_health
@@ -195,10 +196,15 @@ class NaappRuntime:
         awid_domain_verifier: DomainVerifier | None = None,
         stores: Sequence[Store] = (),
         egress: OperatorEgress | None = None,
+        monotonic: MonotonicClock = monotonic_ns,
     ) -> None:
         """``egress`` is the deployment's one guard; by default it is built
-        from ``settings`` with the system resolver."""
+        from ``settings`` with the system resolver. ``monotonic`` is the one
+        clock the team server's answers are kept fresh by: the grant reads and
+        their cache, the installation fence, the hook resolver and request
+        authorization all read it."""
         self.settings = settings
+        self.monotonic = monotonic
         # The external prefix the server serves the app under (its ASGI root path).
         self.root_path = root_path.rstrip("/")
         self.module_name = module_name
@@ -293,6 +299,7 @@ class NaappRuntime:
             ),
             discovery=self.team_server_directory(),
             reach=reach,
+            monotonic=self.monotonic,
         )
 
     def _hook_resolution(
@@ -310,6 +317,7 @@ class NaappRuntime:
             ),
             app_origin=self._manifest.document["app"]["origin"],
             reach=reach,
+            monotonic=self.monotonic,
         )
 
     @property
@@ -529,6 +537,7 @@ class NaappRuntime:
                 self.db(),
                 app_id=self.manifest.app_id,
                 grants=self.installation_grants(),
+                monotonic=self.monotonic,
             )
         return self._installation_fence
 
@@ -750,6 +759,7 @@ class NaappRuntime:
                     policy=policy,
                     action_kind=action_kind,
                     on_resolved=resolved,
+                    monotonic=self.monotonic,
                 )
             except HTTPException as refusal:
                 if evidence is not None:

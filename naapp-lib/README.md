@@ -623,12 +623,7 @@ the final fence. Do not expose prepared handles through model-visible tools.
   nothing; a successful decision uses it. Under a passkey-minimum policy the
   request is shown only after a `view` assertion, which consumes nothing;
   otherwise, or when the policy sets `link_reveals_request`, link possession
-  alone reveals the request. A task presentation names its candidate with
-  `subject=`, and needs the app's `TaskAnswerVerifier` to verify the
-  member-signed answer and its receipt, given by that candidate's
-  `principal_did`; the authenticator proof is bound to that task answer, and
-  the approval stays pending until both verify. Candidates without a principal
-  are not eligible for a task presentation.
+  alone reveals the request.
 - **Assurance.** Each `ActionPolicy` sets a minimum of `member_session` or
   `passkey`. An `Authenticator` adapter derives the evidence from a verified
   proof; a caller cannot claim an assurance by naming it. The passkey adapter is

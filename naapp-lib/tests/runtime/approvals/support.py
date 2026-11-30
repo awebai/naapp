@@ -26,13 +26,10 @@ from aweb_naapp.runtime.approvals import (
     Assurance,
     AuthenticationFailed,
     Candidate,
-    Decision,
     DeliveryStatus,
     Evidence,
     PgApprovalStore,
     Purpose,
-    TaskAnswerEvidence,
-    TaskAnswerRejected,
     challenge_binding,
 )
 from aweb_naapp.runtime.audit import AuditEvent
@@ -248,38 +245,6 @@ class KeyAuthenticator:
         )
 
 
-class TaskAnswers:
-    """Stands in for the app's verification of a member-signed task answer and
-    its authoritative receipt: answers it has verified, by reference."""
-
-    def __init__(self) -> None:
-        self.verified: dict[str, TaskAnswerEvidence] = {}
-
-    def record(
-        self,
-        ref: str,
-        approval: Approval,
-        decision: Decision,
-        answered_by: str | None = APPROVER.principal_did,
-    ) -> None:
-        assert answered_by is not None
-        self.verified[ref] = TaskAnswerEvidence(
-            task_answer_ref=ref,
-            approval_id=approval.approval_id,
-            decision=decision,
-            request_sha256=approval.request_sha256,
-            answered_by=answered_by,
-        )
-
-    async def verify(
-        self, approval: Approval, decision: Decision, task_answer_ref: str
-    ) -> TaskAnswerEvidence:
-        evidence = self.verified.get(task_answer_ref)
-        if evidence is None:
-            raise TaskAnswerRejected(task_answer_ref)
-        return evidence
-
-
 def sign(key: SigningKey, subject: str, challenge: dict) -> dict:
     binding = bytes.fromhex(challenge["challenge"])
     return {
@@ -302,7 +267,6 @@ class World:
     session: KeyAuthenticator
     approver_key: SigningKey
     approver_session_key: SigningKey
-    task_answers: TaskAnswers
 
 
 async def build_world(db) -> World:
@@ -326,7 +290,6 @@ async def build_world(db) -> World:
         session=session,
         approver_key=passkey.register(APPROVER.subject),
         approver_session_key=session.register(APPROVER.subject),
-        task_answers=TaskAnswers(),
     )
     world.approvals = Approvals(
         store=store,
@@ -334,7 +297,6 @@ async def build_world(db) -> World:
         approvers=world.directory,
         delivery=world.mailbox,
         authenticators=[passkey, session],
-        task_answers=world.task_answers,
         audit=world.audit,
         clock=world.clock,
     )

@@ -176,7 +176,7 @@ async def test_five_fenced_operations_do_not_checkout_a_sixth_connection(
     world.approvals = Approvals(
         store=PgApprovalStore(db),
         policies=DatabasePolicies(db) if database_policy else world.policies,
-        approvers=world.approvers,
+        approvers=world.passkeys,
         delivery=world.contacts,
         authenticators=[world.passkeys.authenticator()],
         audit=world.audit,

@@ -9,7 +9,6 @@ from aweb_naapp.runtime.approvals import (
     ApprovalState,
     DeliveryStatus,
     PendingApproval,
-    PresentationKind,
     RequesterView,
 )
 from tests.runtime.approvals.support import APPROVER, World, policy
@@ -51,21 +50,6 @@ async def test_links_are_sent_only_after_the_caller_commits_and_delivers(world: 
     assert (
         await world.approvals.requester_view(view.request_id, "agent-1")
     ).delivery_status is DeliveryStatus.DELIVERED
-
-
-async def test_a_task_presentation_minted_in_a_transaction_delivers_nothing(world: World):
-    async with world.store.db.transaction() as tx:
-        pending = await world.approvals.mint(
-            request=REQUEST,
-            policy_ref="send-charge",
-            requested_by="agent-1",
-            presentation=PresentationKind.TASK,
-            presentation_ref="task-1",
-            tx=tx,
-        )
-    assert pending.view.delivery_status is DeliveryStatus.NOT_REQUIRED
-    assert (await world.approvals.deliver(pending)).delivery_status is DeliveryStatus.NOT_REQUIRED
-    assert world.mailbox.sent == []
 
 
 async def test_pending_deliveries_never_show_their_tokens(world: World):

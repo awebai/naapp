@@ -21,7 +21,6 @@ from aweb_naapp.runtime.approvals import (
     DecidedBy,
     Decision,
     DeliveryStatus,
-    PresentationKind,
     Purpose,
     Refusal,
     challenge_binding,
@@ -305,9 +304,6 @@ async def test_two_candidates_deciding_at_once_record_one_decision(world: World)
     assert final.decided_by.subject == decided[0].decided_by.subject
 
 
-# Task presentation: the caller names the candidate, the answer names its principal
-
-
 def principal(scope: str) -> Approver:
     approver = person(scope)
     return Approver(
@@ -317,89 +313,6 @@ def principal(scope: str) -> Approver:
         contact=approver.contact,
         principal_did=f"did:aw:{approver.subject}",
     )
-
-
-async def task_approval(w: World, scopes=("ops.alice", "ops.bob")):
-    w.policies.set(policy(policy_ref="deploy", approver_scopes=scopes))
-    people = {}
-    for scope in scopes:
-        approver = principal(scope)
-        w.directory.designate(approver)
-        people[scope] = (approver, w.passkey.register(approver.subject))
-    view = await w.approvals.mint(
-        request=REQUEST,
-        policy_ref="deploy",
-        requested_by="agent-1",
-        presentation=PresentationKind.TASK,
-        presentation_ref="task-1",
-    )
-    return people, await w.approvals.for_request(view.request_id)
-
-
-async def decide_task(w: World, approval, approver: Approver, key, answer_ref: str):
-    issued = await w.approvals.challenge(
-        approval.approval_id,
-        Decision.APPROVE,
-        Assurance.PASSKEY,
-        task_answer_ref=answer_ref,
-        subject=approver.subject,
-    )
-    return await w.approvals.decide(
-        approval.approval_id,
-        Decision.APPROVE,
-        Assurance.PASSKEY,
-        sign(key, approver.subject, issued),
-        task_answer_ref=answer_ref,
-        subject=approver.subject,
-    )
-
-
-async def test_a_task_answer_decides_for_the_candidate_whose_principal_gave_it(world: World):
-    people, approval = await task_approval(world)
-    bob, bob_key = people["ops.bob"]
-    world.task_answers.record("answer-1", approval, Decision.APPROVE, bob.principal_did)
-    decided = await decide_task(world, approval, bob, bob_key, "answer-1")
-    assert decided.decided_by.subject == bob.subject
-    assert world.mailbox.sent == []
-
-
-async def test_a_task_answer_by_another_principal_decides_nothing(world: World):
-    people, approval = await task_approval(world)
-    (alice, alice_key), (bob, _) = people["ops.alice"], people["ops.bob"]
-    world.task_answers.record("answer-1", approval, Decision.APPROVE, bob.principal_did)
-    assert await refusal(decide_task(world, approval, alice, alice_key, "answer-1")) is (
-        Refusal.TASK_ANSWER_UNVERIFIED
-    )
-    assert (await world.approvals.get(approval.approval_id)).state is ApprovalState.PENDING
-
-
-async def test_a_task_presentation_names_a_frozen_candidate(world: World):
-    _, approval = await task_approval(world)
-    outsider = principal("ops.mallory")
-    key = world.passkey.register(outsider.subject)
-    world.task_answers.record("answer-1", approval, Decision.APPROVE, outsider.principal_did)
-    assert await refusal(decide_task(world, approval, outsider, key, "answer-1")) is (
-        Refusal.APPROVER_MISMATCH
-    )
-    nameless = world.approvals.challenge(
-        approval.approval_id, Decision.APPROVE, Assurance.PASSKEY, task_answer_ref="answer-1"
-    )
-    assert await refusal(nameless) is Refusal.PRESENTATION_MISMATCH
-
-
-async def test_a_task_presentation_leaves_out_candidates_without_a_principal(world: World):
-    world.policies.set(policy(policy_ref="deploy", approver_scopes=("ops.alice", "ops.bob")))
-    world.directory.designate(person("ops.alice"))
-    world.directory.designate(principal("ops.bob"))
-    view = await world.approvals.mint(
-        request=REQUEST,
-        policy_ref="deploy",
-        requested_by="agent-1",
-        presentation=PresentationKind.TASK,
-        presentation_ref="task-1",
-    )
-    approval = await world.approvals.for_request(view.request_id)
-    assert [c.subject for c in approval.candidates] == [principal("ops.bob").subject]
 
 
 async def test_the_challenge_binding_commits_to_the_candidate(world: World):
@@ -413,18 +326,18 @@ async def test_the_challenge_binding_commits_to_the_candidate(world: World):
 
 
 async def test_a_retired_candidate_stays_out_even_if_designated_again(world: World):
-    people, approval = await task_approval(world)
+    people = designate_all(world, ("ops.alice", "ops.bob"))
+    approval = await mint(world)
     (alice, alice_key), (bob, _) = people["ops.alice"], people["ops.bob"]
     retirement = ApprovalRevocation(world.store, world.audit, world.clock)
     world.directory.undesignate(alice)
     async with world.store.db.transaction() as tx:
         await retirement.approver_retired(alice.subject, retired_by="owner-1", tx=tx)
     world.directory.designate(alice)
-    world.task_answers.record("answer-1", approval, Decision.APPROVE, alice.principal_did)
-    assert await refusal(decide_task(world, approval, alice, alice_key, "answer-1")) is (
-        Refusal.APPROVER_RETIRED
-    )
-    assert bob.subject in {c.subject for c in approval.candidates}
+    assert await refusal(decide(world, approval, alice, alice_key)) is Refusal.LINK_UNAVAILABLE
+    after = await world.approvals.get(approval.approval_id)
+    assert after.state is ApprovalState.PENDING
+    assert {c.subject for c in after.candidates if c.retired_at is None} == {bob.subject}
 
 
 async def test_one_person_designated_in_two_scopes_is_one_candidate(world: World):
@@ -448,21 +361,18 @@ async def test_one_person_designated_in_two_scopes_is_one_candidate(world: World
 
 
 async def test_a_retirement_committed_during_the_ceremony_stops_the_decision(world: World):
-    people, approval = await task_approval(world)
+    people = designate_all(world, ("ops.alice", "ops.bob"))
+    approval = await mint(world)
     (alice, alice_key), (bob, _) = people["ops.alice"], people["ops.bob"]
-    world.task_answers.record("answer-1", approval, Decision.REJECT, alice.principal_did)
     retirement = ApprovalRevocation(world.store, world.audit, world.clock)
 
     async def retire_alice() -> None:
         async with world.store.db.transaction() as tx:
             await retirement.approver_retired(alice.subject, retired_by="owner-1", tx=tx)
 
+    token = link(world, approval, alice)
     issued = await world.approvals.challenge(
-        approval.approval_id,
-        Decision.REJECT,
-        Assurance.PASSKEY,
-        task_answer_ref="answer-1",
-        subject=alice.subject,
+        approval.approval_id, Decision.REJECT, Assurance.PASSKEY, link_token=token
     )
     world.passkey.after_verify = retire_alice
     decided = world.approvals.decide(
@@ -470,10 +380,9 @@ async def test_a_retirement_committed_during_the_ceremony_stops_the_decision(wor
         Decision.REJECT,
         Assurance.PASSKEY,
         sign(alice_key, alice.subject, issued),
-        task_answer_ref="answer-1",
-        subject=alice.subject,
+        link_token=token,
     )
-    assert await refusal(decided) is Refusal.APPROVER_RETIRED
+    assert await refusal(decided) is Refusal.LINK_UNAVAILABLE
     after = await world.approvals.get(approval.approval_id)
     assert after.state is ApprovalState.PENDING
     assert bob.subject in {c.subject for c in after.candidates if c.retired_at is None}
@@ -489,15 +398,12 @@ async def waiting_on_a_lock(w: World) -> bool:
 
 
 async def test_a_decision_waits_for_a_retirement_in_flight(world: World):
-    people, approval = await task_approval(world)
+    people = designate_all(world, ("ops.alice", "ops.bob"))
+    approval = await mint(world)
     alice, alice_key = people["ops.alice"]
-    world.task_answers.record("answer-1", approval, Decision.APPROVE, alice.principal_did)
+    token = link(world, approval, alice)
     issued = await world.approvals.challenge(
-        approval.approval_id,
-        Decision.APPROVE,
-        Assurance.PASSKEY,
-        task_answer_ref="answer-1",
-        subject=alice.subject,
+        approval.approval_id, Decision.APPROVE, Assurance.PASSKEY, link_token=token
     )
     retirement = ApprovalRevocation(world.store, world.audit, world.clock)
     async with world.store.db.transaction() as tx:
@@ -508,8 +414,7 @@ async def test_a_decision_waits_for_a_retirement_in_flight(world: World):
                 Decision.APPROVE,
                 Assurance.PASSKEY,
                 sign(alice_key, alice.subject, issued),
-                task_answer_ref="answer-1",
-                subject=alice.subject,
+                link_token=token,
             )
         )
         for _ in range(200):
@@ -517,7 +422,7 @@ async def test_a_decision_waits_for_a_retirement_in_flight(world: World):
                 break
             await asyncio.sleep(0.01)
         assert not deciding.done()
-    assert await refusal(deciding) is Refusal.APPROVER_RETIRED
+    assert await refusal(deciding) is Refusal.LINK_UNAVAILABLE
     assert (await world.approvals.get(approval.approval_id)).state is ApprovalState.PENDING
 
 

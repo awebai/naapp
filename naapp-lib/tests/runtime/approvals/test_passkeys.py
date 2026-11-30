@@ -36,7 +36,6 @@ from aweb_naapp.runtime.approvals import (
     DeliveryStatus,
     DispatchOutcome,
     PgApprovalStore,
-    PresentationKind,
     Purpose,
     Refusal,
 )
@@ -55,7 +54,7 @@ from aweb_naapp.runtime.passkeys import (
     ProofContextUnavailable,
     RelyingParty,
 )
-from tests.runtime.approvals.support import SCOPE, AuditOutbox, Clock, Policies, TaskAnswers, policy
+from tests.runtime.approvals.support import SCOPE, AuditOutbox, Clock, Policies, policy
 
 ORIGIN = "https://app.example.com"
 
@@ -129,7 +128,6 @@ class PasskeyWorld:
     audit: AuditOutbox
     clock: Clock
     policies: Policies
-    task_answers: TaskAnswers
     owner: TeamOwner
     approvers: MappedApprovers
     designated: set[str] = field(default_factory=set)
@@ -176,7 +174,6 @@ async def passkey_world(test_db_factory, registry, **passkeys_options) -> Passke
     await passkeys.migrate()
     approvers = MappedApprovers(passkeys)
     policies = Policies(policy())
-    task_answers = TaskAnswers()
     approvals = Approvals(
         store=store,
         policies=policies,
@@ -184,14 +181,11 @@ async def passkey_world(test_db_factory, registry, **passkeys_options) -> Passke
         delivery=contacts,
         authenticators=[passkeys.authenticator()],
         audit=audit,
-        task_answers=task_answers,
         clock=clock,
     )
     owner = await team_owner(registry)
     await apply_owner_act_migrations(db)
-    return PasskeyWorld(
-        passkeys, approvals, contacts, audit, clock, policies, task_answers, owner, approvers
-    )
+    return PasskeyWorld(passkeys, approvals, contacts, audit, clock, policies, owner, approvers)
 
 
 async def designate(pw: PasskeyWorld, contact: str, scope: str = SCOPE, passkeys=None):
@@ -957,50 +951,6 @@ async def test_the_request_is_shown_after_a_passkey_view_that_consumes_nothing(p
     assert viewed.request == REQUEST
     assert (await decide(pw, approval, await ceremony(pw, approval, device))).state is (
         ApprovalState.APPROVED
-    )
-
-
-async def test_a_passkey_task_decision_needs_its_task_answer_verified(pw):
-    approver, device = await enrol(pw)
-    pw.approvers.principals[approver.subject] = "did:aw:human"
-    view = await pw.approvals.mint(
-        request=REQUEST,
-        policy_ref="send-charge",
-        requested_by="agent-1",
-        presentation=PresentationKind.TASK,
-        presentation_ref="task-1",
-    )
-    approval = await pw.approvals.for_request(view.request_id)
-
-    async def task_ceremony():
-        options = await pw.approvals.challenge(
-            approval.approval_id,
-            Decision.APPROVE,
-            Assurance.PASSKEY,
-            task_answer_ref="answer-1",
-            subject=approver.subject,
-        )
-        return device.get(dict(options))
-
-    async def task_decide(proof):
-        return await pw.approvals.decide(
-            approval.approval_id,
-            Decision.APPROVE,
-            Assurance.PASSKEY,
-            proof,
-            task_answer_ref="answer-1",
-            subject=approver.subject,
-        )
-
-    assert await refusal(task_decide(await task_ceremony())) is Refusal.TASK_ANSWER_UNVERIFIED
-    assert (await pw.approvals.get(approval.approval_id)).state is ApprovalState.PENDING
-    pw.task_answers.record("answer-1", approval, Decision.APPROVE, "did:aw:someone-else")
-    assert await refusal(task_decide(await task_ceremony())) is Refusal.TASK_ANSWER_UNVERIFIED
-    pw.task_answers.record("answer-1", approval, Decision.APPROVE, "did:aw:human")
-    decided = await task_decide(await task_ceremony())
-    assert decided.state is ApprovalState.APPROVED
-    assert (await pw.passkeys.evidence(decided.decided_by.evidence_ref)).task_answer_ref == (
-        "answer-1"
     )
 
 

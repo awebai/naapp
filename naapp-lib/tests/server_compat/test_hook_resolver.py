@@ -8,6 +8,9 @@ built yet). A response is changed only after the real handler produced it.
 from __future__ import annotations
 
 import json
+import logging
+import re
+import traceback
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
@@ -34,6 +37,7 @@ from aweb_naapp.runtime.hook_resolver import (
 from tests.server_compat.aweb_server_tests.installation_fixtures import seed_hook_installation
 
 TEAM = "backend:resolve.example"
+RESOLVER_LOGGER = "aweb_naapp.runtime.hook_resolver"
 HOOK = ("aweb.hooks", 1, "post-secret-use-hook")
 LOGS = {
     "app_id": "logs",
@@ -322,11 +326,41 @@ async def test_an_expired_answer_is_never_served_when_the_server_is_down(team):
 
 
 @pytest.mark.asyncio
-async def test_a_refresh_that_takes_too_long_fails_closed(team):
+async def test_a_refresh_that_takes_too_long_fails_closed(team, caplog):
     resolver = await team["resolver_for"](SECRETS, refresh_timeout=0.05)
     team["stack"].aweb.delay = 0.3
-    with pytest.raises(HookResolutionUnavailable):
+    with caplog.at_level(logging.WARNING, logger=RESOLVER_LOGGER), pytest.raises(
+        HookResolutionUnavailable
+    ):
         await resolver.registrations(TEAM, *HOOK)
+    # The refusal says which team and read, why and after how long, and its
+    # traceback runs down to the step that was still waiting: the server's answer.
+    [record] = [record for record in caplog.records if record.name == RESOLVER_LOGGER]
+    assert record.levelno == logging.WARNING
+    assert re.fullmatch(
+        rf"Hook read /v1/apps/self/hooks/\S+/registrations for team {re.escape(TEAM)} "
+        r"failed after \d+\.\d\d s: timeout",
+        record.getMessage(),
+    )
+    assert record.exc_info is not None
+    waited = "".join(traceback.format_exception(*record.exc_info))
+    assert "aweb_naapp/runtime/team_server.py" in waited and ", in get" in waited
+
+
+@pytest.mark.asyncio
+async def test_a_binding_required_answer_is_logged_with_its_team(team, caplog):
+    resolver = await team["resolver_for"](SECRETS)
+    with caplog.at_level(logging.WARNING, logger=RESOLVER_LOGGER), pytest.raises(
+        HookBindingRequired
+    ):
+        await resolver.productions(TEAM, *HOOK)
+    [record] = [record for record in caplog.records if record.name == RESOLVER_LOGGER]
+    assert re.fullmatch(
+        rf"Hook read /v1/apps/self/hooks/\S+/productions for team {re.escape(TEAM)} "
+        r"failed after \d+\.\d\d s: hook_binding_required",
+        record.getMessage(),
+    )
+    assert not record.exc_info
 
 
 @pytest.mark.asyncio
@@ -436,7 +470,7 @@ async def test_an_own_binding_of_another_app_or_origin_fails_closed(team, change
 
 
 @pytest.mark.asyncio
-async def test_an_answer_that_is_not_json_fails_closed(team):
+async def test_an_answer_that_is_not_json_fails_closed(team, caplog):
     resolver = await team["resolver_for"](SECRETS)
 
     def not_json(request, response):
@@ -444,8 +478,15 @@ async def test_an_answer_that_is_not_json_fails_closed(team):
         response.headers["content-length"] = "6"
 
     team["stack"].aweb.fault = not_json
-    with pytest.raises(HookResolutionUnavailable):
+    with caplog.at_level(logging.WARNING, logger=RESOLVER_LOGGER), pytest.raises(
+        HookResolutionUnavailable
+    ):
         await resolver.registrations(TEAM, *HOOK)
+    # The refusal is logged by its code alone: a parse failure's traceback
+    # could quote the answer, which must not reach the log.
+    [record] = [record for record in caplog.records if record.name == RESOLVER_LOGGER]
+    assert record.getMessage().endswith(": answer_malformed")
+    assert not record.exc_info
 
 
 @pytest.mark.asyncio

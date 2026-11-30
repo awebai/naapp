@@ -18,6 +18,7 @@ import logging
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
+from time import monotonic_ns
 
 import httpx
 from aweb_naapp.egress.send import Resolver
@@ -27,6 +28,7 @@ from aweb_naapp.manifest import Manifest
 from aweb_naapp.runtime.app import NaappRuntime, mount_manifest_routes
 from aweb_naapp.runtime.app_keys import AppKeyError, load_app_key
 from aweb_naapp.runtime.authorization import DeclaredTool
+from aweb_naapp.runtime.clock import MonotonicClock
 from aweb_naapp.runtime.health import mount_health
 from aweb_naapp.runtime.operator_egress import OperatorEgress
 from aweb_naapp.runtime.origins import OriginApps
@@ -109,6 +111,7 @@ def create_runtime(
     awid_transport: httpx.AsyncBaseTransport | None = None,
     awid_txt_resolver: TXTOutcomeResolver | None = None,
     awid_domain_verifier: DomainVerifier | None = None,
+    monotonic: MonotonicClock = monotonic_ns,
 ) -> NaappRuntime:
     """logs' runtime: its schema, its manifest, with the reader role its owner
     designates on the console origin, its hook events and team-server reads
@@ -124,6 +127,7 @@ def create_runtime(
         awid_txt_resolver=awid_txt_resolver,
         awid_domain_verifier=awid_domain_verifier,
         egress=egress,
+        monotonic=monotonic,
     )
 
 
@@ -136,6 +140,7 @@ def create_app(
     resolver: Resolver | None = None,
     awid_domain_verifier: DomainVerifier | None = None,
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
+    monotonic: MonotonicClock = monotonic_ns,
 ) -> OriginApps:
     """logs on its public origin and its console origin. ``email`` sends the
     enrolment links of designated readers. Hook events and team-server reads
@@ -143,13 +148,15 @@ def create_app(
     DNS resolver, and
     ``awid_domain_verifier`` the DNS check of an AWID domain's authority.
     ``awid_txt_resolver`` answers the ``_awid`` records that name who may move
-    a pinned team key (system DNS by default)."""
+    a pinned team key (system DNS by default). ``monotonic`` is the clock its
+    team-server answers are kept fresh by (see :class:`NaappRuntime`)."""
     runtime = create_runtime(
         settings,
         OperatorEgress.from_settings(settings, resolver=resolver),
         awid_transport=awid_transport,
         awid_txt_resolver=awid_txt_resolver,
         awid_domain_verifier=awid_domain_verifier,
+        monotonic=monotonic,
     )
     signer = chain_signer(settings, runtime.manifest)
     authorized = runtime.authorized(grants=runtime.installation_grants(), policy=admit_members)

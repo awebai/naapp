@@ -15,6 +15,7 @@ import base64
 import hashlib
 import json
 import sys
+import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -34,6 +35,8 @@ from aweb_naapp.email import EmailSettings
 from aweb_naapp.hooks.owner_act import HumanCredential
 from aweb_naapp.manifest import load_manifest
 from aweb_naapp.roles import holding_scope, read_holding
+from aweb_naapp.runtime.clock import seconds_to_ns
+from aweb_naapp.runtime.freshness import FRESHNESS_CEILING_SECONDS
 from aweb_naapp.runtime.owner_act_router import OWNER_ACT_PATH
 from aweb_naapp_testing import Member
 from aweb_naapp_testing.human_members import HumanMember, HumanNamespace, human_namespace
@@ -98,6 +101,20 @@ class Elements(HTMLParser):
         )
 
 
+class Clock:
+    """The monotonic clock logs reads its answers' freshness from. It moves
+    only when a test advances it, so a slow answer never expires on arrival."""
+
+    def __init__(self) -> None:
+        self.now = time.monotonic_ns()
+
+    def __call__(self) -> int:
+        return self.now
+
+    def advance(self, seconds: int) -> None:
+        self.now += seconds_to_ns(seconds)
+
+
 @dataclass
 class Deployment:
     member: Member
@@ -117,6 +134,7 @@ class Deployment:
     server: Any
     db: Any
     humans: HumanNamespace
+    clock: Clock
     devices: dict[str, SoftAuthenticator] = field(default_factory=dict)
 
 
@@ -206,9 +224,11 @@ async def deployment(
         ) as humans:
             # logs reads AWID with the namespace's authority, where production
             # checks it in DNS.
+            clock = Clock()
             service = create_app(
                 settings,
                 email=email_settings(smtp, tmp_path),
+                monotonic=clock,
                 awid_transport=coordination.registry.transport,
                 resolver=Unresolved(coordination.site),
                 awid_domain_verifier=humans.authority,
@@ -249,6 +269,7 @@ async def deployment(
                         server=coordination.server.transport,
                         db=db,
                         humans=humans,
+                        clock=clock,
                     )
 
 
@@ -488,12 +509,23 @@ async def test_the_console_origin_serves_no_reader_removal(deployment: Deploymen
     assert response.status_code == 404
 
 
-@pytest.fixture
-def prompt_installation_status(monkeypatch: pytest.MonkeyPatch) -> float:
-    """The coordination server lets logs reuse an installation status for one
-    second, so logs sees a reinstall promptly; the seconds to wait past it."""
-    monkeypatch.setenv("AWEB_APP_GRANT_MAX_AGE_SECONDS", "1")
-    return 1.1
+def answers_expire(deployment: Deployment) -> None:
+    """Every answer logs holds from the coordination server outlives its
+    window, the longest any answer has: logs asks again before relying on it."""
+    deployment.clock.advance(FRESHNESS_CEILING_SECONDS + 1)
+
+
+async def age_out_fence(deployment: Deployment) -> None:
+    """logs' shared installation record for the team reaches the end of its
+    freshness window now, in database time: the record ages out without the
+    test waiting for it."""
+    aged = await deployment.db.fetch_value(
+        "UPDATE {{tables.installation_fences}} SET fresh_until = clock_timestamp()"
+        " WHERE app_id = $1 AND team_id = $2 RETURNING team_id",
+        TEST_APP_ID,
+        deployment.member.team_id,
+    )
+    assert aged == deployment.member.team_id
 
 
 async def reinstall(deployment: Deployment) -> str:
@@ -527,7 +559,7 @@ async def live_credentials(deployment: Deployment, scope: str) -> int:
 
 
 async def test_a_reinstalled_logs_ends_the_old_readers_and_the_owner_designates_them_afresh(
-    prompt_installation_status: float, deployment: Deployment
+    deployment: Deployment,
 ):
     reader = await human(deployment, "reader")
     assert (await designate(deployment, reader)).status_code == 200
@@ -539,7 +571,7 @@ async def test_a_reinstalled_logs_ends_the_old_readers_and_the_owner_designates_
 
     reinstalled = await reinstall(deployment)
     assert reinstalled != deployment.installation_id
-    await asyncio.sleep(prompt_installation_status)
+    answers_expire(deployment)
 
     # Admitting the new installation retires the old one, and its readers end
     # with it, in the same transaction, before the owner's act takes effect.
@@ -605,14 +637,14 @@ async def governed_state(deployment: Deployment) -> tuple[int, ...]:
 
 
 async def test_a_designation_without_logs_governance_target_changes_nothing_until_it_returns(
-    prompt_installation_status: float, deployment: Deployment
+    deployment: Deployment,
 ):
     reader = await human(deployment, "reader")
     body = designation(deployment, reader)
     before = await governed_state(deployment)
 
     await set_governance_target(deployment, active=False)
-    await asyncio.sleep(prompt_installation_status)
+    answers_expire(deployment)
     refused = await deliver(deployment, body)
     assert (refused.status_code, refused.json()["detail"]) == (
         503,
@@ -622,7 +654,7 @@ async def test_a_designation_without_logs_governance_target_changes_nothing_unti
 
     # The same unexpired act is admitted once the target is back.
     await set_governance_target(deployment, active=True)
-    await asyncio.sleep(prompt_installation_status)
+    answers_expire(deployment)
     admitted = await deliver(deployment, body)
     assert admitted.status_code == 200, admitted.text
     assert (
@@ -638,23 +670,26 @@ async def test_a_designation_without_logs_governance_target_changes_nothing_unti
 
 
 async def test_a_reader_signs_in_and_reads_after_logs_last_heard_of_its_installation(
-    prompt_installation_status: float, deployment: Deployment
+    deployment: Deployment,
 ):
     # Nothing else happens in between: no owner act, delivery or ingest asks the
     # coordination server about the installation again.
     scope = await designated_reader(deployment)
-    await asyncio.sleep(prompt_installation_status)
+    await age_out_fence(deployment)
+    answers_expire(deployment)
     assert (await log_in(deployment, scope)).status_code == 200
-    await asyncio.sleep(prompt_installation_status)
+    await age_out_fence(deployment)
+    answers_expire(deployment)
     assert (await deployment.console.get("/v1/events")).status_code == 200
 
 
 async def test_logs_refuses_a_reader_while_it_cannot_hear_of_the_installation(
-    prompt_installation_status: float, deployment: Deployment
+    deployment: Deployment,
 ):
     scope = await designated_reader(deployment)
     assert (await log_in(deployment, scope)).status_code == 200
-    await asyncio.sleep(prompt_installation_status)
+    await age_out_fence(deployment)
+    answers_expire(deployment)
     deployment.server.down = True
     try:
         unavailable = (503, {"detail": "authority_unavailable"})
@@ -677,12 +712,13 @@ async def test_logs_refuses_a_reader_while_it_cannot_hear_of_the_installation(
 
 
 async def test_a_reader_signs_out_while_logs_cannot_hear_of_the_installation(
-    prompt_installation_status: float, deployment: Deployment
+    deployment: Deployment,
 ):
     scope = await designated_reader(deployment)
     signed_in = await log_in(deployment, scope)
     csrf = {"X-CSRF-Token": signed_in.json()["csrf_token"]}
-    await asyncio.sleep(prompt_installation_status)
+    await age_out_fence(deployment)
+    answers_expire(deployment)
     deployment.server.down = True
     try:
         out = await deployment.console.post("/logout", headers=csrf)

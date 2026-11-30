@@ -65,6 +65,7 @@ def _kind_fields(prefix: str, *, fixed_kind: str | None = None) -> str:
     value_fields = CAPTURE_FIELDS if reference else VALUE_FIELDS
     for kind in (fixed_kind,) if fixed_kind else (kind for kind in KINDS if kind in value_fields):
         inactive = " hidden disabled" if fixed_kind is None and kind != "bearer" else ""
+        generate = kind == OAUTH2_CERTIFICATE and not reference
         fields.append(
             f'<fieldset data-kind="{kind}"{inactive}><legend>{_KIND_NAMES[kind]}</legend>'
         )
@@ -90,6 +91,23 @@ def _kind_fields(prefix: str, *, fixed_kind: str | None = None) -> str:
                 f'<select id="{prefix}-signing-alg" data-param="signing_alg">{algorithms}</select>'
             )
         required, optional = value_fields[kind]
+        if generate:
+            fields.append(
+                f'<label for="{prefix}-certificate-source">Certificate source</label>'
+                f'<select id="{prefix}-certificate-source" data-certificate-source autocomplete="off">'
+                '<option value="generate">Generate in Secrets</option>'
+                '<option value="import">Import a certificate and private key</option></select>'
+                '<p data-certificate-generate>Secrets generates the key and certificate when you '
+                'save the draft. Register the public certificate before confirming.</p>'
+                '<fieldset data-certificate-import hidden disabled><legend>Import certificate</legend>'
+                f'<label for="{prefix}-certificate-pem">Public certificate PEM</label>'
+                f'<textarea id="{prefix}-certificate-pem" data-value="certificate_pem" '
+                'autocomplete="off" spellcheck="false" rows="4" required></textarea>'
+                f'<label for="{prefix}-private-key-pem">Private key PEM file</label>'
+                f'<input id="{prefix}-private-key-pem" type="file" data-value="private_key_pem" '
+                f'data-max-bytes="{MAX_PEM_BYTES}" required></fieldset>'
+            )
+            required = frozenset({"client_id"})
         for name in sorted(required | optional):
             identity = f"{prefix}-{kind}-{name}-field"
             label = name.replace("_", " ").capitalize()
@@ -97,19 +115,6 @@ def _kind_fields(prefix: str, *, fixed_kind: str | None = None) -> str:
                 label += " field ID"
             if name in optional:
                 label += " (optional)"
-            if kind == OAUTH2_CERTIFICATE and name == "private_key_pem":
-                fields.append(
-                    f'<label for="{identity}">Private key PEM file</label><input id="{identity}" '
-                    f'type="file" data-value="{name}" data-max-bytes="{MAX_PEM_BYTES}" required>'
-                )
-                continue
-            if kind == OAUTH2_CERTIFICATE and name == "certificate_pem":
-                fields.append(
-                    f'<label for="{identity}">{label}</label><textarea id="{identity}" '
-                    f'data-value="{name}" autocomplete="off" spellcheck="false" rows="4" required>'
-                    "</textarea>"
-                )
-                continue
             attributes = (
                 'data-field="' + name + '" pattern="[A-Za-z0-9_-]{1,128}" maxlength="128"'
                 if reference else 'data-value="' + name + '" type="password"'
@@ -182,13 +187,17 @@ def _native_form(installation_id: str, record: SecretRecord | None = None) -> st
         f'<input id="native-reason" name="reason" autocomplete="off" maxlength="{MAX_REASON_CHARS}">'
         '<button type="submit">Save a native value draft</button></form>'
         '<p id="native-status" role="status" aria-live="polite"></p>'
+        '<div id="native-certificate" hidden>'
+        '<p id="native-fingerprint"></p>'
+        '<a id="native-certificate-download" download="client-certificate.pem">'
+        'Download public certificate</a></div>'
     )
 
 
 def console_forms_router(*, changes: ConsoleChanges) -> APIRouter:
     """Mount on the human app with the same ConsoleChanges and value routers.
 
-    No values go into page templates, URLs, browser storage or returned results.
+    No private values go into templates, URLs, browser storage or results.
     The forms use only the shared POST and WebAuthn assertion helpers.
     """
     shell = changes.console.shell

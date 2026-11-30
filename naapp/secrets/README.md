@@ -180,7 +180,7 @@ parent-then-custody lock order documented in `custody.store`.
 ### Set up one Microsoft 365 mailbox
 
 Use the vault team’s Secrets host and the CEO’s owner account. Have the
-Exchange administrator register the application certificate and scope
+Exchange administrator scope
 `Application Mail.Read` to the one mailbox with Exchange Application RBAC.
 Add mailbox-scoped `Application Mail.Send` if agents need to send or reply.
 If agents need Archive, use mailbox-scoped
@@ -193,12 +193,14 @@ the mailbox scope. See
    address, then enroll her passkey from the delivered link. Use her
    browser session for the rest of setup and for per-use approvals.
 2. In **Create a secret**, choose **OAuth2 certificate credentials**.
-   Enter the application’s client ID and PEM certificate, and select the
-   matching RSA key file. Set both token endpoint and assertion audience
+   Enter the application’s client ID. Set both token endpoint and assertion audience
    to `https://login.microsoftonline.com/<tenant-object-id>/oauth2/v2.0/token`.
    Set the scope to `https://graph.microsoft.com/.default` and choose
-   **PS256**. Save and confirm the native secret draft. Use a certificate
-   secret that has never had grants. Confirmation checks all prior grants,
+   **PS256**. Save the native secret draft. Secrets creates a self-signed
+   certificate and seals the private key on its host. Download the public
+   certificate from the receipt, check its SHA-256 fingerprint, and have the
+   administrator register it in Entra before confirming the draft. Use a certificate secret
+   that has never had grants. Confirmation checks all prior grants,
    including revoked grants. Later grants require a separate owner confirmation.
 3. From **Grant access to a role**, follow **Grant access to a Microsoft
    365 mailbox**. Enter the secret name, the mailbox’s Microsoft object ID
@@ -210,6 +212,13 @@ the mailbox scope. See
    the Exchange administrator has scoped. Review the operation, destination,
    and grant records and confirm the draft with the CEO’s passkey. Repeat
    with a separate certificate secret and mailbox object ID for another mailbox.
+
+To rotate a certificate, open **Replace a native value** for the same secret.
+Save a draft, register its new public certificate, then confirm with the
+owner passkey. Keep the old certificate registered until confirmation so
+existing uses can continue during registration. If you lose a receipt before
+registering the certificate, generate a fresh draft and let the unused draft
+expire.
 
 The read operations expose one page of up to 25 message summaries and an
 individual text message selected by its ID. Send writes one plain-text

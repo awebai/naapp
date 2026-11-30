@@ -883,6 +883,8 @@ Save the draft to generate and seal a new key pair on the Secrets host. The
 owner receives the self-signed public certificate and its SHA-256 fingerprint.
 Register that certificate with the authorization server before confirming the
 draft. The token endpoint and resource each need an approved destination.
+For an externally issued credential, select **Import a certificate and private key**
+and supply the matching PEM pair in the owner console.
 
 For Microsoft Graph, use the tenant's
 `https://login.microsoftonline.com/<tenant-id>/oauth2/v2.0/token` URL as both

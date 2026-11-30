@@ -12,6 +12,7 @@ from fastapi.responses import HTMLResponse, Response
 
 from aweb_secrets import records
 from aweb_secrets.change import MAX_REASON_CHARS
+from aweb_secrets.client_assertion import MAX_PEM_BYTES
 from aweb_secrets.console_changes import ConsoleChanges, _errors
 from aweb_secrets.console_forms.grants import grant_forms_router
 from aweb_secrets.secret import (
@@ -66,8 +67,7 @@ def _kind_fields(prefix: str, *, fixed_kind: str | None = None) -> str:
         inactive = " hidden disabled" if fixed_kind is None and kind != "bearer" else ""
         generate = kind == OAUTH2_CERTIFICATE and not reference
         fields.append(
-            f'<fieldset data-kind="{kind}"{inactive}'
-            f'{" data-generate-certificate" if generate else ""}><legend>{_KIND_NAMES[kind]}</legend>'
+            f'<fieldset data-kind="{kind}"{inactive}><legend>{_KIND_NAMES[kind]}</legend>'
         )
         for name, label, needed in params.get(kind, ()) if fixed_kind is None else ():
             identity = f"{prefix}-{kind}-{name}"
@@ -93,8 +93,19 @@ def _kind_fields(prefix: str, *, fixed_kind: str | None = None) -> str:
         required, optional = value_fields[kind]
         if generate:
             fields.append(
-                "<p>Secrets generates the key and certificate when you save the draft. "
-                "Register the public certificate before confirming.</p>"
+                f'<label for="{prefix}-certificate-source">Certificate source</label>'
+                f'<select id="{prefix}-certificate-source" data-certificate-source autocomplete="off">'
+                '<option value="generate">Generate in Secrets</option>'
+                '<option value="import">Import a certificate and private key</option></select>'
+                '<p data-certificate-generate>Secrets generates the key and certificate when you '
+                'save the draft. Register the public certificate before confirming.</p>'
+                '<fieldset data-certificate-import hidden disabled><legend>Import certificate</legend>'
+                f'<label for="{prefix}-certificate-pem">Public certificate PEM</label>'
+                f'<textarea id="{prefix}-certificate-pem" data-value="certificate_pem" '
+                'autocomplete="off" spellcheck="false" rows="4" required></textarea>'
+                f'<label for="{prefix}-private-key-pem">Private key PEM file</label>'
+                f'<input id="{prefix}-private-key-pem" type="file" data-value="private_key_pem" '
+                f'data-max-bytes="{MAX_PEM_BYTES}" required></fieldset>'
             )
             required = frozenset({"client_id"})
         for name in sorted(required | optional):

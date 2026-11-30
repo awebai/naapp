@@ -159,24 +159,49 @@
     const {control, read, selected, record} = secretControls(nativeForm);
     const button = nativeForm.querySelector("button");
     const feedback = document.querySelector("#native-status");
+    const source = nativeForm.querySelector("[data-certificate-source]");
+    if (source) {
+      const imported = nativeForm.querySelector("[data-certificate-import]");
+      const instructions = nativeForm.querySelector("[data-certificate-generate]");
+      const selectSource = () => {
+        const importing = source.value === "import";
+        imported.hidden = imported.disabled = !importing;
+        instructions.hidden = importing;
+        if (!importing) for (const input of imported.querySelectorAll("[data-value]")) input.value = "";
+      };
+      source.addEventListener("change", selectSource);
+      selectSource();
+    }
     nativeForm.addEventListener("submit", async event => {
       event.preventDefault();
       if (button.disabled) return;
       button.disabled = true;
       const section = selected();
-      const fields = [...section.querySelectorAll("[data-value]")];
+      const fields = [...section.querySelectorAll("[data-value]:enabled")];
       const secret = control("secret_id") ? record("native") : null;
       const reason = read("reason") || "Save a native secret value";
       let value = Object.fromEntries(
         fields
-          .map(input => [input.dataset.value, input.value])
+          .map(input => [input.dataset.value, input.type === "file" ? input.files[0] : input.value])
           .filter(([name, entry]) => entry || name === "username")
       );
-      const generateCertificate = section.hasAttribute("data-generate-certificate");
+      const generateCertificate = section.contains(source) && source.value === "generate";
       if (generateCertificate) value.generate_certificate = true;
       for (const input of nativeForm.querySelectorAll("[data-value]")) input.value = "";
       feedback.textContent = "Saving your draft…";
       try {
+        for (const field of fields) {
+          const name = field.dataset.value;
+          const entry = value[name];
+          if (entry instanceof File) {
+            if (entry.size > Number(field.dataset.maxBytes)) {
+              feedback.textContent = "The private key file is too large. Choose a PEM key file.";
+              button.disabled = false;
+              return;
+            }
+            value[name] = await entry.text();
+          }
+        }
         const pending = api.post(nativeForm.action, {
           ...(secret ? {secret} : {}),
           value, reason,

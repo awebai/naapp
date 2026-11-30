@@ -1,10 +1,14 @@
-# The AWID release production runs, as published, for tests that prove the
-# runtime and the apps work against it. Move the pin when production moves.
+# The registry the apps run on, at the same aweb one-organisation commit every
+# naapp project pins, served in its own process for tests that prove the
+# runtime and the apps work against it. Move it with that pin.
 [project]
 name = "production-awid"
 version = "0"
 requires-python = ">=3.12"
-dependencies = ["awid-service==0.5.39"]
+dependencies = ["awid-service"]
 
 [tool.uv]
 package = false
+
+[tool.uv.sources]
+awid-service = { git = "https://github.com/awebai/aweb", rev = "fd53bc0da5712b595bc2ff945f51784d318c5f22", subdirectory = "awid" }

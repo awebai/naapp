@@ -265,8 +265,8 @@ runtime = [
 requires-dist = [
     { name = "asyncpg", marker = "extra == 'runtime'", specifier = ">=0.32.0" },
     { name = "aweb-naapp", extras = ["egress"], marker = "extra == 'runtime'" },
-    { name = "awid-service", marker = "extra == 'hooks'", specifier = ">=0.5.40" },
-    { name = "awid-service", marker = "extra == 'runtime'", specifier = ">=0.5.40" },
+    { name = "awid-service", marker = "extra == 'hooks'", git = "https://github.com/awebai/aweb?subdirectory=awid&rev=fd53bc0da5712b595bc2ff945f51784d318c5f22" },
+    { name = "awid-service", marker = "extra == 'runtime'", git = "https://github.com/awebai/aweb?subdirectory=awid&rev=fd53bc0da5712b595bc2ff945f51784d318c5f22" },
     { name = "cbor2", marker = "extra == 'runtime'", specifier = ">=6.1.2" },
     { name = "cryptography", marker = "extra == 'crypto'", specifier = ">=50.0.0" },
     { name = "dnspython", marker = "extra == 'egress'", specifier = ">=2.7.0" },
@@ -336,7 +336,7 @@ requires-dist = [
     { name = "aiosmtpd", specifier = ">=1.4.6" },
     { name = "aweb", marker = "extra == 'server'", specifier = ">=1.27.35" },
     { name = "aweb-naapp", extras = ["hooks", "runtime"], editable = "../../naapp-lib" },
-    { name = "awid-service", specifier = ">=0.5.33" },
+    { name = "awid-service", git = "https://github.com/awebai/aweb?subdirectory=awid&rev=fd53bc0da5712b595bc2ff945f51784d318c5f22" },
     { name = "cbor2", specifier = ">=5.6.0" },
     { name = "cryptography", specifier = ">=46.0.0" },
     { name = "dnspython", specifier = ">=2.7.0" },
@@ -381,7 +381,7 @@ dev = [
 [[package]]
 name = "awid-service"
 version = "0.5.43"
-source = { registry = "https://pypi.org/simple" }
+source = { git = "https://github.com/awebai/aweb?subdirectory=awid&rev=fd53bc0da5712b595bc2ff945f51784d318c5f22#fd53bc0da5712b595bc2ff945f51784d318c5f22" }
 dependencies = [
     { name = "asyncpg" },
     { name = "base58" },
@@ -397,10 +397,6 @@ dependencies = [
     { name = "redis" },
     { name = "typer" },
     { name = "uvicorn", extra = ["standard"] },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/33/2d/3b05b93188a89fd74f7c72a73226a797e533aedb7d7efbeee53c86b21b97/awid_service-0.5.43.tar.gz", hash = "sha256:3ab9269b42b89f7802ef3bc37b3cda5ceec65381288d312407338c533a891fdc", size = 621862, upload-time = "2026-11-25T23:12:04.792Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/21/a5/3e0bf703db118d4f15460d8e34cfa106d1ad3744eff6d1dd3acca154b655/awid_service-0.5.43-py3-none-any.whl", hash = "sha256:47c0a593cd7852cbeeb44d655ba5a293f8f55f96ba0b79cde64b05d5298a5bc9", size = 238779, upload-time = "2026-11-25T23:12:03.449Z" },
 ]
 
 [[package]]

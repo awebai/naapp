@@ -33,4 +33,5 @@ build-backend = "hatchling.build"
 packages = ["src/aweb_naapp_testing"]
 
 [tool.uv.sources]
+awid-service = { git = "https://github.com/awebai/aweb", rev = "fd53bc0da5712b595bc2ff945f51784d318c5f22", subdirectory = "awid" }
 aweb-naapp = { path = "..", editable = true }

@@ -1,0 +1,135 @@
+"""Tasks' member routes at the standing cutover, against the real AWID.
+
+At the cutover every ordinary member request carries the registry-signed
+standing statement in its v2 payload (docs/team-auth-envelope-v2.md,
+"Ordinary member standing"), and a request whose statement does not prove
+the member's standing is refused before it has any effect. The registry
+issues the statement on the member's own signed certificate fetch, as
+docs/awid-sot.md "Member standing statements" describes. The refusals are
+the aweb server's: standing_required, standing_invalid, standing_denied and
+standing_unavailable.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+from datetime import UTC, datetime
+from typing import Any
+
+import httpx
+import pytest
+from aweb_naapp_testing import Member, did_key
+from aweb_naapp_testing.redis_database import KeyRecordingRedis, redis_test_url
+from awid.id_tree_requests import CONTROLLER_REQUEST_TYPE
+from awid.signing import canonical_json_bytes, sign_message
+from awid_service.testing import REGISTRY_URL, running_registry
+from nacl.signing import SigningKey
+
+from .test_app import ORIGIN, World, code
+from .test_app import world_fixture as world_fixture
+
+STANDING_KEY = SigningKey.generate()
+
+
+@pytest.fixture(autouse=True)
+def standing_cutover(monkeypatch, tmp_path):
+    """The registry signs statements with STANDING_KEY, and the app is past the
+    cutover with that key pinned for the registry's origin."""
+    key_file = tmp_path / "registry-standing-key.pem"
+    key_file.write_bytes(
+        b"-----BEGIN ED25519 PRIVATE KEY-----\n"
+        + base64.b64encode(bytes(STANDING_KEY))
+        + b"\n-----END ED25519 PRIVATE KEY-----\n"
+    )
+    monkeypatch.setenv("AWID_STANDING_SIGNING_KEY_FILE", str(key_file))
+    monkeypatch.setenv("AWID_PUBLIC_ORIGINS", REGISTRY_URL)
+    monkeypatch.setenv("AWEB_MEMBER_STANDING", "true")
+    monkeypatch.setenv("AWEB_STANDING_KEY_PINS", json.dumps({REGISTRY_URL: did_key(STANDING_KEY)}))
+
+
+@pytest.fixture
+async def coordination_registry(standing_cutover, test_db_factory):
+    awid_db = await test_db_factory.create_db(suffix="standing_awid")
+    async with KeyRecordingRedis.from_url(redis_test_url(), decode_responses=True) as redis:
+        async with running_registry(awid_db.config.get_dsn(), redis=redis) as registry:
+            yield registry
+
+
+async def statement(world: World, member: Member) -> dict[str, Any]:
+    """The member's standing statement, from its own signed certificate fetch."""
+    name, domain = member.team_id.split(":", 1)
+    path = f"/v1/namespaces/{domain}/teams/{name}/certificates/{member.certificate_id}"
+    timestamp = datetime.now(UTC).isoformat()
+    payload = canonical_json_bytes({
+        "domain": domain, "operation": "read_team", "name": name, "timestamp": timestamp,
+        "v": 2, "type": CONTROLLER_REQUEST_TYPE, "aud": REGISTRY_URL, "method": "GET",
+        "path": path, "body_sha256": hashlib.sha256(b"").hexdigest(),
+    })
+    async with httpx.AsyncClient(
+        transport=world.coordination.registry.transport, base_url=REGISTRY_URL
+    ) as client:
+        response = await client.get(path, headers={
+            "Authorization": f"DIDKey {member.did_key} {sign_message(bytes(member.member_key), payload)}",
+            "X-AWEB-Timestamp": timestamp,
+            "X-AWEB-Signed-Payload": base64.urlsafe_b64encode(payload).rstrip(b"=").decode(),
+        })
+    assert response.status_code == 200, response.text
+    issued = response.json().get("standing")
+    assert issued is not None, response.text
+    return issued
+
+
+async def create(world: World, member: Member, standing: list[dict[str, Any]] | None) -> httpx.Response:
+    data = json.dumps({"title": "Standing"}).encode()
+    headers = member.headers(
+        aud=ORIGIN, method="POST", path="/v1/tasks", body=data,
+        payload_changes={"standing": standing},
+    )
+    headers["Content-Type"] = "application/json"
+    return await world.client.post("/v1/tasks", content=data, headers=headers)
+
+
+async def task_count(world: World) -> int:
+    return await world.db.fetch_value("SELECT count(*) FROM {{tables.tasks}}")
+
+
+async def test_a_member_request_without_a_statement_is_refused_before_any_effect(world: World) -> None:
+    alice, _ = world.teams["ours"]
+
+    response = await create(world, alice, None)
+
+    assert (response.status_code, code(response)) == (401, "standing_required")
+    assert await task_count(world) == 0
+
+
+async def test_a_member_with_its_registry_statement_is_admitted(world: World) -> None:
+    alice, _ = world.teams["ours"]
+
+    response = await create(world, alice, [await statement(world, alice)])
+
+    assert response.status_code == 200, response.text
+    assert await task_count(world) == 1
+
+
+async def test_another_members_statement_is_refused_before_any_effect(world: World) -> None:
+    # A crossed binding: bob's statement on alice's signed request.
+    alice, bob = world.teams["ours"]
+
+    response = await create(world, alice, [await statement(world, bob)])
+
+    assert (response.status_code, code(response)) == (401, "standing_invalid")
+    assert await task_count(world) == 0
+
+
+async def test_a_statement_signed_by_a_key_the_pin_does_not_name_is_refused(world: World) -> None:
+    alice, _ = world.teams["ours"]
+    issued = await statement(world, alice)
+    claims = {name: value for name, value in issued.items() if name != "signature"}
+    forged = {**claims, "signature": sign_message(bytes(SigningKey.generate()), canonical_json_bytes(claims))}
+
+    response = await create(world, alice, [forged])
+
+    assert (response.status_code, code(response)) == (401, "standing_invalid")
+    assert await task_count(world) == 0

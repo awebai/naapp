@@ -8,7 +8,7 @@ defaults; everything else here is common to every naapp.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Self
+from typing import Any, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 from pydantic.fields import FieldInfo
@@ -123,6 +123,11 @@ class NaappSettings(BaseSettings, OperatorNetworkSettings):
         default=None, repr=False, validation_alias="AWEB_PAGE_DELETION_DATABASE_URL"
     )
     app_events_origin: str | None = None
+    # Where app events go: "fixed", every team's to app_events_origin; or
+    # "team-server", each team's to the server its signed record names. In
+    # team-server mode app_events_origin stays set only while events queued
+    # under the fixed origin remain, and they drain there.
+    app_events_routing: Literal["fixed", "team-server"] = "fixed"
     # Key files by kid; which purposes a kid signs is the manifest's to declare.
     app_key_files: dict[str, Path] = Field(default_factory=dict)
     app_emit_kid: str | None = None

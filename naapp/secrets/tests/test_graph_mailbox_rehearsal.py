@@ -175,7 +175,7 @@ async def configure_mailbox(root, stand_in, seat, approver):
     canonical = graph_secret()
     changes = mailbox_changes(
         canonical, mailbox=MAILBOX, mailbox_address=SENDER, vault_agents=[seat.did_key],
-        approver=approver, include_archive=True,
+        approver=approver, include_writes=True, include_archive=True,
     )
     target = f"https://{NAME}:{port}{TOKEN_PATH}"
     secret = SecretRecord.from_after({

@@ -146,6 +146,7 @@ def mailbox_changes(
     mailbox_address: str,
     vault_agents: Sequence[str],
     approver: str,
+    include_writes: bool = False,
     include_archive: bool = False,
 ) -> list[dict[str, Any]]:
     """Build value-free draft items for the vault team's provisioned member DIDs."""
@@ -167,9 +168,7 @@ def mailbox_changes(
     )
     base = f"/v1.0/users/{_uuid(mailbox)}"
     messages = base + "/messages"
-    send_mail = base + "/sendMail"
     message_params = {"message_id": _string(512, placement="path", charset="base64url-padded")}
-    text = {"$param": "text"}
     operations = [
         _operation(
             secret_id,
@@ -187,47 +186,52 @@ def mailbox_changes(
             projection=["/" + name for name in _MESSAGE_DETAIL],
             prefer=_IMMUTABLE_IDS + ', outlook.body-content-type="text"',
         ),
-        _operation(
-            secret_id,
-            "send-mail",
-            send_mail,
-            params={
-                "recipient": _string(254, charset="mail-address"),
-                "subject": _string(256, charset="mail-subject"),
-                "text": _string(4096),
-            },
-            body={
-                "message": {
-                    "subject": {"$param": "subject"},
-                    "body": {"contentType": "Text", "content": text},
-                    "toRecipients": [{"emailAddress": {"address": {"$param": "recipient"}}}],
-                }
-            },
-            projection=["/id"],
-            effect="irreversible",
-        ),
-        _operation(
-            secret_id,
-            "reply",
-            send_mail,
-            params={
-                "recipient": _string(254, charset="mail-address"),
-                "subject": _string(256, charset="mail-subject"),
-                "in_reply_to": _string(512, charset="message-id"),
-                "text": _string(4096),
-            },
-            body={
-                "from": mailbox_address,
-                "to": {"$param": "recipient"},
-                "in_reply_to": {"$param": "in_reply_to"},
-                "subject": {"$param": "subject"},
-                "text": text,
-            },
-            body_format="mime-reply",
-            projection=["/id"],
-            effect="irreversible",
-        ),
     ]
+    if include_writes:
+        send_mail = base + "/sendMail"
+        text = {"$param": "text"}
+        operations.extend((
+            _operation(
+                secret_id,
+                "send-mail",
+                send_mail,
+                params={
+                    "recipient": _string(254, charset="mail-address"),
+                    "subject": _string(256, charset="mail-subject"),
+                    "text": _string(4096),
+                },
+                body={
+                    "message": {
+                        "subject": {"$param": "subject"},
+                        "body": {"contentType": "Text", "content": text},
+                        "toRecipients": [{"emailAddress": {"address": {"$param": "recipient"}}}],
+                    }
+                },
+                projection=["/id"],
+                effect="irreversible",
+            ),
+            _operation(
+                secret_id,
+                "reply",
+                send_mail,
+                params={
+                    "recipient": _string(254, charset="mail-address"),
+                    "subject": _string(256, charset="mail-subject"),
+                    "in_reply_to": _string(512, charset="message-id"),
+                    "text": _string(4096),
+                },
+                body={
+                    "from": mailbox_address,
+                    "to": {"$param": "recipient"},
+                    "in_reply_to": {"$param": "in_reply_to"},
+                    "subject": {"$param": "subject"},
+                    "text": text,
+                },
+                body_format="mime-reply",
+                projection=["/id"],
+                effect="irreversible",
+            ),
+        ))
     if include_archive:
         operations.append(
             _operation(
@@ -255,6 +259,8 @@ def mailbox_changes(
         items.append(_item("operation", op.operation_id, after))
     for writes in (False, True):
         selected = [op for op in operations if (op.after["side_effect"] != "none") == writes]
+        if not selected:
+            continue
         pins = [{"operation_id": op.operation_id, "digest": op.digest} for op in selected]
         policy = Policy.from_body(
             {

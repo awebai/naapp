@@ -1270,3 +1270,42 @@ async def test_the_drain_loop_keeps_delivering_when_a_prune_fails(db, caplog) ->
     assert error.message == "outbox prune refused"
     assert await _event_ids(db) == {old.event_id, event.event_id}
     assert await _delivery_event_ids(db) == {old.event_id, event.event_id}
+
+
+async def test_the_loop_runs_its_before_pass_ahead_of_each_pass_holding_no_row_lock(db) -> None:
+    event = _event()
+    async with db.transaction() as tx:
+        await enqueue(tx, event)
+    seen: list[str] = []
+
+    async def before_pass() -> None:
+        # Nothing of the pass is under way: the event's row is not locked,
+        # so the hook may do I/O no delivery lock should be held over.
+        async with db.transaction() as tx:
+            await tx.fetch_all(
+                "SELECT event_id FROM {{tables.outbox_events}} FOR UPDATE NOWAIT"
+            )
+        seen.append(str(await _states(db, event.event_id)))
+
+    async def delivered() -> bool:
+        return await _states(db, event.event_id) == {"a": "delivered"}
+
+    await _run_drain_until(db, delivered, before_pass=before_pass)
+    # The first pass found the event not yet delivered.
+    assert seen[0] == "{}"
+
+
+async def test_a_failing_before_pass_is_logged_and_the_pass_still_runs(db, caplog) -> None:
+    event = _event()
+    async with db.transaction() as tx:
+        await enqueue(tx, event)
+
+    async def before_pass() -> None:
+        raise RuntimeError("refresh failed")
+
+    async def delivered() -> bool:
+        return await _states(db, event.event_id) == {"a": "delivered"}
+
+    with caplog.at_level(logging.ERROR, logger=outbox.__name__):
+        await _run_drain_until(db, delivered, before_pass=before_pass)
+    assert "Outbox drain's before-pass failed" in caplog.messages

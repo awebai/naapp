@@ -171,3 +171,24 @@ async def test_a_dns_failure_is_unavailable_and_never_falls_back_to_the_verifier
 
     assert code == "authority_unavailable"
     assert len(registry.transport.calls) == calls_before
+
+
+async def test_a_cached_lookup_reads_only_a_still_fresh_verified_answer(registry, team):
+    await registry.publish_team_server(TEAM_ID, team, server_url=SERVER_URL, issued_at=datetime.now(UTC) - timedelta(minutes=1))
+    clock = Clock()
+    directory = _directory(registry, clock=clock)
+    # Nothing verified yet, and the lookup asks AWID nothing.
+    before = len(registry.transport.calls)
+    assert directory.cached(TEAM_ID) is None
+    assert len(registry.transport.calls) == before
+
+    resolved = await directory.resolve(TEAM_ID)
+    calls = len(registry.transport.calls)
+    assert directory.cached(TEAM_ID) == resolved
+    clock.now += seconds_to_ns(59)
+    assert directory.cached(TEAM_ID) == resolved
+
+    # Past its verified freshness the answer is gone, never served stale.
+    clock.now += seconds_to_ns(2)
+    assert directory.cached(TEAM_ID) is None
+    assert len(registry.transport.calls) == calls

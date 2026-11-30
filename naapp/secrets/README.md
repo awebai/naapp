@@ -181,8 +181,9 @@ parent-then-custody lock order documented in `custody.store`.
 
 Use the vault team’s Secrets host and the CEO’s owner account. Have the
 Exchange administrator register the application certificate and scope
-`Application Mail.Read` and `Application Mail.Send` to the one mailbox
-with Exchange Application RBAC. If agents need Archive, use mailbox-scoped
+`Application Mail.Read` to the one mailbox with Exchange Application RBAC.
+Add mailbox-scoped `Application Mail.Send` if agents need to send or reply.
+If agents need Archive, use mailbox-scoped
 `Application Mail.ReadWrite` for that mailbox in place of `Application
 Mail.Read`. Remove overlapping tenant-wide permissions that would bypass
 the mailbox scope. See
@@ -204,8 +205,9 @@ the mailbox scope. See
    and email address, and the DIDs from the staged members’ team certificates.
    Use `member_did_aw` when present. The host-staged local vault members use
    `member_did_key` (a `did:key`).
-   Select **Allow moving to Archive** only when the Exchange administrator
-   scoped the corresponding permission. Review the operation, destination,
+   Mailbox access is read-only by default. Select **Allow sending and replying**
+   or **Allow moving to Archive** only for the actions the agents need and
+   the Exchange administrator has scoped. Review the operation, destination,
    and grant records and confirm the draft with the CEO’s passkey. Repeat
    with a separate certificate secret and mailbox object ID for another mailbox.
 

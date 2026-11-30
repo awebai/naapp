@@ -1,6 +1,10 @@
 """Tasks' witness: one prepared private team, checked cold through Tasks' own path.
 
-    python -m aweb_tasks.witness --registry-url URL --pilot-origin ORIGIN \\
+Test code, not part of the product package: it runs with the Tasks image's
+own interpreter and dependencies, from the Tasks ref's checkout mounted into
+the image, and imports nothing the image does not install.
+
+    /app/.venv/bin/python witness/witness.py --registry-url URL --pilot-origin ORIGIN \\
         --team-domain DOMAIN --team-name NAME \\
         --member-certificate FILE --member-key FILE
 
@@ -181,7 +185,7 @@ async def _deliver_event(
 
 
 def parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="aweb_tasks.witness")
+    p = argparse.ArgumentParser(prog="witness.py")
     p.add_argument("--registry-url", required=True)
     p.add_argument("--pilot-origin", required=True)
     p.add_argument("--team-domain", required=True)

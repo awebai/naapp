@@ -20,7 +20,7 @@ from aweb_naapp_testing.server import coordination_server
 from awid_service.testing import REGISTRY_URL, dns_naming
 from nacl.signing import SigningKey
 
-from aweb_tasks import witness
+import witness
 from aweb_tasks.config import TasksSettings
 
 from .deployment import TEST_APP_ID, served_manifest, write_key_files

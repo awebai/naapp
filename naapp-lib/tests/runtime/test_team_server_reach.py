@@ -31,6 +31,7 @@ from aweb_naapp.runtime.team_server import (
 
 TEAM_ID = "ops:reach.example"
 PATH = "/v1/apps/self/grant"
+EMIT_PATH = "/v1/events/app"
 
 
 def _coordination_server() -> FastAPI:
@@ -44,13 +45,23 @@ def _coordination_server() -> FastAPI:
     async def moved() -> RedirectResponse:
         return RedirectResponse("https://elsewhere.example/next", status_code=302)
 
+    # A server mounted under /api, as the pilot's is: its record's base
+    # carries the prefix.
+    @app.post("/api" + EMIT_PATH)
+    async def emitted(request: Request) -> JSONResponse:
+        return JSONResponse({"received": len(await request.body())}, status_code=202)
+
+    @app.post("/api/moved")
+    async def moved_post() -> RedirectResponse:
+        return RedirectResponse("https://elsewhere.example/next", status_code=307)
+
     return app
 
 
-def _server(site: TeamServerSite) -> TeamServer:
+def _server(site: TeamServerSite, base: str = "") -> TeamServer:
     return TeamServer(
         team_id=TEAM_ID,
-        server_url=site.origin,
+        server_url=site.origin + base,
         audience=site.origin,
         team_did_key="did:key:unused",
         expires_at=time.monotonic_ns() + 60_000_000_000,
@@ -169,6 +180,60 @@ async def test_a_denied_network_refuses_even_a_listed_team_server(site: TeamServ
     with pytest.raises(TeamServerRefused):
         await _reach(site, **settings).get(
             _server(site), PATH, signer=None, max_bytes=4096, timeout=5
+        )
+    assert site.tls.seen == []
+    assert site.tls.connections == 0
+
+
+def _signed_for(targets: list[str]):
+    """Headers for a POST, recording the exact target each was signed over."""
+
+    def sign(target: str) -> dict[str, str]:
+        targets.append(target)
+        return {"X-Test-Signed-Target": target, "Content-Type": "application/json"}
+
+    return sign
+
+
+async def test_a_post_reaches_the_mounted_base_with_its_exact_body_and_signed_target(
+    site: TeamServerSite,
+) -> None:
+    signed: list[str] = []
+    body = b'{"type":"example/thing.changed"}'
+    answer = await _reach(site, **site.settings()).post(
+        _server(site, "/api"), EMIT_PATH, body=body, sign=_signed_for(signed),
+        max_bytes=4096, timeout=5,
+    )
+
+    assert answer.status == 202
+    assert json.loads(answer.body) == {"received": len(body)}
+    [seen] = site.tls.seen
+    method, target, _ = seen.request_line.split(" ")
+    # The base's prefix is part of the request target, and the credential
+    # was signed over exactly the URL sent.
+    assert (method, target) == ("POST", "/api" + EMIT_PATH)
+    assert seen.body == body
+    assert signed == [f"{site.origin}/api{EMIT_PATH}"]
+    headers = {name.lower(): value for name, value in seen.headers}
+    assert headers["x-test-signed-target"] == signed[0]
+    assert seen.local == site.host
+
+
+async def test_a_redirect_answering_a_post_is_returned_not_followed(site: TeamServerSite) -> None:
+    answer = await _reach(site, **site.settings()).post(
+        _server(site, "/api"), "/moved", body=b"{}", sign=_signed_for([]),
+        max_bytes=4096, timeout=5,
+    )
+    assert answer.status == 307
+    assert len(site.tls.seen) == 1
+
+
+async def test_a_post_to_an_unlisted_team_server_is_refused_unsent(site: TeamServerSite) -> None:
+    signed: list[str] = []
+    with pytest.raises(TeamServerRefused):
+        await _reach(site, **site.settings(listed=False)).post(
+            _server(site, "/api"), EMIT_PATH, body=b"{}", sign=_signed_for(signed),
+            max_bytes=4096, timeout=5,
         )
     assert site.tls.seen == []
     assert site.tls.connections == 0

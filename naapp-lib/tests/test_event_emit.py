@@ -37,6 +37,7 @@ from aweb_naapp.outbox import (
     Permanent,
     Retryable,
     StoredEvent,
+    Target,
     apply_outbox_migrations,
     drain,
     enqueue,
@@ -53,6 +54,8 @@ from aweb_naapp.runtime.event_emit import (
 from aweb_naapp.runtime.settings import NaappSettings
 
 _TEAM = "default:example.test"
+# The target the drain gives every event enqueued under the fixed origin.
+_FIXED_TARGET = Target("app-events")
 _KID = "example:emit-1"
 _EVENT = dict(
     event_type="example/thing.changed",
@@ -427,7 +430,7 @@ async def test_the_core_answer_classifies_the_delivery(
     events = _app_events(seed, receiver.origin)
     async with httpx.AsyncClient() as client:
         transport = events.drain_options(client)["transport"]
-        result = await transport.deliver(_stored(app_event_body(**_EVENT)), None)
+        result = await transport.deliver(_stored(app_event_body(**_EVENT)), _FIXED_TARGET)
     assert isinstance(result, outcome)
     if not isinstance(result, Acked):
         assert str(status) in result.error_class
@@ -437,7 +440,7 @@ async def test_an_unreachable_core_is_retried(seed: str) -> None:
     events = _app_events(seed, _closed_origin())
     async with httpx.AsyncClient() as client:
         transport = events.drain_options(client)["transport"]
-        result = await transport.deliver(_stored(app_event_body(**_EVENT)), None)
+        result = await transport.deliver(_stored(app_event_body(**_EVENT)), _FIXED_TARGET)
     assert isinstance(result, Retryable)
 
 
@@ -448,8 +451,8 @@ async def test_each_attempt_is_signed_afresh_over_the_stored_bytes(
     stored = _stored(app_event_body(**_EVENT))
     async with httpx.AsyncClient() as client:
         transport = events.drain_options(client)["transport"]
-        await transport.deliver(stored, None)
-        await transport.deliver(stored, None)
+        await transport.deliver(stored, _FIXED_TARGET)
+        await transport.deliver(stored, _FIXED_TARGET)
     assert [body for _, _, body in receiver.requests] == [stored.payload, stored.payload]
     for _, headers, body in receiver.requests:
         signed = _assert_signed_for(headers, body, _did_key(seed))

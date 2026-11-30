@@ -190,7 +190,7 @@ Ordinary page/tool operations do not gain a new custody-proof prerequisite.
 
 ## 2. Portable page format
 
-The frozen contract is [`aweb.page/1`](../page-format.md), with its schema,
+The frozen contract is [`aweb.page/1`](https://github.com/awebai/aweb/blob/main/docs/page-format.md), with its schema,
 vectors and reference validator; where it and this section differ, the
 contract governs. Draft artifacts: [JSON Schema](agent-pages/page.schema.json),
 [wire sketches](agent-pages/contracts.md), and [examples](agent-pages/examples/).
@@ -376,7 +376,7 @@ then is frozen and audited: for an intent, to one stable identity; for a
 decision a person answers, to the role's current designated holders, at most
 16 individually designated people, frozen as the task's eligible answerers so
 that one absence does not stop the agent (amended 2026-10-20, decisions 53 and
-53b, [page-actions.md](../page-actions.md) §2). A missing role, an ambiguous
+53b, [page-actions.md](https://github.com/awebai/aweb/blob/main/docs/page-actions.md) §2). A missing role, an ambiguous
 intent target or more than 16 holders is `422 target_unresolved`; no silent
 reassignment. Default is the page owner's
 agent identity. An authorized retarget is a separate audited operation.

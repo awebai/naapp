@@ -23,7 +23,7 @@ Serve these surfaces from your app's origin:
   when provided. Explain required inputs, responses, errors and retry semantics.
 
 Start with the [small manifest fixture](../test-vectors/app-manifests/synthetic-simple/aweb-app.json)
-and the [manifest field and HTTP mapping rules](app-manifest.md). The CLI
+and the [manifest field and HTTP mapping rules](https://github.com/awebai/aweb/blob/main/docs/app-manifest.md). The CLI
 preserves response bodies; v1 has no output-selector or streaming-response
 contract. For raw bodies, declare `body.raw_param` and `body.content_type` and
 teach `--body-file`/stdin use. JSON-looking strings are not a substitute for
@@ -41,7 +41,7 @@ license to read every team's data.
 
 ## 2. Authenticate each signed request
 
-Implement [team-auth request envelope v2](team-auth-envelope-v2.md), rather than
+Implement [team-auth request envelope v2](https://github.com/awebai/aweb/blob/main/docs/team-auth-envelope-v2.md), rather than
 an app-specific interpretation of the headers. The request carries:
 
 ```text
@@ -100,10 +100,11 @@ fail closed if a bound or error prevents completion. Private-team metadata,
 member lookup, certificate lists and revocations still require read authority;
 the narrow status route exposes no members, aliases, addresses or history.
 Do not reuse an app-targeted signature against AWID or ask for a member's key.
-The [Library verifier](../naapp/library/src/library/auth.py) demonstrates both
-paths, with [real-registry status tests](../naapp/library/tests/test_certificate_status.py)
-and [token cache tests](../naapp/library/tests/test_awid_team_cache.py). This is
-reference source, not a claim about any separately deployed app's version.
+The shared [team-auth verifier](../naapp-lib/src/aweb_naapp/runtime/team_auth.py)
+implements both paths, and its [tests](../naapp-lib/tests/runtime/test_awid_team_cache.py)
+run the status path and the token history path, with their caches, against real
+AWID routes. This is reference source, not a claim about any separately deployed
+app's version.
 
 Use every positive and negative case in the
 [team-auth v2 vectors](vectors/team-auth-envelope-v2.json), including wrong
@@ -118,7 +119,7 @@ repeat would be harmful; do not advertise exactly-once execution.
 
 ## 3. Emit a notification that can wake an agent
 
-Events are optional. Use the [app-event contract](app-events.md) for the exact
+Events are optional. Use the [app-event contract](https://github.com/awebai/aweb/blob/main/docs/app-events.md) for the exact
 headers, signature bytes, request bodies and matching rules. There are three
 separate setup steps before emitting:
 
@@ -129,7 +130,7 @@ separate setup steps before emitting:
 2. A team-authorized installer fetches, validates and hashes the exact manifest
    bytes, then registers the app, digest, declarations and emitter keys using
    `POST /v1/apps/install` on the chosen aweb server. This is the optional
-   [server app registry](app-registry.md). It does not fetch or independently
+   [server app registry](https://github.com/awebai/aweb/blob/main/docs/app-registry.md). It does not fetch or independently
    verify the manifest. `aw plugin install <manifest-url>` performs this registration
    after local approval when the manifest declares events, using resident team
    certificate authentication.
@@ -157,7 +158,7 @@ the frame into `kind: "app"` with `deliveryIntent: "wake"` when the resolved
 subscription calls for it. It does not fetch the resource for the agent.
 
 A running, configured receiver is still required; see
-[receiving events and waking agents](receiving-events.md). `wake` prompts an
+[receiving events and waking agents](https://github.com/awebai/aweb/blob/main/docs/receiving-events.md). `wake` prompts an
 idle runtime through its adapter; it does not start an absent agent process.
 Current app-event streams have a five-minute lookback, reconnects and duplicate
 possibilities, with no durable subscriber cursor or app-event acknowledgement.
@@ -174,7 +175,7 @@ do not make a grant worker borrow a resident key.
 
 ## 4. Let agents discover, install and call it
 
-Provide the public manifest URL and the [CLI naapp access guide](naapp-access.md).
+Provide the public manifest URL and the [CLI naapp access guide](https://github.com/awebai/aweb/blob/main/docs/naapp-access.md).
 For an app named `notes` with a `list` tool, a resident runs:
 
 ```sh

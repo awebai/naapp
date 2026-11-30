@@ -8,8 +8,9 @@ lane's own tasks, which D1 checks for fit; the joint assurance policy remains
 a recommendation to Juan. Juan's 2026-10-19
 approved direction and its six binding decisions govern it. No implementation,
 production probes or customer writes are part of D1. Scope changes below are
-recommendations to Juan. First delivery includes outsider action links, subject
-to Athena's ruling; it includes export, deletion, backup and retention.
+recommendations to Juan. `aweb_naapp` builds the shared capability-link runtime
+([page-links.md](../page-links.md)) and page export, deletion, retention and
+backup-expiry coverage ([page-store.md](../page-store.md)).
 
 In this design, Cloud means aweb's hosted operator. Every requirement placed on
 it is stated generically, so it holds for any hosted operator or custodial
@@ -59,7 +60,6 @@ Every `A path:line` below refers to that commit, not a moving branch.
 | Existing present links pin read-only versions; editable links select latest and require unrevoked/unexpired capability. | `naapp/folio/src/folio/repository.py:327`–`:445`, `:481`–`:503` |
 | Folio enforces document/version caps today. | `naapp/folio/src/folio/repository.py:23`–`:43`, `:105`–`:157` |
 | Task creation is member-authenticated, strict, assigned by alias, and fires mutation hooks. Structured action metadata/idempotent creation are new work. | `server/src/aweb/coordination/routes/tasks.py:33`–`:43`, `:98`–`:133`; `server/src/aweb/coordination/tasks_service.py:181`–`:291` |
-| Health is host-published evidence, with explicit fallback, not inferred runtime presence. | `docs/agent-health.md:19`–`:57` |
 | Shared naapp-lib currently exports documentation/chrome helpers, while Folio and Library have separate member-auth implementations. | `naapp-lib/README.md:3`–`:17`; `naapp-lib/src/aweb_naapp/__init__.py:34`–`:56`; `naapp/folio/src/folio/auth.py:304`–`:367`; `naapp/library/src/library/auth.py:368`–`:431` |
 | Only one experimental in-process mutation callback ships; a named hook registry/catalog does not. | `docs/aw-hooks-sot.md:17`–`:19`, `:42`–`:63`; `server/src/aweb/hooks.py:12`–`:27` |
 | Current Folio present tokens are stored directly, without a single-use/request-hash contract. | `naapp/folio/src/folio/repository.py:362`–`:380`; `naapp/folio/src/folio/migrations/001_initial.sql:70`–`:82` |
@@ -190,7 +190,7 @@ Ordinary page/tool operations do not gain a new custody-proof prerequisite.
 
 ## 2. Portable page format
 
-The frozen contract is [`aweb.page/1`](../page-format.md), with its schema,
+The frozen contract is [`aweb.page/1`](https://github.com/awebai/aweb/blob/main/docs/page-format.md), with its schema,
 vectors and reference validator; where it and this section differ, the
 contract governs. Draft artifacts: [JSON Schema](agent-pages/page.schema.json),
 [wire sketches](agent-pages/contracts.md), and [examples](agent-pages/examples/).
@@ -330,7 +330,7 @@ from public activity text. “Updated by the agent, just now” comes from this 
 record, not agent-supplied display text. Link events say “anonymous, via link X”
 with capability ID and optional link-local key, never a claimed person.
 
-### Export, deletion, backup and retention from first delivery
+### Export, deletion, backup and retention
 
 A team admin can export the installation; a page owner exports their authorized
 page. The archive contains a versioned manifest, layout/document history,
@@ -376,7 +376,7 @@ then is frozen and audited: for an intent, to one stable identity; for a
 decision a person answers, to the role's current designated holders, at most
 16 individually designated people, frozen as the task's eligible answerers so
 that one absence does not stop the agent (amended 2026-10-20, decisions 53 and
-53b, [page-actions.md](../page-actions.md) §2). A missing role, an ambiguous
+53b, [page-actions.md](https://github.com/awebai/aweb/blob/main/docs/page-actions.md) §2). A missing role, an ambiguous
 intent target or more than 16 holders is `422 target_unresolved`; no silent
 reassignment. Default is the page owner's
 agent identity. An authorized retarget is a separate audited operation.
@@ -449,9 +449,10 @@ signature and certificate alongside it. The task service verifies signature,
 certificate binding/current revocation, audience, active installation generation,
 `requests:create` scope, exact body hash, target and validity before dedup/commit.
 Original actor is not supplied through a trusted-header shortcut. Replays return
-the existing task only to an authorized caller; changed body conflicts. Expired
-or revoked authority before first delivery leaves a visible pending request
-requiring renewal; it is never silently replaced by another actor.
+the existing task only to an authorized caller; changed body conflicts. The
+receiving service must refuse expired or revoked authority, and must never
+silently replace it with another actor. `aweb_naapp`'s verifier refuses an
+authorization outside its validity window (`authorization_expired`).
 
 App transport uses the installed app's registered key, but a **new purpose**
 `auth: "app-request"` and `Authorization: AWEB-App-Request DIDKey …`, binding the
@@ -494,8 +495,7 @@ booking or guest message send.
 Offline copy comes from the signed/fresh acah honest-health status and its age:
 “agent offline since 10:02; request queued” only if those facts are known.
 Expired/absent health says “status unavailable; request queued”. Mail read,
-stream presentation, presence and accepted task are distinct from execution
-(`A docs/agent-health.md:19`–`:57`).
+stream presentation, presence and accepted task are distinct from execution.
 
 ### Exact approval and enforcement boundary
 
@@ -728,9 +728,7 @@ read/invoke/upload callbacks and uses manifest-declared tools; the renderer is
 a published OSS package. This distinction is necessary to render a format at
 all without importing app business logic. File uploads initially use declared
 bounded JSON/base64 tools or existing asset direct-upload handshakes; no silent
-multipart inference or arbitrary upload URL. Third-party UI later declares a
-separate frame format on its own origin, sandboxed with a versioned postMessage
-capability bridge. It is designed for, not built in first delivery.
+multipart inference or arbitrary upload URL.
 
 ### Versioned hooks slot and invocation contexts
 
@@ -886,7 +884,7 @@ installation; the admin can approve it. Generic OSS host policy determines
 admin authority; BYOT follows its controller/delegation model, not Cloud's
 account roles. How a hosted operator projects owner/admin roles is its own
 concern. Do not equate key
-custody, status-host power or a role string in page data with install authority.
+custody or a role string in page data with install authority.
 
 A durable installation has opaque `installation_id`, monotone generation,
 origin, pinned digest, granted scopes and active/revoked state. Naapps verify
@@ -1068,7 +1066,9 @@ property owner, approves only as an owner-designated app-local passkey approver
 through the same B2/B3 primitive as secrets; the one-use link only locates the
 request. Outsiders can therefore decide, by passkey and never by bearer link.
 The link-write binding, nonce store, expiry/revocation race and replay vectors
-are frozen with Athena at C4. These action links are in first delivery.
+are frozen with Athena at C4. `aweb_naapp` builds the shared capability-link
+runtime that admits link actions ([page-links.md](../page-links.md)); each
+workflow above is a requirement on the host app's action handler.
 
 The prompt-injection control is structural, not instructional. External
 effects need member or passkey approval, consumed at an enforcing adapter
@@ -1215,7 +1215,7 @@ answer requests.** Existing authentication is not bypassed by trusted headers
 or Cloud sessions. Rewrite `agent-first.md`, agent skills, lint recipes and
 examples together so agents do not keep relying on a removed rule.
 
-## 10. Rental examples and first delivery acceptance
+## 10. Rental examples and acceptance
 
 [Price proposal](agent-pages/examples/price-proposal.json),
 [guest-reply approval](agent-pages/examples/guest-reply.json), and
@@ -1321,7 +1321,7 @@ No estimates. “Depends” includes contract readiness, not merely deploy order
 | N2 layout/state/lint | C1,N1 | Stable widget IDs, immutable layout, safe state allowlist, text lint, unknown widget; unrelated draft/focus preserved. |
 | N3 actions | C2,N1,F5 | Durable acceptance through browser/client crash, target/policy/idempotency, atomic resolve plus outbox; stale patches cause no partial success. Invoke refuses an `answer` payload server-side; answers arrive only through the surface answer tool. |
 | N4 all-mutation wakes | F4b,N1,N2,N3,C6 | Every mutation including human/ACL/delete/action emits content-free revision; duplicate/reorder/retry correct. |
-| N5 action links/link stream | C4,B2,N3,N4 | First-delivery action links on the `aweb_naapp` capability-link module, scoped reads/assets/stream, anonymous provenance and sponsor recovery; revoked/expired links cannot act. |
+| N5 action links/link stream | C4,B2,N3,N4 | Action links on the `aweb_naapp` capability-link module, scoped reads/assets/stream, anonymous provenance and sponsor recovery; revoked/expired links cannot act. |
 | N6 skill and rental examples | N2,N3 | Released-CLI and hosted-MCP recipes + agent text lint; synthetic rental approval, no external calls without approved adapter. |
 | N7 Folio migration/doctrine | N1,N2,N5 | Old document/version/links round-trip intact, additive reader rollback, doctrine and all agent guidance updated. |
 | R1 shared renderer | C1,C4 | Sanitizer/CSP with Trusted Types and one sanitizer-owned policy, host CSRF on every state change, chrome outside the page container, the C1 hostile corpus passing, URLs/assets, fallback, keyboard/screen reader/phone layout, English chrome with the page `locale` as the container `lang`, and conflicts; used unchanged by Cloud and link pages. |
@@ -1330,7 +1330,7 @@ No estimates. “Depends” includes contract readiness, not merely deploy order
 | L3 member surface | F5,C3,R1,N2,N3,B3,L1 | Actual dashboard member signs all calls, no controller fallback, explicit provisioning/refusal, generic tool bindings and ACL cache isolation; app-origin passkey handoff binds same task/proposal/person under Juan's assurance decision, no callback-as-proof. Owner acts need fresh step-up; the C1 hostile corpus passes on the dashboard origin. Chrome, ceremonies and hand-offs are English. Depends on L1, which records the owner's single-person declaration that `member_session` approvals need, together with the approver's designation. |
 | L4 browser wakes | C6,N4,L3 | Two replicas, readiness barrier, reauthorization, loss/reconnect recovery; real healthy commit-to-paint target under 2 s. Wake provenance shows the installation digest and origin-verified flag; unverified bytes shown as such. |
 | L5 metering | C5,N1,N3 | CLI/MCP/link/sync/error/no-op paths counted and reconciled, retained inventories and operator/admin views; reconcile old caps explicitly. |
-| A1 runtime intent delivery | C2,N3 | Claude, pi, Codex, aw run resume assigned tasks after missed wake/offline; no model acceptance inferred from transport delivery. |
+| A1 runtime intent delivery | C2,N3 | Claude, pi, Codex resume assigned tasks after missed wake/offline; no model acceptance inferred from transport delivery. |
 | A2 new enforcing external adapter | C2,N3,provider decision, shared effect components | Only usable external credentials behind approval check; payload/source version/operation fenced; ambiguous outcome lookup before retry. Built on the shared `aweb_naapp` egress guard, auth injectors, response redaction, dispatch state machine and idempotency store proposed in the secrets lane, once assigned, with the §3 idempotency rules; pages builds no copy. No customer change without separate go. |
 | E1 real-path e2e | F0–F6,B1–B3,G1,C1–C6,N1–N7,R1,L1–L5,A1,A2 for external actions | Disposable fixture team, real certs/signatures/task runtime and renderer, two unrelated apps, no mocked internal boundaries; export/delete/restore and negative authority cases. |
 | E2 Athena | D1 and implementation deltas | Member custody/admin/digests, task authorization, link/approval/egress, rendering and retention findings resolved. |
@@ -1364,7 +1364,7 @@ The coordinator lands the reviewed cross-repository combination only after Juan'
   production action is implied by a stale brief.
 - **Approval guarantee adds an enforcing adapter dependency.** Raw external
   credentials bypass every page rule. E4 cannot enable external actions without
-  A2; this does not remove any approved action from first-delivery scope.
+  A2; this does not remove any approved action from scope.
 - **Data-lifecycle baseline is a proposal for Juan.** Retention/recovery numbers
   in §3 are not accepted operator policy. Approval must choose and publish a
   concrete policy before data collection, including task-answer retention.

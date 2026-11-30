@@ -2,7 +2,7 @@
 
 The renderer lives in `naapp-lib`, in `aweb_naapp.pages`. The Python hosting
 helpers and packaged ES module are used unchanged by member and link hosts.
-The frozen input contract is [aweb.page/1](page-format.md). This document
+The frozen input contract is [aweb.page/1](https://github.com/awebai/aweb/blob/main/docs/page-format.md). This document
 specifies the renderer adapter, not a new capability or authorization protocol.
 
 ## Host adapter

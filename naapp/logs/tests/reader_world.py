@@ -303,9 +303,9 @@ async def world_fixture(
                 verifier=owner.verifier,
                 recorder=state.recorder,
             )
-            # The membership check is the console's own, as production
-            # composes it; this world starts no aw handoffs.
-            sessions, _ = reader_sessions(
+            # Membership is observed as the console checks it, composed as
+            # production composes it; this world starts no aw handoffs.
+            _, handoffs = reader_sessions(
                 db=db,
                 directory=directory,
                 fence=fence,
@@ -321,7 +321,7 @@ async def world_fixture(
                 fence=fence,
                 passkeys=state.passkeys,
                 recorder=state.recorder,
-                member=sessions.member,
+                member=handoffs.observe_holding_member,
             )
             yield state
 

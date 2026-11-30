@@ -12,6 +12,7 @@ import json
 import logging
 import secrets
 from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from weakref import WeakValueDictionary
 
@@ -176,6 +177,33 @@ class _RequestBinding:
         )
 
 
+@dataclass(frozen=True)
+class HoldingMemberProof:
+    """A holding's membership proof, bound to the holding it was observed for
+    and the exact certificate bytes that holding retained and the proof
+    verified. In-process only, like the proof it carries."""
+
+    proof: HumanMemberProof
+    b3_scope: str
+    installation_id: str
+    team_id: str
+    principal: str
+    certificate_sha256: bytes
+
+    def proves(self, holding: roles.Holding | None) -> bool:
+        """Whether ``holding`` is the one observed, retaining the same bytes.
+        Its deadline is the proof's: recheck it separately."""
+        return (
+            holding is not None
+            and holding.certificate is not None
+            and (holding.b3_scope, holding.installation_id, holding.team_id, holding.principal)
+            == (self.b3_scope, self.installation_id, self.team_id, self.principal)
+            and hmac.compare_digest(
+                hashlib.sha256(holding.certificate).digest(), self.certificate_sha256
+            )
+        )
+
+
 class ConsoleHandoffs:
     """Factory-owned dependencies, explicit preparation and a non-locking fence.
 
@@ -242,13 +270,20 @@ class ConsoleHandoffs:
 
     async def check_holding_member(self, b3_scope: str) -> HumanMemberProof:
         """The proof that the current holder of ``b3_scope`` is a current human
+        member of the holding's team; see :meth:`observe_holding_member`."""
+        return (await self.observe_holding_member(b3_scope)).proof
+
+    async def observe_holding_member(self, b3_scope: str) -> HoldingMemberProof:
+        """The proof that the current holder of ``b3_scope`` is a current human
         member of the holding's team, by the certificate its canonical holding
-        retains. 403 principal_not_member for no holding or no certificate.
+        retains, bound to that holding and those exact certificate bytes. 403
+        principal_not_member for no holding or no certificate.
 
         A scope selects no authority: the app admits it separately. A proof is
         reused in this process until its own deadline, which no reuse renews,
-        so a holder costs one observation per window. Recheck it at the final
-        effect fence, after any lock waits.
+        so a holder costs one observation per window. Observe before any
+        effect transaction; at the final effect fence, after any lock waits,
+        match the holding read there and recheck the deadline.
         """
         holding = await roles.read_holding_of_scope(self.db, b3_scope)
         if holding is None or holding.certificate is None:
@@ -257,17 +292,23 @@ class ConsoleHandoffs:
         key = (holding.team_id, holding.principal, hashlib.sha256(certificate).digest())
         async with self._member_locks.setdefault(key, asyncio.Lock()):
             proof = self._member_proofs.get(key)
-            if proof is not None and proof.is_fresh():
-                return proof
-            self._member_proofs = {
-                known: kept for known, kept in self._member_proofs.items() if kept.is_fresh()
-            }
-            proof = await self._certificate_proof(
-                holding.team_id, holding.principal, base64.b64encode(certificate).decode()
+            if proof is None or not proof.is_fresh():
+                self._member_proofs = {
+                    known: kept for known, kept in self._member_proofs.items() if kept.is_fresh()
+                }
+                proof = await self._certificate_proof(
+                    holding.team_id, holding.principal, base64.b64encode(certificate).decode()
+                )
+                proof.require_fresh()
+                self._member_proofs[key] = proof
+            return HoldingMemberProof(
+                proof=proof,
+                b3_scope=holding.b3_scope,
+                installation_id=holding.installation_id,
+                team_id=holding.team_id,
+                principal=holding.principal,
+                certificate_sha256=key[2],
             )
-            proof.require_fresh()
-            self._member_proofs[key] = proof
-            return proof
 
     async def _context(self, row):
         if not isinstance(row["team_id"], str) or not row["team_id"]:

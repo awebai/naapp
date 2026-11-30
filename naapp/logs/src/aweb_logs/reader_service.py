@@ -140,7 +140,7 @@ class ReaderService:
             fence=fence,
             passkeys=passkeys,
             recorder=recorder,
-            member=sessions.member,
+            member=handoffs.observe_holding_member,
         )
         reads = ReaderReads(db, sessions=sessions, directory=directory, chain_keys=chain_keys)
         self.handoff_router = handoffs.api_router()

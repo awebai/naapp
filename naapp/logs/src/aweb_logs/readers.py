@@ -11,7 +11,6 @@ current, in logs' active installation, with a credential that can sign in.
 
 from __future__ import annotations
 
-import json
 import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -19,16 +18,15 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 from uuid import UUID
 
+from aweb_naapp.console.handoff_sessions import HoldingMemberProof
 from aweb_naapp.hooks.envelope import verify
 from aweb_naapp.roles import (
-    Holding,
     holding_record_of_scope,
     members_of,
     principal_key,
     read_holding_of_scope,
 )
 from aweb_naapp.runtime.authorization import Grant
-from aweb_naapp.runtime.human_member import HumanMemberProof
 from aweb_naapp.runtime.human_roles import HumanRoleHolding, HumanRoleHoldings
 from aweb_naapp.runtime.installation import AdmittedInstallation, InstallationFence
 from aweb_naapp.runtime.passkeys import (
@@ -285,25 +283,6 @@ class ReaderDirectory:
         return append_own
 
 
-def _proves(holding: Holding | None, proof: HumanMemberProof, *, installation_id: str) -> bool:
-    """Whether ``proof`` is the membership of ``holding``'s principal in its
-    team under the exact certificate the holding retains, for a holding of
-    ``installation_id``."""
-    if holding is None or holding.certificate is None or holding.installation_id != installation_id:
-        return False
-    try:
-        certificate = json.loads(holding.certificate)
-    except ValueError:
-        return False
-    return (
-        isinstance(certificate, dict)
-        and holding.team_id == proof.team_id
-        and holding.principal == proof.principal
-        and certificate.get("member_did_aw") == proof.principal
-        and certificate.get("certificate_id") == proof.membership.certificate_id
-    )
-
-
 class ReaderRemovals:
     """A team member removes a reader by team authority alone.
 
@@ -313,8 +292,8 @@ class ReaderRemovals:
     which logs appends to its own chain. Team authority never removes the
     installation's last reader able to sign in, a current holder with an
     unrevoked passkey who is a current human member of the team; only the
-    owner's act can. ``member`` is the console's membership check of a
-    holding's scope: a removal it cannot answer for changes nothing.
+    owner's act can. ``member`` observes a holding's membership as the
+    console checks it: a removal it cannot answer for changes nothing.
     """
 
     def __init__(
@@ -324,7 +303,7 @@ class ReaderRemovals:
         fence: InstallationFence,
         passkeys: Passkeys,
         recorder: CredentialAudit,
-        member: Callable[[str], Awaitable[HumanMemberProof]],
+        member: Callable[[str], Awaitable[HoldingMemberProof]],
     ) -> None:
         self.directory = directory
         self.fence = fence
@@ -334,7 +313,7 @@ class ReaderRemovals:
 
     async def _observe_members(
         self, reader: Reader, *, excluding: str
-    ) -> dict[str, HumanMemberProof]:
+    ) -> dict[str, HoldingMemberProof]:
         """The membership proof of each other current reader of ``reader``'s
         installation who is a member of the team now, observed before any
         effect lock is taken. A membership that cannot be answered refuses."""
@@ -396,14 +375,13 @@ class ReaderRemovals:
                     installation_id=admitted.installation_id,
                     team_id=admitted.team_id,
                 ):
-                    proof = members.get(other.scope)
-                    if other.scope == scope or proof is None:
+                    observed = members.get(other.scope)
+                    if other.scope == scope or observed is None:
                         continue
-                    holding = await read_holding_of_scope(guard, other.scope)
-                    if not _proves(holding, proof, installation_id=admitted.installation_id):
+                    if not observed.proves(await read_holding_of_scope(guard, other.scope)):
                         continue
                     # Lock waits never extend the observation's deadline.
-                    proof.require_fresh()
+                    observed.proof.require_fresh()
                     return
                 raise RetirementRefused("last_reader_protected")
 

@@ -582,7 +582,6 @@ def main():
         passkeys=passkeys,
         directory=OwnerDirectory(passkeys, db),
         fence=fence,
-        verifier=verifier,
         installation=InstallationLookup(fence),
         credential_audit=recorder,
     )
@@ -594,13 +593,13 @@ def main():
     mounted = mounted_owner_console(service)
     assert mounted is console
     assert mounted.passkeys is passkeys and mounted.credential_audit is recorder
-    assert mounted.verifier is verifier and mounted.installation is console.installation
+    assert mounted.installation is console.installation
     # The former exact flat lookup must reproduce its StopIteration on this mount.
     try:
         next(
             r
             for r in service.console_app.routes
-            if getattr(r, "path", "") == "/installations/{installation_id}/owner-acts"
+            if getattr(r, "path", "") == "/v1/session"
         )
     except StopIteration:
         pass

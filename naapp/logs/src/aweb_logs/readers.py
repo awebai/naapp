@@ -25,6 +25,7 @@ from aweb_naapp.roles import (
     principal_key,
 )
 from aweb_naapp.runtime.authorization import Grant
+from aweb_naapp.runtime.human_member import HumanMemberProof
 from aweb_naapp.runtime.human_roles import HumanRoleHolding, HumanRoleHoldings
 from aweb_naapp.runtime.installation import AdmittedInstallation, InstallationFence
 from aweb_naapp.runtime.passkeys import (
@@ -35,6 +36,7 @@ from aweb_naapp.runtime.passkeys import (
     RetirementRefused,
     installation_context,
 )
+from fastapi import HTTPException
 from pgdbm import AsyncDatabaseManager
 from pgdbm.core import TransactionManager
 
@@ -288,7 +290,9 @@ class ReaderRemovals:
     records ``role.revoked`` with the member's team certificate as authority,
     which logs appends to its own chain. Team authority never removes the
     installation's last reader able to sign in, a current holder with an
-    unrevoked passkey; only the owner's act can.
+    unrevoked passkey who is a current human member of the team; only the
+    owner's act can. ``member`` is the console's membership check of a
+    holding's scope: a removal it cannot answer for changes nothing.
     """
 
     def __init__(
@@ -298,11 +302,13 @@ class ReaderRemovals:
         fence: InstallationFence,
         passkeys: Passkeys,
         recorder: CredentialAudit,
+        member: Callable[[str], Awaitable[HumanMemberProof]],
     ) -> None:
         self.directory = directory
         self.fence = fence
         self.passkeys = passkeys
         self.recorder = recorder
+        self.member = member
 
     async def remove(self, *, principal: Principal, grant: Grant, scope: str) -> None:
         if principal.team_id != grant.team_id:
@@ -338,18 +344,24 @@ class ReaderRemovals:
                 # Admission holds the installation's fence row for update until
                 # commit, and every holding writer holds it at least for share,
                 # so this count sees every earlier removal or revocation
-                # committed. Only a reader who can sign in protects.
-                others = [
-                    other
-                    for other in await self.directory.current_readers_in(
-                        guard,
-                        installation_id=admitted.installation_id,
-                        team_id=admitted.team_id,
-                    )
-                    if other.scope != scope
-                ]
-                if not others:
-                    raise RetirementRefused("last_reader_protected")
+                # committed. Only a reader who can sign in protects: one who
+                # is still a member of the team. An unanswered membership
+                # check refuses the removal.
+                for other in await self.directory.current_readers_in(
+                    guard,
+                    installation_id=admitted.installation_id,
+                    team_id=admitted.team_id,
+                ):
+                    if other.scope == scope:
+                        continue
+                    try:
+                        await self.member(other.scope)
+                    except HTTPException as refused:
+                        if refused.status_code == 403:
+                            continue
+                        raise
+                    return
+                raise RetirementRefused("last_reader_protected")
 
             prepared = await self.recorder.prepare_containment(
                 tx, admitted=admitted, principal=principal

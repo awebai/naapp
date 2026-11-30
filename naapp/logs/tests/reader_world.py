@@ -10,11 +10,12 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+from typing import NoReturn
 from uuid import uuid4
 
 import httpx
 import pytest
-from aweb_naapp.console import CONSOLE_HEADERS
+from aweb_naapp.console import CONSOLE_HEADERS, ClientIdentity, LoginLimiter
 from aweb_naapp.hooks.envelope import verify
 from aweb_naapp.hooks.owner_act import APP_ACTS, HUMAN_ROLE_ACTS, LOGS_ACTS, HumanCredential
 from aweb_naapp.hooks.owner_act_nonces import apply_owner_act_migrations
@@ -48,6 +49,7 @@ from aweb_logs import MIGRATIONS_MODULE, MIGRATIONS_PATH
 from aweb_logs.governance import SELF_RECORDED_ACTS, LogsGovernance
 from aweb_logs.ledger import LogsSigner, open_next_epoch
 from aweb_logs.purge_ledger import PurgeLedger
+from aweb_logs.reader_service import reader_sessions
 from aweb_logs.readers import READER_ROLE, ReaderDirectory, ReaderRemovals
 
 LOGS = "https://logs.example.test"
@@ -222,6 +224,10 @@ async def migrate_reader_world(db: AsyncDatabaseManager) -> None:
     await migrate_passkeys(db)
 
 
+async def _no_handoff(*_: object, **__: object) -> NoReturn:
+    raise AssertionError("this world starts no aw handoffs")
+
+
 @pytest.fixture(name="world")
 async def world_fixture(
     clone_database, reader_template, reader_purge_template, awid_template
@@ -297,8 +303,25 @@ async def world_fixture(
                 verifier=owner.verifier,
                 recorder=state.recorder,
             )
+            # The membership check is the console's own, as production
+            # composes it; this world starts no aw handoffs.
+            sessions, _ = reader_sessions(
+                db=db,
+                directory=directory,
+                fence=fence,
+                passkeys=state.passkeys,
+                principal=_no_handoff,
+                human_member=state.human_member,
+                limiter=LoginLimiter(
+                    db, client_identity=ClientIdentity(), limit=12, window=timedelta(minutes=1)
+                ),
+            )
             state.removals = ReaderRemovals(
-                directory, fence=fence, passkeys=state.passkeys, recorder=state.recorder
+                directory,
+                fence=fence,
+                passkeys=state.passkeys,
+                recorder=state.recorder,
+                member=sessions.member,
             )
             yield state
 

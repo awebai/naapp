@@ -21,6 +21,7 @@ import pytest
 from aweb_naapp.runtime.team_auth import Principal
 from aweb_naapp_testing.owner_acts import INSTALLATION_ID, TEAM_ID
 from awid.did import did_from_public_key, stable_id_from_public_key
+from fastapi import HTTPException
 from nacl.signing import SigningKey
 
 from aweb_logs.readers import READER_ROLE, RemovalRefused
@@ -127,6 +128,36 @@ async def test_a_reader_the_owner_revoked_no_longer_counts(world: World):
         await world.removals.remove(principal=member(), grant=world.grant, scope=remaining)
     assert refused.value.code == "last_reader_protected"
     assert await holder(world, remaining) == reader
+
+
+async def test_a_reader_removed_from_the_team_does_not_protect_the_last_member(world: World):
+    """A holder who is no longer a member of the team cannot sign in, so it
+    does not keep the installation readable."""
+    scope, reader = await held_reader(world)
+    await held_reader(world, OTHER_READER)
+    await world.registry.revoke("cert-other-reader", team_id=TEAM_ID)
+    before = await chained(world)
+    with pytest.raises(RemovalRefused) as refused:
+        await world.removals.remove(principal=member(), grant=world.grant, scope=scope)
+    assert refused.value.code == "last_reader_protected"
+    assert await holder(world, scope) == reader
+    assert await chained(world) == before
+
+
+async def test_a_removal_that_cannot_check_membership_changes_nothing(world: World):
+    scope, reader = await held_reader(world)
+    await held_reader(world, OTHER_READER)
+    before = await chained(world)
+    world.registry.transport.down = True
+    with pytest.raises(HTTPException) as refused:
+        await world.removals.remove(principal=member(), grant=world.grant, scope=scope)
+    assert (refused.value.status_code, refused.value.detail) == (
+        503,
+        "principal_status_unavailable",
+    )
+    world.registry.transport.down = False
+    assert await holder(world, scope) == reader
+    assert await chained(world) == before
 
 
 @pytest.mark.parametrize("named", ["revoked holding", "never held", "no reader scope"])

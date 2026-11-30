@@ -1,7 +1,11 @@
 # syntax=docker/dockerfile:1
 # Build context: the repository root, because folio depends on the in-repo
 # naapp-lib:  docker build -f naapp/folio/Dockerfile .
-FROM python:3.12-slim
+# The builder is the full Python image of the same release, which carries git
+# for the git-pinned awid source; the runtime stays slim and receives /app: the
+# venv and the sources it installs, at the same paths (as the pilot's
+# Dockerfile.release does).
+FROM python:3.12.12-bookworm@sha256:c0abd0758831ad99b7a29e0c1a875da9c4abb9a2e3f21e2eeb585dbcadfb6cd0 AS builder
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -9,10 +13,6 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \
     UV_PROJECT_ENVIRONMENT=/app/.venv
-
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates \
-    && rm -rf /var/lib/apt/lists/*
 
 # uv binary from the official image — no pip anywhere in the build.
 COPY --from=ghcr.io/astral-sh/uv:0.11.21 /uv /uvx /bin/
@@ -33,6 +33,22 @@ RUN uv sync --frozen --no-install-project --no-dev
 COPY naapp/folio/src ./src
 COPY naapp/folio/skills ./skills
 RUN uv sync --frozen --no-dev
+
+FROM python:3.12-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PORT=8765 \
+    UV_COMPILE_BYTECODE=1 \
+    UV_LINK_MODE=copy \
+    UV_PROJECT_ENVIRONMENT=/app/.venv
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=builder /app /app
+WORKDIR /app/naapp/folio
 
 RUN groupadd --gid 10001 folio \
     && useradd --uid 10001 --gid 10001 --create-home --shell /usr/sbin/nologin folio

@@ -11,8 +11,6 @@ from dataclasses import replace
 import httpx
 import pytest
 from aweb_naapp.runtime import human_member
-from aweb_naapp.runtime.clock import seconds_to_ns
-from aweb_naapp.runtime.team_auth import UNKNOWN_CERTIFICATE_REFRESH_SECONDS
 from aweb_naapp_testing import Member
 from aweb_naapp_testing.owner_acts import TEAM_ID
 from awid.registry import RegistryClient
@@ -48,10 +46,6 @@ class Clock:
     def expire_evidence(self) -> None:
         self.offset += EVIDENCE_WINDOW_NS
 
-    def pass_failed_read(self) -> None:
-        """A failed read of the team's facts answers for a few seconds before
-        the registry is asked again."""
-        self.offset += seconds_to_ns(UNKNOWN_CERTIFICATE_REFRESH_SECONDS + 1)
 
 
 @pytest.fixture
@@ -121,7 +115,7 @@ async def test_an_unreadable_registry_refuses_and_the_session_recovers(aw: Aw, c
     assert outcome(await aw.client.get("/v1/events")) == UNAVAILABLE
     assert await open_sessions(aw) == 1
     aw.world.registry.transport.down = False
-    clock.pass_failed_read()
+    # A failed read is not kept: the registry is asked again at once.
     assert (await aw.client.get("/v1/events")).status_code == 200
 
 
@@ -207,13 +201,9 @@ async def test_a_page_that_cannot_check_membership_retries_itself(
     action = Html(refused.text).all("a", id="console-recovery-action")[0]
     assert action["href"] == ""
     aw.world.registry.transport.down = False
-    # For the few seconds the failed read answers, trying again shows the same
-    # page and the same way on, and the session is kept.
-    early = await aw.client.get(path)
-    assert early.status_code == 503
-    assert Html(early.text).all("a", id="console-recovery-action")[0]["href"] == ""
+    # The session is kept, and a failed read is not: trying again reads the
+    # registry at once.
     assert await open_sessions(aw) == 1
-    clock.pass_failed_read()
     retried = await aw.client.get(path, follow_redirects=True)
     assert retried.status_code == 200
     assert not Html(retried.text).all("a", id="console-recovery-action")

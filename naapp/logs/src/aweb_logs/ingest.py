@@ -110,16 +110,6 @@ async def charge_client_quota(
         raise IngestRefused(429, "client_quota_exceeded", f"member {member}")
 
 
-PRIVATE_TEAM_UNREADABLE = "team_private_unreadable"
-
-
-def _private_team_unreadable(exc: HTTPException) -> bool:
-    """Whether the runtime's AWID authority refused because it cannot read the
-    team's private facts: a configuration Logs' operator must fix, not an
-    outage."""
-    return exc.status_code == 403 and refusal_code(exc) == PRIVATE_TEAM_UNREADABLE
-
-
 class Ingestor:
     """One process's admission pipeline, on its runtime's one hook resolver.
 
@@ -271,8 +261,6 @@ class Ingestor:
         try:
             team_did_key = await self.runtime.team_cache().current_team_did_key(team_id)
         except HTTPException as exc:
-            if _private_team_unreadable(exc):
-                raise IngestRefused(403, PRIVATE_TEAM_UNREADABLE) from exc
             if (exc.status_code, refusal_code(exc)) == (401, "team_key_unverified"):
                 # The registry names a key no namespace-controller act establishes.
                 raise IngestRefused(401, "team_key_unverified") from exc
@@ -289,8 +277,6 @@ class Ingestor:
         try:
             return await self.runtime.team_cache().get(team_id, certificate_id)
         except HTTPException as exc:
-            if _private_team_unreadable(exc):
-                raise IngestRefused(403, PRIVATE_TEAM_UNREADABLE) from exc
             if exc.status_code == 401:
                 raise IngestRefused(401, "transport_certificate_invalid") from exc
             raise IngestRefused(503, "client_authority_unavailable") from exc

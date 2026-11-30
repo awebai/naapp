@@ -15,19 +15,22 @@ together they cannot leave the installation without a reader.
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from typing import Any
 
 import pytest
+from aweb_naapp.roles import read_holding_of_scope
 from aweb_naapp.runtime.team_auth import Principal
 from aweb_naapp_testing.owner_acts import INSTALLATION_ID, TEAM_ID
 from awid.did import did_from_public_key, stable_id_from_public_key
 from fastapi import HTTPException
 from nacl.signing import SigningKey
 
-from aweb_logs.readers import READER_ROLE, RemovalRefused
+from aweb_logs.readers import READER_ROLE, RemovalRefused, _proves
 
 from .reader_world import (
     OTHER_READER,
+    READER,
     World,
     chained,
     held_reader,
@@ -37,6 +40,7 @@ from .reader_world import (
     revoked_reader,
     world_fixture,  # noqa: F401
 )
+from .test_reader_membership import Clock, clock  # noqa: F401
 
 
 def member(team_id: str = TEAM_ID) -> Principal:
@@ -158,6 +162,62 @@ async def test_a_removal_that_cannot_check_membership_changes_nothing(world: Wor
     world.registry.transport.down = False
     assert await holder(world, scope) == reader
     assert await chained(world) == before
+
+
+async def test_membership_observed_before_a_lock_wait_must_still_be_fresh_after_it(
+    world: World,
+    clock: Clock,  # noqa: F811
+):
+    """Membership is observed before the removal takes its locks, and a lock
+    wait never extends that observation: evidence that ran out while the
+    removal waited refuses it."""
+    scope, reader = await held_reader(world)
+    await held_reader(world, OTHER_READER)
+    before = await chained(world)
+    async with world.db.transaction() as lock:
+        await lock.fetch_value(
+            "SELECT subject FROM {{tables.passkey_approvers}}"
+            " WHERE scope = $1 AND superseded_at IS NULL FOR UPDATE",
+            scope,
+        )
+        removal = asyncio.create_task(
+            world.removals.remove(principal=member(), grant=world.grant, scope=scope)
+        )
+        async with asyncio.timeout(10):
+            while not removal.done() and not await world.db.fetch_value(
+                "SELECT EXISTS(SELECT 1 FROM pg_stat_activity"
+                " WHERE datname=current_database() AND wait_event_type='Lock')"
+            ):
+                await asyncio.sleep(0.01)
+        assert not removal.done()
+        clock.expire_evidence()
+    with pytest.raises(HTTPException) as refused:
+        await removal
+    assert (refused.value.status_code, refused.value.detail) == (
+        503,
+        "principal_status_unavailable",
+    )
+    assert await holder(world, scope) == reader
+    assert await chained(world) == before
+
+
+async def test_a_membership_proof_counts_only_for_the_holding_it_was_observed_for(
+    world: World,
+):
+    """A holding whose retained certificate changed after the observation, or
+    another reader's holding, is not proved by it."""
+    scope, _ = await held_reader(world)
+    other, _ = await held_reader(world, OTHER_READER)
+    proof = await world.removals.member(other)
+    observed = await read_holding_of_scope(world.db, other)
+    assert observed is not None
+    assert _proves(observed, proof, installation_id=INSTALLATION_ID)
+    assert not _proves(observed, proof, installation_id="another-installation")
+    assert not _proves(
+        await read_holding_of_scope(world.db, scope), proof, installation_id=INSTALLATION_ID
+    )
+    reissued = replace(observed, certificate=world.certificates[READER])
+    assert not _proves(reissued, proof, installation_id=INSTALLATION_ID)
 
 
 @pytest.mark.parametrize("named", ["revoked holding", "never held", "no reader scope"])

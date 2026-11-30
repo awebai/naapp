@@ -11,6 +11,7 @@ current, in logs' active installation, with a credential that can sign in.
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -20,9 +21,11 @@ from uuid import UUID
 
 from aweb_naapp.hooks.envelope import verify
 from aweb_naapp.roles import (
+    Holding,
     holding_record_of_scope,
     members_of,
     principal_key,
+    read_holding_of_scope,
 )
 from aweb_naapp.runtime.authorization import Grant
 from aweb_naapp.runtime.human_member import HumanMemberProof
@@ -282,6 +285,25 @@ class ReaderDirectory:
         return append_own
 
 
+def _proves(holding: Holding | None, proof: HumanMemberProof, *, installation_id: str) -> bool:
+    """Whether ``proof`` is the membership of ``holding``'s principal in its
+    team under the exact certificate the holding retains, for a holding of
+    ``installation_id``."""
+    if holding is None or holding.certificate is None or holding.installation_id != installation_id:
+        return False
+    try:
+        certificate = json.loads(holding.certificate)
+    except ValueError:
+        return False
+    return (
+        isinstance(certificate, dict)
+        and holding.team_id == proof.team_id
+        and holding.principal == proof.principal
+        and certificate.get("member_did_aw") == proof.principal
+        and certificate.get("certificate_id") == proof.membership.certificate_id
+    )
+
+
 class ReaderRemovals:
     """A team member removes a reader by team authority alone.
 
@@ -310,6 +332,27 @@ class ReaderRemovals:
         self.recorder = recorder
         self.member = member
 
+    async def _observe_members(
+        self, reader: Reader, *, excluding: str
+    ) -> dict[str, HumanMemberProof]:
+        """The membership proof of each other current reader of ``reader``'s
+        installation who is a member of the team now, observed before any
+        effect lock is taken. A membership that cannot be answered refuses."""
+        async with self.directory.db.transaction() as tx:
+            readers = await self.directory.current_readers_in(
+                tx, installation_id=reader.installation_id, team_id=reader.team_id
+            )
+        members = {}
+        for other in readers:
+            if other.scope == excluding:
+                continue
+            try:
+                members[other.scope] = await self.member(other.scope)
+            except HTTPException as refused:
+                if refused.status_code != 403:
+                    raise
+        return members
+
     async def remove(self, *, principal: Principal, grant: Grant, scope: str) -> None:
         if principal.team_id != grant.team_id:
             raise RemovalRefused("reader_unknown", 404)
@@ -317,6 +360,7 @@ class ReaderRemovals:
         if reader is None or reader.team_id != grant.team_id:
             raise RemovalRefused("reader_unknown", 404)
         await self.fence.refresh(grant.team_id)
+        members = await self._observe_members(reader, excluding=scope)
         async with self.directory.db.transaction() as tx:
             # The fence first, then the holding, then B3: the order every
             # holder and holding writer takes. The holding is held, not
@@ -345,21 +389,21 @@ class ReaderRemovals:
                 # commit, and every holding writer holds it at least for share,
                 # so this count sees every earlier removal or revocation
                 # committed. Only a reader who can sign in protects: one who
-                # is still a member of the team. An unanswered membership
-                # check refuses the removal.
+                # is still a member of the team, by membership observed before
+                # this transaction, for the certificate its holding retains now.
                 for other in await self.directory.current_readers_in(
                     guard,
                     installation_id=admitted.installation_id,
                     team_id=admitted.team_id,
                 ):
-                    if other.scope == scope:
+                    proof = members.get(other.scope)
+                    if other.scope == scope or proof is None:
                         continue
-                    try:
-                        await self.member(other.scope)
-                    except HTTPException as refused:
-                        if refused.status_code == 403:
-                            continue
-                        raise
+                    holding = await read_holding_of_scope(guard, other.scope)
+                    if not _proves(holding, proof, installation_id=admitted.installation_id):
+                        continue
+                    # Lock waits never extend the observation's deadline.
+                    proof.require_fresh()
                     return
                 raise RetirementRefused("last_reader_protected")
 

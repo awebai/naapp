@@ -543,11 +543,13 @@ async def test_status_path_verifies_without_a_token_and_reuses_for_at_most_a_min
     cache = status_cache(registry)
     async with relying_app(registry, public_origin=ORIGIN, cache=cache) as (client, _):
         assert (await client.get("/v1/items", headers=get_items(team))).status_code == 200
+        # The certificate's status, then, at the team's first sight, its key act.
         assert [r.url.path for r in registry.transport.calls] == [
-            "/v1/namespaces/example.com/teams/backend/certificates/target/status"
+            "/v1/namespaces/example.com/teams/backend/certificates/target/status",
+            "/v1/namespaces/example.com/teams/backend/key-act",
         ]
 
-        assert "X-AWID-Service-Token" not in registry.transport.calls[0].headers
+        assert all("X-AWID-Service-Token" not in r.headers for r in registry.transport.calls)
         cached = cache._certificate_cache[(TEAM_ID, "target")]
         assert 0 < cached.expires_at - time.monotonic_ns() <= seconds_to_ns(60)
         await registry.revoke("target")
@@ -577,22 +579,16 @@ async def test_status_cache_is_per_certificate(registry, team):
     with pytest.raises(HTTPException) as caught:
         await cache.get(TEAM_ID, "unpublished")
     assert code(caught) == (401, "certificate_unregistered")
+    # The first sight of the team also reads its key act, once.
     assert [r.url.path.rsplit("/", 2)[-2] for r in registry.transport.calls] == [
-        "target", "unpublished"]
+        "target", "backend", "unpublished"]
 
 
 async def test_without_a_certificate_id_the_team_key_is_a_plain_read(registry, team):
     """A team-key read without a caller certificate (an owner act's verifier)
-    is a plain read: a public team answers it, a private one is refused,
-    naming the credential that would read it."""
-    visibility = (await registry.db.fetch_one("SELECT visibility FROM {{tables.teams}}"))["visibility"]
-    if visibility == "public":
-        assert (await status_cache(registry).get(TEAM_ID)).team_did_key == team.team_did_key
-        return
-    with pytest.raises(HTTPException) as caught:
-        await status_cache(registry).get(TEAM_ID)
-    assert caught.value.status_code == 403
-    assert caught.value.detail["code"] == "team_private_unreadable"
+    is a plain read of the team's key act, which answers for a public and a
+    private team alike."""
+    assert (await status_cache(registry).get(TEAM_ID)).team_did_key == team.team_did_key
 
 
 @pytest.mark.parametrize("kind", [403, 404, 429, 503, "timeout", "json"])

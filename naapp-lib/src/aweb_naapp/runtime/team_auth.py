@@ -461,10 +461,16 @@ class AWIDTeamCache:
     async def current_team_did_key(self, team_id: str) -> str | None:
         """The team's current key, read fresh (never cached) from its anonymous
         key act and held to its pin, with no registry credential; None for a
-        team AWID does not know or whose current key no controller act names.
-        503 when AWID cannot answer."""
+        team AWID does not know. While enforcing, 401 team_key_unverified for a
+        pinned team whose current key no controller act names. 503 when AWID
+        cannot answer."""
         record = await self._fetch_key_act(team_id)
         if record is None:
+            # The registry answers one 404 for an unknown team and for a key no
+            # controller act names. A team this app has pinned is not unknown:
+            # its key was replaced without its controller.
+            if self._enforce_team_key_pins and await self._team_key_pins.pin(team_id) is not None:
+                raise refusal(401, _TEAM_KEY_UNVERIFIED_CODE, _TEAM_KEY_UNVERIFIED_MESSAGE)
             return None
         team_did_key = record.get("team_did_key") if isinstance(record, dict) else None
         if not isinstance(team_did_key, str) or not team_did_key.strip():

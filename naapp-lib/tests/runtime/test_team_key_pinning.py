@@ -18,6 +18,7 @@ import pytest
 from aweb_naapp_testing import Member, did_key
 from awid.signing import canonical_json_bytes, sign_message
 from awid_service.testing import REGISTRY_URL, SERVICE_TOKEN, dns_naming
+from fastapi import HTTPException
 from nacl.signing import SigningKey
 from pgdbm import AsyncMigrationManager
 
@@ -367,3 +368,28 @@ async def test_a_private_team_key_is_read_cold_without_a_registry_credential(
 
     assert await cache.current_team_did_key(TEAM_ID) == member.team_did_key
     assert (await cache.get(TEAM_ID)).team_did_key == member.team_did_key
+
+
+async def test_a_pinned_teams_key_no_act_names_any_more_is_refused_by_name(
+    registry, pins_db, namespace_key
+):
+    """The registry answers one 404 for an unknown team and for a key no act
+    names. A team this app has pinned is not unknown: the registry has replaced
+    its key without its controller, so the read is refused by name."""
+    member = await _private_team(registry, namespace_key)
+    cache = AWIDTeamCache(
+        registry_url=REGISTRY_URL,
+        ttl_seconds=60,
+        transport=registry.transport,
+        team_key_pins=DatabaseTeamKeyPins(lambda: pins_db),
+        txt_resolver=dns_naming("example.com", namespace_key),
+        enforce_team_key_pins=True,
+    )
+    assert await cache.current_team_did_key(TEAM_ID) == member.team_did_key
+    await registry.rotate_team_key(TEAM_ID, Member(team_id=TEAM_ID, alias="mallory").team_did_key)
+
+    with pytest.raises(HTTPException) as refused:
+        await cache.current_team_did_key(TEAM_ID)
+
+    assert (refused.value.status_code, refused.value.detail["code"]) == (401, "team_key_unverified")
+    assert await _pin(pins_db) == member.team_did_key

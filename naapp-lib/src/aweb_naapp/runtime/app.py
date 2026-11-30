@@ -49,6 +49,7 @@ from awid.dns_verify import DomainVerifier
 from awid.external_authority import TXTOutcomeResolver, canonical_registry_origin
 from awid.registry import RegistryClient
 from awid.standing_clock import QualifiedClock
+from awid.team_key_acts import TeamKeyPinStore
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.dependencies.models import Dependant
 from fastapi.responses import HTMLResponse, PlainTextResponse, Response
@@ -200,6 +201,7 @@ class NaappRuntime:
         egress: OperatorEgress | None = None,
         monotonic: MonotonicClock = monotonic_ns,
         standing_clock: Callable[[], datetime | None] | None = None,
+        team_key_pins: TeamKeyPinStore | None = None,
     ) -> None:
         """``egress`` is the deployment's one guard; by default it is built
         from ``settings`` with the system resolver. ``monotonic`` is the one
@@ -245,7 +247,10 @@ class NaappRuntime:
         # Grant sources and guards must be wired before lifespan validation.
         self._awid_member_credentials = read_member_credentials(settings.awid_member_credentials)
         self._team_cache = self._awid_team_cache(
-            settings, transport=awid_transport, txt_resolver=awid_txt_resolver
+            settings,
+            transport=awid_transport,
+            txt_resolver=awid_txt_resolver,
+            pins=team_key_pins if team_key_pins is not None else DatabaseTeamKeyPins(self.db),
         )
         self._team_server_directory = TeamServerDirectory(
             team_cache=self._team_cache,
@@ -277,15 +282,17 @@ class NaappRuntime:
         *,
         transport: httpx.AsyncBaseTransport | None,
         txt_resolver: TXTOutcomeResolver | None,
+        pins: TeamKeyPinStore,
     ) -> AWIDTeamCache:
-        """AWID team facts for authentication, with team keys held to this app's pins."""
+        """AWID team facts for authentication, with team keys held to ``pins``:
+        this app's database by default."""
         return AWIDTeamCache(
             registry_url=settings.awid_registry_url,
             ttl_seconds=settings.auth_cache_ttl_seconds,
             service_token=settings.awid_service_token,
             member_credentials=self._awid_member_credentials,
             transport=transport,
-            team_key_pins=DatabaseTeamKeyPins(self.db),
+            team_key_pins=pins,
             txt_resolver=txt_resolver,
             enforce_team_key_pins=settings.enforce_team_key_pins,
         )

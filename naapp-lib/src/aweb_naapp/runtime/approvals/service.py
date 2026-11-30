@@ -323,7 +323,7 @@ class Approvals:
             presentation_ref=None,
             task_answer_ref=None,
             state=ApprovalState.PENDING,
-            delivery_status=DeliveryStatus.PENDING if links else DeliveryStatus.NOT_REQUIRED,
+            delivery_status=DeliveryStatus.PENDING,
             created_at=now,
             expires_at=expires_at,
             decided_at=None,

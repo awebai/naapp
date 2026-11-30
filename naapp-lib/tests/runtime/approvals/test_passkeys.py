@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 import os
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from datetime import timedelta
 
 import pytest
@@ -99,27 +99,6 @@ class Contacts:
         return self.inbox[contact][-1]
 
 
-class MappedApprovers:
-    """The app's directory over B3: each passkey designation the owner linked to
-    a team principal carries it, as a task presentation needs."""
-
-    def __init__(self, passkeys: Passkeys) -> None:
-        self.passkeys = passkeys
-        self.principals: dict[str, str] = {}
-
-    async def candidates(self, policy, request, *, tx=None) -> list[Approver]:
-        return [
-            replace(
-                approver,
-                principal_did=self.principals.get(approver.subject, approver.principal_did),
-            )
-            for approver in await self.passkeys.candidates(policy, request, tx=tx)
-        ]
-
-    async def is_current(self, scope: str, subject: str, *, tx=None) -> bool:
-        return await self.passkeys.is_current(scope, subject, tx=tx)
-
-
 @dataclass
 class PasskeyWorld:
     passkeys: Passkeys
@@ -129,7 +108,6 @@ class PasskeyWorld:
     clock: Clock
     policies: Policies
     owner: TeamOwner
-    approvers: MappedApprovers
     designated: set[str] = field(default_factory=set)
     delivered: list[DeliveryStatus] = field(default_factory=list)
     owner_device: SoftAuthenticator | None = None
@@ -172,12 +150,11 @@ async def passkey_world(test_db_factory, registry, **passkeys_options) -> Passke
         **passkeys_options,
     )
     await passkeys.migrate()
-    approvers = MappedApprovers(passkeys)
     policies = Policies(policy())
     approvals = Approvals(
         store=store,
         policies=policies,
-        approvers=approvers,
+        approvers=passkeys,
         delivery=contacts,
         authenticators=[passkeys.authenticator()],
         audit=audit,
@@ -185,7 +162,7 @@ async def passkey_world(test_db_factory, registry, **passkeys_options) -> Passke
     )
     owner = await team_owner(registry)
     await apply_owner_act_migrations(db)
-    return PasskeyWorld(passkeys, approvals, contacts, audit, clock, policies, owner, approvers)
+    return PasskeyWorld(passkeys, approvals, contacts, audit, clock, policies, owner)
 
 
 async def designate(pw: PasskeyWorld, contact: str, scope: str = SCOPE, passkeys=None):

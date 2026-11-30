@@ -14,7 +14,6 @@ from pgdbm.errors import QueryError
 
 from aweb_naapp.runtime.approvals import (
     ApprovalRefused,
-    Approvals,
     ApprovalState,
     Assurance,
     DecidedBy,
@@ -22,7 +21,6 @@ from aweb_naapp.runtime.approvals import (
     DeliveryStatus,
     DispatchOutcome,
     LinkAlreadyUsed,
-    PresentationKind,
     Purpose,
     Refusal,
 )
@@ -58,30 +56,17 @@ def link_of(w: World, approval) -> str | None:
     return w.mailbox.by_approval.get(approval.approval_id)
 
 
-async def challenge(
-    w: World, approval, decision=Decision.APPROVE, assurance=Assurance.PASSKEY, task_answer_ref=None
-):
+async def challenge(w: World, approval, decision=Decision.APPROVE, assurance=Assurance.PASSKEY):
     return await w.approvals.challenge(
-        approval.approval_id,
-        decision,
-        assurance,
-        link_token=link_of(w, approval),
-        task_answer_ref=task_answer_ref,
-        subject=task_subject(approval),
+        approval.approval_id, decision, assurance, link_token=link_of(w, approval)
     )
-
-
-def task_subject(approval) -> str | None:
-    """A task presentation names the candidate deciding; a link already does."""
-    return APPROVER.subject if approval.presentation_kind is PresentationKind.TASK else None
 
 
 async def decide(w: World, approval, decision=Decision.APPROVE, assurance=Assurance.PASSKEY, **kw):
     key = w.approver_key if assurance is Assurance.PASSKEY else w.approver_session_key
-    issued = await challenge(w, approval, decision, assurance, kw.get("task_answer_ref"))
+    issued = await challenge(w, approval, decision, assurance)
     proof = sign(key, APPROVER.subject, issued)
     kw.setdefault("link_token", link_of(w, approval))
-    kw.setdefault("subject", task_subject(approval))
     return await w.approvals.decide(approval.approval_id, decision, assurance, proof, **kw)
 
 
@@ -317,35 +302,12 @@ async def test_an_approval_is_decided_once_and_not_after_expiry(world: World):
     _, late = await mint(world)
     world.clock.advance(timedelta(minutes=10))
     assert await refusal(decide(world, late)) is Refusal.LINK_UNAVAILABLE
-    late_task = await task_approval(world)
-    world.task_answers.record("late", late_task, Decision.APPROVE)
-    world.clock.advance(timedelta(minutes=10))
-    assert await refusal(decide(world, late_task, task_answer_ref="late")) is Refusal.EXPIRED
 
 
 async def test_a_policy_change_after_mint_requires_a_new_approval(world: World):
     _, approval = await mint(world)
     world.policies.set(policy(version=2))
     assert await refusal(decide(world, approval)) is Refusal.POLICY_CHANGED
-
-
-async def test_task_presentation_needs_the_task_answer_and_sends_no_link(world: World):
-    assert await refusal(mint(world, presentation=PresentationKind.TASK)) is (
-        Refusal.PRESENTATION_MISMATCH
-    )
-    view, approval = await mint(
-        world, presentation=PresentationKind.TASK, presentation_ref="task-1"
-    )
-    assert view.delivery_status is DeliveryStatus.NOT_REQUIRED
-    assert world.mailbox.sent == []
-    assert await refusal(decide(world, approval)) is Refusal.PRESENTATION_MISMATCH
-    world.task_answers.record("answer-1", approval, Decision.APPROVE)
-    decided = await decide(world, approval, task_answer_ref="answer-1")
-    assert decided.task_answer_ref == "answer-1"
-    _, linked = await mint(world)
-    assert await refusal(decide(world, linked, task_answer_ref="answer-2")) is (
-        Refusal.PRESENTATION_MISMATCH
-    )
 
 
 # Admission
@@ -826,52 +788,6 @@ async def test_a_caller_transaction_in_another_schema_still_reads_the_stores_lin
         await elsewhere.disconnect()
 
 
-@pytest.mark.parametrize("loser_waits", [True, False])
-async def test_a_second_task_decision_is_not_pending_in_either_order(
-    world: World, loser_waits: bool
-):
-    """A task presentation has no link: the loser learns the approval is
-    decided, whether it waited for the winner or came after it."""
-    _, approval = await mint(world, presentation=PresentationKind.TASK, presentation_ref="task-1")
-    world.task_answers.record("answer-1", approval, Decision.APPROVE)
-    world.task_answers.record("answer-2", approval, Decision.REJECT)
-    approve = await challenge(world, approval, Decision.APPROVE, task_answer_ref="answer-1")
-    reject = await challenge(world, approval, Decision.REJECT, task_answer_ref="answer-2")
-
-    def second():
-        return world.approvals.decide(
-            approval.approval_id,
-            Decision.REJECT,
-            Assurance.PASSKEY,
-            sign(world.approver_key, APPROVER.subject, reject),
-            task_answer_ref="answer-2",
-            subject=APPROVER.subject,
-        )
-
-    loser = None
-    try:
-        async with world.store.db.transaction() as winner:
-            await world.approvals.decide(
-                approval.approval_id,
-                Decision.APPROVE,
-                Assurance.PASSKEY,
-                sign(world.approver_key, APPROVER.subject, approve),
-                task_answer_ref="answer-1",
-                subject=APPROVER.subject,
-                tx=winner,
-            )
-            if loser_waits:
-                blocker = await winner.fetch_value("SELECT pg_backend_pid()")
-                loser = asyncio.create_task(second())
-                await until_waiting_on_a_lock(world, blocker)
-        if loser is None:
-            loser = asyncio.create_task(second())
-        assert await refusal(asyncio.wait_for(loser, 10)) is Refusal.NOT_PENDING
-    finally:
-        if loser is not None and not loser.done():
-            loser.cancel()
-
-
 async def test_an_admission_held_open_blocks_a_second_approval_of_the_same_request(world: World):
     first, second = await approved(world), await approved(world)
     competing = None
@@ -879,7 +795,9 @@ async def test_an_admission_held_open_blocks_a_second_approval_of_the_same_reque
         async with world.store.db.transaction() as caller:
             blocker = await caller.fetch_value("SELECT pg_backend_pid()")
             await world.approvals.admit(first.approval_id, REQUEST, "op-1", tx=caller)
-            competing = asyncio.create_task(world.approvals.admit(second.approval_id, REQUEST, "op-2"))
+            competing = asyncio.create_task(
+                world.approvals.admit(second.approval_id, REQUEST, "op-2")
+            )
             await until_waiting_on_a_lock(world, blocker)
             assert not competing.done()
         assert await refusal(asyncio.wait_for(competing, 10)) is Refusal.UNRECONCILED_DISPATCH
@@ -1127,79 +1045,6 @@ async def test_a_used_link_cannot_record_a_decision_even_through_the_store(world
                 world.clock(),
             )
     assert (await world.approvals.get(approval.approval_id)).state is ApprovalState.APPROVED
-
-
-# Task answers
-
-
-async def task_approval(w: World):
-    _, approval = await mint(w, presentation=PresentationKind.TASK, presentation_ref="task-1")
-    return approval
-
-
-async def test_a_task_decision_needs_its_task_answer_verified(world: World):
-    approval = await task_approval(world)
-    assert await refusal(decide(world, approval, task_answer_ref="unverified")) is (
-        Refusal.TASK_ANSWER_UNVERIFIED
-    )
-    world.task_answers.record("answer-reject", approval, Decision.REJECT)
-    assert await refusal(decide(world, approval, task_answer_ref="answer-reject")) is (
-        Refusal.TASK_ANSWER_UNVERIFIED
-    )
-    _, other = await mint(
-        world,
-        {**REQUEST, "executor": "runner"},
-        presentation=PresentationKind.TASK,
-        presentation_ref="task-2",
-    )
-    world.task_answers.record("answer-other", other, Decision.APPROVE)
-    assert await refusal(decide(world, approval, task_answer_ref="answer-other")) is (
-        Refusal.TASK_ANSWER_UNVERIFIED
-    )
-    assert (await world.approvals.get(approval.approval_id)).state is ApprovalState.PENDING
-
-
-async def test_an_authenticator_proof_is_bound_to_its_task_answer(world: World):
-    approval = await task_approval(world)
-    world.task_answers.record("answer-1", approval, Decision.APPROVE)
-    world.task_answers.record("answer-2", approval, Decision.APPROVE)
-    issued = await challenge(world, approval, task_answer_ref="answer-1")
-    proof = sign(world.approver_key, APPROVER.subject, issued)
-    assert (
-        await refusal(
-            world.approvals.decide(
-                approval.approval_id,
-                Decision.APPROVE,
-                Assurance.PASSKEY,
-                proof,
-                task_answer_ref="answer-2",
-                subject=APPROVER.subject,
-            )
-        )
-        is Refusal.AUTHENTICATION_FAILED
-    )
-    assert (await world.approvals.get(approval.approval_id)).state is ApprovalState.PENDING
-
-
-async def test_task_presentation_needs_an_app_that_verifies_task_answers(world: World):
-    approvals = Approvals(
-        store=world.store,
-        policies=world.policies,
-        approvers=world.directory,
-        delivery=world.mailbox,
-        authenticators=[world.passkey],
-        audit=world.audit,
-        clock=world.clock,
-    )
-    with pytest.raises(ApprovalRefused) as raised:
-        await approvals.mint(
-            request=REQUEST,
-            policy_ref="send-charge",
-            requested_by="agent-1",
-            presentation=PresentationKind.TASK,
-            presentation_ref="task-1",
-        )
-    assert raised.value.reason is Refusal.PRESENTATION_UNSUPPORTED
 
 
 # Viewing the request behind a link

@@ -51,7 +51,6 @@ class Decision(StrEnum):
 
 class PresentationKind(StrEnum):
     LINK = "link"
-    TASK = "task"
 
 
 class DeliveryStatus(StrEnum):
@@ -99,8 +98,6 @@ class Refusal(StrEnum):
     REQUEST_MISMATCH = "request_mismatch"
     POLICY_CHANGED = "policy_changed"
     ASSURANCE_INSUFFICIENT = "assurance_insufficient"
-    TASK_ANSWER_UNVERIFIED = "task_answer_unverified"
-    PRESENTATION_UNSUPPORTED = "presentation_unsupported"
     AUTHENTICATOR_UNAVAILABLE = "authenticator_unavailable"
     AUTHENTICATION_FAILED = "authentication_failed"
     APPROVER_MISMATCH = "approver_mismatch"
@@ -158,7 +155,7 @@ class Approver:
     """An owner-designated human in one scope, with the contact the owner
     registered; a human-role holder whose role declares no notice contact has
     none. `principal_did` is the team principal the approver stands for, when
-    the app has mapped one; a task presentation needs it."""
+    the app has mapped one."""
 
     scope: str
     subject: str
@@ -274,29 +271,6 @@ class LinkedApproval:
 
     approval: Approval
     request: Mapping[str, Any] | None
-
-
-@dataclass(frozen=True)
-class TaskAnswerEvidence:
-    """What the app verified about a task answer: the member-signed answer and
-    its authoritative receipt, for this approval and decision. `answered_by` is
-    the principal derived from the answering certificate."""
-
-    task_answer_ref: str
-    approval_id: str
-    decision: Decision
-    request_sha256: str
-    answered_by: str
-
-
-class TaskAnswerRejected(Exception):
-    """The task answer or its receipt did not verify."""
-
-
-class TaskAnswerVerifier(Protocol):
-    async def verify(
-        self, approval: Approval, decision: Decision, task_answer_ref: str
-    ) -> TaskAnswerEvidence: ...
 
 
 @dataclass(frozen=True)

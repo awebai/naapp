@@ -67,8 +67,6 @@ from aweb_naapp.runtime.approvals.model import (
     Purpose,
     Refusal,
     RequesterView,
-    TaskAnswerRejected,
-    TaskAnswerVerifier,
 )
 from aweb_naapp.runtime.approvals.request import DOMAIN_PREFIX, canonical_request
 from aweb_naapp.runtime.approvals.store import (
@@ -216,7 +214,6 @@ class Approvals:
         delivery: ApprovalDelivery,
         authenticators: Sequence[Authenticator],
         audit: AuditSink,
-        task_answers: TaskAnswerVerifier | None = None,
         clock: Callable[[], datetime] = _utcnow,
     ) -> None:
         self._store = store
@@ -224,7 +221,6 @@ class Approvals:
         self._approvers = approvers
         self._delivery = delivery
         self._authenticators = {a.assurance: a for a in authenticators}
-        self._task_answers = task_answers
         self._revocation = ApprovalRevocation(store, audit, clock)
         self._audit = audit
         self._clock = clock
@@ -238,8 +234,6 @@ class Approvals:
         request: Mapping[str, Any],
         policy_ref: str,
         requested_by: str,
-        presentation: PresentationKind = ...,
-        presentation_ref: str | None = ...,
         expires_at: datetime | None = ...,
         tx: None = ...,
     ) -> RequesterView: ...
@@ -251,8 +245,6 @@ class Approvals:
         request: Mapping[str, Any],
         policy_ref: str,
         requested_by: str,
-        presentation: PresentationKind = ...,
-        presentation_ref: str | None = ...,
         expires_at: datetime | None = ...,
         tx: TransactionManager,
     ) -> PendingApproval: ...
@@ -263,13 +255,11 @@ class Approvals:
         request: Mapping[str, Any],
         policy_ref: str,
         requested_by: str,
-        presentation: PresentationKind = PresentationKind.LINK,
-        presentation_ref: str | None = None,
         expires_at: datetime | None = None,
         tx: TransactionManager | None = None,
     ) -> RequesterView | PendingApproval:
         """Freeze the request and its eligible approvers and record a pending
-        approval. When presented by link, each candidate gets their own.
+        approval. Each candidate gets their own link.
 
         A request that shows its approver an expiry passes it as `expires_at`:
         the approval then ends at the earlier of it and the policy's ttl, so it
@@ -286,11 +276,7 @@ class Approvals:
         policy = await self._policies.current(policy_ref, tx=tx)
         if policy is None:
             raise ApprovalRefused(Refusal.POLICY_UNKNOWN)
-        if (presentation is PresentationKind.TASK) != (presentation_ref is not None):
-            raise ApprovalRefused(Refusal.PRESENTATION_MISMATCH)
-        if presentation is PresentationKind.TASK and self._task_answers is None:
-            raise ApprovalRefused(Refusal.PRESENTATION_UNSUPPORTED)
-        approvers = await self._eligible(policy, request, requested_by, presentation, tx=tx)
+        approvers = await self._eligible(policy, request, requested_by, tx=tx)
         if not approvers:
             raise ApprovalRefused(Refusal.NO_ELIGIBLE_APPROVER)
 
@@ -302,21 +288,20 @@ class Approvals:
         expires_at = ends if expires_at is None else min(ends, expires_at)
         sending: list[tuple[Approver, str]] = []
         links: list[ApprovalLink] = []
-        if presentation is PresentationKind.LINK:
-            for approver in approvers:
-                token, verifier = new_link_token()
-                sending.append((approver, token))
-                links.append(
-                    ApprovalLink(
-                        link_id=str(uuid.uuid4()),
-                        approval_id=approval_id,
-                        candidate_subject=approver.subject,
-                        request_sha256=digest,
-                        verifier_sha256=verifier,
-                        created_at=now,
-                        lifetime=LinkLifetime(expires_at=expires_at, revoked_at=None, used_at=None),
-                    )
+        for approver in approvers:
+            token, verifier = new_link_token()
+            sending.append((approver, token))
+            links.append(
+                ApprovalLink(
+                    link_id=str(uuid.uuid4()),
+                    approval_id=approval_id,
+                    candidate_subject=approver.subject,
+                    request_sha256=digest,
+                    verifier_sha256=verifier,
+                    created_at=now,
+                    lifetime=LinkLifetime(expires_at=expires_at, revoked_at=None, used_at=None),
                 )
+            )
         approval = Approval(
             approval_id=approval_id,
             request_sha256=digest,
@@ -334,11 +319,11 @@ class Approvals:
                 for a in approvers
             ),
             decided_by=None,
-            presentation_kind=presentation,
-            presentation_ref=presentation_ref,
+            presentation_kind=PresentationKind.LINK,
+            presentation_ref=None,
             task_answer_ref=None,
             state=ApprovalState.PENDING,
-            delivery_status=DeliveryStatus.PENDING if links else DeliveryStatus.NOT_REQUIRED,
+            delivery_status=DeliveryStatus.PENDING,
             created_at=now,
             expires_at=expires_at,
             decided_at=None,
@@ -385,23 +370,19 @@ class Approvals:
         policy: ActionPolicy,
         request: Mapping[str, Any],
         requested_by: str,
-        presentation: PresentationKind,
         *,
         tx: TransactionManager | None = None,
     ) -> list[Approver]:
         """The directory's approvers in the policy's scopes, one per subject,
-        without the requester unless the policy allows it. A link presentation
-        needs each candidate's contact, where its link goes; a task
-        presentation needs each candidate's principal, to match the answer's."""
+        without the requester unless the policy allows it. Each candidate needs
+        a contact, where their link goes."""
         eligible: dict[str, Approver] = {}
         for approver in await self._approvers.candidates(policy, request, tx=tx):
             if approver.scope not in policy.approver_scopes:
                 continue
             if _is_requester(approver, requested_by) and not policy.allow_requester_approval:
                 continue
-            if presentation is PresentationKind.LINK and approver.contact is None:
-                continue
-            if presentation is PresentationKind.TASK and approver.principal_did is None:
+            if approver.contact is None:
                 continue
             eligible.setdefault(approver.subject, approver)
         return list(eligible.values())
@@ -505,31 +486,15 @@ class Approvals:
         self,
         approval: Approval | None,
         link_token: str | None,
-        task_answer_ref: str | None,
-        subject: str | None,
         *,
-        deciding: bool,
         tx: TransactionManager | None = None,
-    ) -> tuple[Approval, Candidate, str | None]:
-        """Check the call arrives through the approval's own presentation, and
-        find the candidate it is for. A link is personal: it is for the
-        candidate it was sent to. A task presentation names its candidate with
-        `subject`, and carries its task answer when deciding. Return the
-        approval, the candidate and the link used, if any."""
+    ) -> tuple[Approval, Candidate, str]:
+        """Check the call arrives through the approval's own link, and find
+        the candidate it is for. A link is personal: it is for the candidate it
+        was sent to. Return the approval, the candidate and the link used."""
         if approval is None:
             raise ApprovalRefused(Refusal.NOT_FOUND)
-        if approval.presentation_kind is PresentationKind.TASK:
-            if (
-                link_token is not None
-                or subject is None
-                or deciding != (task_answer_ref is not None)
-            ):
-                raise ApprovalRefused(Refusal.PRESENTATION_MISMATCH)
-            candidate = approval.candidate(subject)
-            if candidate is None:
-                raise ApprovalRefused(Refusal.APPROVER_MISMATCH)
-            return approval, candidate, None
-        if task_answer_ref is not None or subject is not None or link_token is None:
+        if link_token is None:
             raise ApprovalRefused(Refusal.PRESENTATION_MISMATCH)
         link = await self._usable_link(link_token, tx=tx)
         if (
@@ -628,19 +593,14 @@ class Approvals:
         assurance: Assurance,
         *,
         link_token: str | None = None,
-        task_answer_ref: str | None = None,
-        subject: str | None = None,
     ) -> Mapping[str, Any]:
         """Start one candidate's authenticator ceremony for one decision.
-        Consumes nothing. A task presentation names its candidate with `subject`
-        and binds the task answer the decision will carry."""
+        Consumes nothing."""
         approval, candidate, _ = await self._presented(
-            await self._store.get(approval_id), link_token, task_answer_ref, subject, deciding=True
+            await self._store.get(approval_id), link_token
         )
         self._check_pending(approval)
-        return await self._challenge(
-            approval, candidate, decision.purpose, assurance, task_answer_ref
-        )
+        return await self._challenge(approval, candidate, decision.purpose, assurance)
 
     async def _challenge(
         self,
@@ -648,11 +608,10 @@ class Approvals:
         candidate: Candidate,
         purpose: Purpose,
         assurance: Assurance,
-        task_answer_ref: str | None,
     ) -> Mapping[str, Any]:
         authenticator = await self._authenticator(approval, candidate, assurance)
         try:
-            return await authenticator.challenge(approval, candidate, purpose, task_answer_ref)
+            return await authenticator.challenge(approval, candidate, purpose, None)
         except AuthenticationFailed as exc:
             raise ApprovalRefused(Refusal.AUTHENTICATION_FAILED) from exc
 
@@ -663,14 +622,11 @@ class Approvals:
         purpose: Purpose,
         assurance: Assurance,
         proof: Mapping[str, Any],
-        task_answer_ref: str | None,
     ) -> DecidedBy:
         """The authenticator's evidence that this candidate made this proof."""
         authenticator = await self._authenticator(approval, candidate, assurance)
         try:
-            evidence = await authenticator.verify(
-                approval, candidate, purpose, proof, task_answer_ref
-            )
+            evidence = await authenticator.verify(approval, candidate, purpose, proof, None)
         except AuthenticationFailed as exc:
             raise ApprovalRefused(Refusal.AUTHENTICATION_FAILED) from exc
         if evidence.assurance is not authenticator.assurance:
@@ -684,46 +640,19 @@ class Approvals:
             evidence_ref=evidence.evidence_ref,
         )
 
-    async def _verify_task_answer(
-        self, approval: Approval, candidate: Candidate, decision: Decision, task_answer_ref: str
-    ) -> None:
-        """The app verified this answer for this approval and decision, and it
-        was given by the principal this candidate stands for."""
-        if self._task_answers is None:
-            raise ApprovalRefused(Refusal.PRESENTATION_UNSUPPORTED)
-        try:
-            answer = await self._task_answers.verify(approval, decision, task_answer_ref)
-        except TaskAnswerRejected as exc:
-            raise ApprovalRefused(Refusal.TASK_ANSWER_UNVERIFIED) from exc
-        if (
-            answer.task_answer_ref,
-            answer.approval_id,
-            answer.decision,
-            answer.request_sha256,
-            answer.answered_by,
-        ) != (
-            task_answer_ref,
-            approval.approval_id,
-            decision,
-            approval.request_sha256,
-            candidate.principal_did,
-        ):
-            raise ApprovalRefused(Refusal.TASK_ANSWER_UNVERIFIED)
-
     async def view_challenge(
         self,
         approval_id: str,
         assurance: Assurance,
         *,
         link_token: str | None = None,
-        subject: str | None = None,
     ) -> Mapping[str, Any]:
         """Start the ceremony that shows a candidate the request. Consumes nothing."""
         approval, candidate, _ = await self._presented(
-            await self._store.get(approval_id), link_token, None, subject, deciding=False
+            await self._store.get(approval_id), link_token
         )
         self._check_pending(approval)
-        return await self._challenge(approval, candidate, Purpose.VIEW, assurance, None)
+        return await self._challenge(approval, candidate, Purpose.VIEW, assurance)
 
     async def view(
         self,
@@ -732,15 +661,14 @@ class Approvals:
         proof: Mapping[str, Any],
         *,
         link_token: str | None = None,
-        subject: str | None = None,
     ) -> LinkedApproval:
         """The request, for a candidate once authenticated. A view proof
         consumes nothing and cannot decide."""
         approval, candidate, _ = await self._presented(
-            await self._store.get(approval_id), link_token, None, subject, deciding=False
+            await self._store.get(approval_id), link_token
         )
         self._check_pending(approval)
-        await self._verified(approval, candidate, Purpose.VIEW, assurance, proof, None)
+        await self._verified(approval, candidate, Purpose.VIEW, assurance, proof)
         return LinkedApproval(
             approval=_seen_by(approval, candidate), request=await self._request(approval)
         )
@@ -753,17 +681,12 @@ class Approvals:
         proof: Mapping[str, Any],
         *,
         link_token: str | None = None,
-        task_answer_ref: str | None = None,
-        subject: str | None = None,
         tx: TransactionManager | None = None,
         fence: ApprovalDecisionFence | None = None,
     ) -> Approval:
         """Record one candidate's verified decision; the first decision is the
         only one. A link presentation uses its link and revokes every other
-        candidate's. A task presentation names its candidate with `subject` and
-        needs both the app's verification of its task answer, given by that
-        candidate's principal, and the authenticator proof bound to that
-        answer; until both verify the approval stays pending.
+        candidate's.
 
         An optional fence prepares the caller's complete authority after fresh
         assertion verification and before B2 locks, then checks it after the
@@ -773,19 +696,10 @@ class Approvals:
         the fresh assertion stays spent.
         """
         approval, candidate, link_id = await self._presented(
-            await self._store.get(approval_id),
-            link_token,
-            task_answer_ref,
-            subject,
-            deciding=True,
-            tx=tx,
+            await self._store.get(approval_id), link_token, tx=tx
         )
         self._check_pending(approval)
-        if task_answer_ref is not None:
-            await self._verify_task_answer(approval, candidate, decision, task_answer_ref)
-        decided_by = await self._verified(
-            approval, candidate, decision.purpose, assurance, proof, task_answer_ref
-        )
+        decided_by = await self._verified(approval, candidate, decision.purpose, assurance, proof)
 
         async with AsyncExitStack() as stack:
             effect_tx = tx
@@ -819,9 +733,7 @@ class Approvals:
                 ApprovalState.APPROVED if decision is Decision.APPROVE else ApprovalState.REJECTED
             )
             try:
-                decided = await locked.set_decision(
-                    state, decided_by, task_answer_ref, link_id, now
-                )
+                decided = await locked.set_decision(state, decided_by, None, link_id, now)
             except LinkAlreadyUsed as exc:
                 raise ApprovalRefused(Refusal.LINK_UNAVAILABLE) from exc
             await self._emit(

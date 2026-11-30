@@ -100,10 +100,11 @@ fail closed if a bound or error prevents completion. Private-team metadata,
 member lookup, certificate lists and revocations still require read authority;
 the narrow status route exposes no members, aliases, addresses or history.
 Do not reuse an app-targeted signature against AWID or ask for a member's key.
-The [Library verifier](../naapp/library/src/library/auth.py) demonstrates both
-paths, with [real-registry status tests](../naapp/library/tests/test_certificate_status.py)
-and [token cache tests](../naapp/library/tests/test_awid_team_cache.py). This is
-reference source, not a claim about any separately deployed app's version.
+The shared [team-auth verifier](../naapp-lib/src/aweb_naapp/runtime/team_auth.py)
+implements both paths, and its [tests](../naapp-lib/tests/runtime/test_awid_team_cache.py)
+run the status path and the token history path, with their caches, against real
+AWID routes. This is reference source, not a claim about any separately deployed
+app's version.
 
 Use every positive and negative case in the
 [team-auth v2 vectors](vectors/team-auth-envelope-v2.json), including wrong

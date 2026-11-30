@@ -34,6 +34,7 @@ Errors fail closed:
 from __future__ import annotations
 
 import json
+import logging
 import re
 import time
 from collections.abc import Callable
@@ -60,11 +61,17 @@ from aweb_naapp.runtime.team_server import (
     TeamServerUnreachable,
 )
 
+logger = logging.getLogger(__name__)
+
 HOOK_BINDING_REQUIRED = "hook_binding_required"
 HOOK_KEY_PURPOSES = frozenset({"hook-event", "hook-delivery"})
 STATES = ("pending", "active", "revoked", "superseded")
 ENDED_BY = ("owner_act", "uninstall", "generation")
 REQUEST_TIMEOUT_SECONDS = 5.0
+# The failures whose traceback runs down to the step that was still waiting.
+# Every other failure is logged by its code alone, so no part of an answer
+# reaches the log.
+_WAITED = frozenset({"timeout", "server_unreachable"})
 # Far more than any resolution answer holds; a server sending more is not read.
 MAX_ANSWER_BYTES = 4 << 20
 
@@ -298,6 +305,35 @@ class HookResolver:
         )
 
     async def _read(
+        self,
+        team_id: str,
+        selection: tuple[Any, ...],
+        path: str,
+        *,
+        signer: AppCredentialSigner | None,
+        parse: Callable[[dict[str, Any]], tuple[Any, ...]],
+    ) -> Resolution[Any]:
+        started = time.monotonic()
+        try:
+            return await self._resolve(team_id, selection, path, signer=signer, parse=parse)
+        except HookTeamServerNotAllowed:
+            # The reach already logged the egress refusal.
+            raise
+        except (HookBindingRequired, HookResolutionUnavailable) as failed:
+            code = (
+                HOOK_BINDING_REQUIRED if isinstance(failed, HookBindingRequired) else failed.code
+            )
+            logger.warning(
+                "Hook read %s for team %s failed after %.2f s: %s",
+                path,
+                team_id,
+                time.monotonic() - started,
+                code,
+                exc_info=code in _WAITED,
+            )
+            raise
+
+    async def _resolve(
         self,
         team_id: str,
         selection: tuple[Any, ...],

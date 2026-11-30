@@ -59,10 +59,12 @@ from awid.team_ids import parse_team_id
 from awid.team_key_acts import (
     TEAM_KEY_UNVERIFIED_DETAIL,
     MemoryTeamKeyPins,
+    TeamKeyActError,
     TeamKeyMemo,
     TeamKeyPinStore,
     TeamKeyUnverified,
     pinned_team_key,
+    verify_team_key_change,
 )
 from awid.utc_timestamps import parse_zoned_timestamp
 from fastapi import HTTPException, Request
@@ -312,36 +314,75 @@ class AWIDTeamCache:
         )
         self._enforce_team_key_pins = enforce_team_key_pins
 
-    async def _pinned_team_key(self, team_id: str, served_key: str) -> str:
+    async def _fetch_key_act(self, team_id: str) -> Any:
+        """The namespace controller's latest act naming the team's current key,
+        read anonymously; None when the registry names no such act. 503 when
+        the registry cannot answer."""
+        domain, team_name = parse_team_id(team_id)
+        url = f"{self.registry_url}/v1/namespaces/{domain}/teams/{team_name}/key-act"
+        try:
+            async with self._client() as client:
+                response = await client.get(url, headers=self._read_headers(url))
+        except httpx.HTTPError as exc:
+            raise refusal(503, "registry_unavailable", "The AWID registry is unavailable") from exc
+        if response.status_code == 404:
+            return None
+        if response.status_code >= 400:
+            logger.warning(
+                "AWID team key act read for %s answered %s", team_id, response.status_code
+            )
+            raise refusal(503, "registry_unavailable", "The AWID registry is unavailable")
+        try:
+            return response.json()
+        except ValueError:
+            return None
+
+    async def _verify_first_sight(self, team_id: str, served_key: str, record: Any) -> None:
+        """A team this app has never pinned is pinned only under the key the
+        namespace controller that DNS names signed: ``record``, its latest key
+        act, must name ``served_key`` and verify against that controller. While
+        enforcing, 401 team_key_unverified; before, the failure is logged as
+        ``team_key_first_sight_unverified`` and the served key is pinned."""
+        domain, team_name = parse_team_id(team_id)
+        try:
+            if record is None:
+                raise TeamKeyActError("no_act")
+            await verify_team_key_change(
+                record,
+                domain=domain,
+                name=team_name,
+                team_did_key=served_key,
+                pinned_at=None,
+                resolver=self._txt_resolver,
+            )
+        except TeamKeyActError as exc:
+            logger.warning(
+                "team_key_first_sight_unverified team=%s served=%s reason=%s enforced=%s",
+                team_id,
+                served_key,
+                exc.reason,
+                "true" if self._enforce_team_key_pins else "false",
+            )
+            if self._enforce_team_key_pins:
+                raise refusal(
+                    401, _TEAM_KEY_UNVERIFIED_CODE, _TEAM_KEY_UNVERIFIED_MESSAGE
+                ) from None
+
+    async def _pinned_team_key(self, team_id: str, served_key: str, *, key_act: Any = None) -> str:
         """``served_key`` held to the team's pin (awid.team_key_acts); while
         enforcing, 401 team_key_unverified when no namespace-controller act
-        establishes it. A served key answered within the memo window
-        (awid TeamKeyMemo) reads nothing."""
+        establishes it, including at the team's first sight. A served key
+        answered within the memo window (awid TeamKeyMemo) reads nothing.
+        ``key_act`` is the team's key act when the caller has just read it."""
         remembered = self._team_key_memo.get(team_id, served_key)
         if remembered is not None:
             return remembered
-        domain, team_name = parse_team_id(team_id)
+        if await self._team_key_pins.pin(team_id) is None:
+            record = key_act if key_act is not None else await self._fetch_key_act(team_id)
+            await self._verify_first_sight(team_id, served_key, record)
 
         async def fetch_act() -> Any:
-            url = f"{self.registry_url}/v1/namespaces/{domain}/teams/{team_name}/key-act"
-            try:
-                async with self._client() as client:
-                    response = await client.get(url, headers=self._read_headers(url))
-            except httpx.HTTPError as exc:
-                raise refusal(
-                    503, "registry_unavailable", "The AWID registry is unavailable"
-                ) from exc
-            if response.status_code == 404:
-                return None
-            if response.status_code >= 400:
-                logger.warning(
-                    "AWID team key act read for %s answered %s", team_id, response.status_code
-                )
-                raise refusal(503, "registry_unavailable", "The AWID registry is unavailable")
-            try:
-                return response.json()
-            except ValueError:
-                return None
+            return await self._fetch_key_act(team_id)
 
         try:
             key = await pinned_team_key(
@@ -424,8 +465,10 @@ class AWIDTeamCache:
         return proof
 
     async def get(self, team_id: str, certificate_id: str | None = None) -> CachedTeamFacts:
-        if certificate_id and not self._reads_team_history(team_id):
-            return await self._get_certificate_status(team_id, certificate_id)
+        if not self._reads_team_history(team_id):
+            if certificate_id:
+                return await self._get_certificate_status(team_id, certificate_id)
+            return await self._get_team_key(team_id)
         now = time.monotonic_ns()
         cached = self._cache.get(team_id)
         if (
@@ -484,31 +527,41 @@ class AWIDTeamCache:
                 self._unknown_refresh_at.pop(team_id, None)
             return facts
 
+    async def _get_team_key(self, team_id: str) -> CachedTeamFacts:
+        """The team's key with no certificate history, for a cache that reads
+        none: from the team's key act (``current_team_did_key``). 401
+        unknown_team when no controller act names a current key."""
+        now = time.monotonic_ns()
+        cached = self._cache.get(team_id)
+        if cached is not None and cached.expires_at > now:
+            return cached
+        team_did_key = await self.current_team_did_key(team_id)
+        if team_did_key is None:
+            raise refusal(401, "unknown_team", "The team is not registered in AWID")
+        facts = CachedTeamFacts(
+            team_did_key=team_did_key,
+            published_certificate_ids=frozenset(),
+            revoked_certificate_ids=frozenset(),
+            fetched_at=now,
+            expires_at=now + seconds_to_ns(self.ttl_seconds),
+        )
+        self._cache[team_id] = facts
+        return facts
+
     async def current_team_did_key(self, team_id: str) -> str | None:
-        """The team's current controller key, read fresh (never cached), with
-        the team's read authentication; None for a team AWID does not know.
-        403 team_private_unreadable or 503 when AWID cannot answer."""
-        domain, team_name = parse_team_id(team_id)
-        team_url = f"{self.registry_url}/v1/namespaces/{domain}/teams/{team_name}"
-        try:
-            async with self._client() as client:
-                response = await client.get(team_url, headers=self._read_headers(team_url))
-        except httpx.HTTPError as exc:
-            raise refusal(503, "registry_unavailable", "The AWID registry is unavailable") from exc
-        _raise_if_private_team_unreadable(response, team_id)
-        if response.status_code == 404:
+        """The team's current key, read fresh (never cached) from its anonymous
+        key act and held to its pin, with no registry credential; None for a
+        team AWID does not know or whose current key no controller act names.
+        503 when AWID cannot answer."""
+        record = await self._fetch_key_act(team_id)
+        if record is None:
             return None
-        if response.status_code >= 400:
-            raise refusal(503, "registry_unavailable", "The AWID registry is unavailable")
-        try:
-            team_did_key = str(response.json().get("team_did_key") or "").strip()
-        except (ValueError, AttributeError) as exc:
-            raise refusal(503, "registry_unavailable", "The AWID registry is unavailable") from exc
-        if not team_did_key:
+        team_did_key = record.get("team_did_key") if isinstance(record, dict) else None
+        if not isinstance(team_did_key, str) or not team_did_key.strip():
             raise refusal(
-                503, "registry_response_incomplete", "The AWID team response has no team key"
+                503, "registry_response_incomplete", "The AWID team key act has no team key"
             )
-        return await self._pinned_team_key(team_id, team_did_key)
+        return await self._pinned_team_key(team_id, team_did_key.strip(), key_act=record)
 
     async def check_member_credentials(self) -> None:
         """Read each configured member credential's team with that credential,

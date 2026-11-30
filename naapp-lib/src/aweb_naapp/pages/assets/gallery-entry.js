@@ -70,7 +70,6 @@ const host = {
       : configuration.asset_origin) +
     "/" +
     (asset_id === "property-tour" ? "property-tour" : "property-illustration"),
-  health: async () => configuration.health,
   refresh: readPage,
   read: async (request) => {
     const params = new URLSearchParams(query);

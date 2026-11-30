@@ -119,6 +119,12 @@ for (const vector of vectors.cases.filter((c) => c.render)) {
         page.locator("#page svg,#page object,#page iframe"),
       ).toHaveCount(0);
     }
+    if (vector.render === "unknown_widget_fallback") {
+      const widget = vector.input.patch[0].value;
+      const box = page.locator(`[data-widget="${widget.id}"]`);
+      await expect(box).toHaveClass(/\bwidget-unknown\b/);
+      await expect(box).toContainText(widget.fallback);
+    }
     if (vector.render === "bidi_isolated") {
       const value = page.locator('[data-widget="items"] tbody bdi').first();
       await expect(value).toContainText(vector.input.patch[0].value);

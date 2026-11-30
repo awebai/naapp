@@ -10,7 +10,6 @@ import ssl
 import subprocess
 import tempfile
 import threading
-from datetime import UTC, datetime, timedelta
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.resources import files
@@ -140,7 +139,6 @@ def additions(page: dict) -> None:
                     "caption": "Playback starts only when you choose.",
                 },
             },
-            {"id": "agent-health", "type": "agent_presence", "props": {"subject": "agent-fixture"}},
             {
                 "id": "app-console",
                 "type": "link_out",
@@ -186,15 +184,6 @@ def json_response(
 
 def host_get(handler: BaseHTTPRequestHandler, asset_origin: str, case: str = "") -> None:
     cookie, state = session(handler)
-    now = datetime.now(UTC)
-    health = {
-        "subject": "agent-fixture",
-        "reachable": "yes",
-        "observed_at": (now - timedelta(seconds=25)).isoformat(),
-        "valid_until": (now + timedelta(minutes=5)).isoformat(),
-    }
-    if case == "health-expiring":
-        health["valid_until"] = (now + timedelta(seconds=1)).isoformat()
     configuration = {
         "csrf_token": state["csrf"] if case != "no-csrf" else "",
         "asset_origin": asset_origin,
@@ -206,7 +195,6 @@ def host_get(handler: BaseHTTPRequestHandler, asset_origin: str, case: str = "")
             "answer-price",
             "answer-bundle",
         ],
-        "health": health,
         "form_values": state.get("form_values", {}),
     }
     json_response(handler, configuration, cookie=cookie)

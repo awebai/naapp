@@ -105,9 +105,6 @@ test("media uses only the separate app asset origin and video has explicit playb
   const video = page.locator('[data-widget="property-video"] video');
   await expect(video).toHaveAttribute("controls", "");
   await expect(video).not.toHaveAttribute("autoplay");
-  await expect(page.locator('[data-widget="agent-health"]')).toContainText(
-    "Reported",
-  );
   await page.getByRole("link", { name: "Open app console" }).click();
   await expect(page.getByRole("dialog").getByRole("heading")).toHaveText(
     "app.example",
@@ -162,9 +159,7 @@ test("missing CSRF blocks dispatch and the real fixture host rejects a headerles
   expect(response.status()).toBe(403);
 });
 
-test("foreign media is refused before a network request and health loses a positive claim at expiry", async ({
-  page,
-}) => {
+test("foreign media is refused before a network request", async ({ page }) => {
   const foreign = [];
   page.on("request", (r) => {
     if (r.url().includes("forbidden.example")) foreign.push(r.url());
@@ -174,14 +169,6 @@ test("foreign media is refused before a network request and health loses a posit
     "Media unavailable",
   );
   expect(foreign).toEqual([]);
-  await page.goto("/?case=health-expiring");
-  await expect(page.locator('[data-widget="agent-health"]')).toContainText(
-    "Ready",
-  );
-  await expect(page.locator('[data-widget="agent-health"]')).toContainText(
-    "Unknown",
-    { timeout: 5000 },
-  );
 });
 
 test("file form fields resolve to attachment IDs before the typed form is invoked", async ({

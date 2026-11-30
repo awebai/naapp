@@ -8892,49 +8892,6 @@ function renderMedia(box, w, host) {
     }
   };
 }
-function renderPresence(box, w, host) {
-  const subject = element("p", w.props.subject, "widget-label"), status = chrome("p", "Unknown"), age = chrome("p", null, "field-description");
-  box.append(subject, status, age);
-  let disposed = false, timer;
-  Promise.resolve().then(() => host.health?.(w.props.subject)).then((evidence) => {
-    if (disposed) return;
-    function display() {
-      const observed = Date.parse(evidence?.observed_at), until = Date.parse(evidence?.valid_until), now = Date.now();
-      const valid = evidence?.subject === w.props.subject && Number.isFinite(observed) && Number.isFinite(until) && observed <= now + 3e4 && observed < until && until - observed <= 9e5 && until > now;
-      if (!valid) {
-        status.textContent = "Unknown";
-        age.textContent = Number.isFinite(observed) ? `Reported ${new Intl.DateTimeFormat("en", { dateStyle: "medium", timeStyle: "short", timeZone: host.timeZone }).format(observed)}` : "No current host report";
-        return;
-      }
-      const states = {
-        yes: "Ready",
-        degraded: "Unknown",
-        no: "Offline",
-        unknown: "Unknown"
-      };
-      status.textContent = states[evidence.reachable] || states.unknown;
-      for (const text3 of [
-        evidence.reason?.text && ` \xB7 ${evidence.reason.text}`,
-        evidence.fixing?.text && ` ${evidence.fixing.text}`
-      ]) {
-        if (!text3) continue;
-        const report = element("span", text3);
-        report.lang = box.closest("[lang]")?.lang || "en";
-        status.append(report);
-      }
-      const seconds = Math.max(0, Math.floor((now - observed) / 1e3));
-      age.textContent = `Reported ${seconds < 60 ? "less than a minute ago" : `${Math.floor(seconds / 60)} minutes ago`}`;
-    }
-    display();
-    timer = setInterval(display, 1e3);
-  }).catch(() => {
-    if (!disposed) age.textContent = "No current host report";
-  });
-  return () => {
-    disposed = true;
-    clearInterval(timer);
-  };
-}
 
 // collections.mjs
 function selectRecords(records, bind) {
@@ -9483,7 +9440,6 @@ var known = /* @__PURE__ */ new Set([
   "file_drop",
   "image",
   "video",
-  "agent_presence",
   "link_out",
   ...collectionTypes
 ]);
@@ -9701,8 +9657,6 @@ function createPageRenderer({
       else if (w.type === "file_drop") actions.fileDrop(box, w);
       else if (w.type === "image" || w.type === "video")
         cleanup = renderMedia(box, w, host);
-      else if (w.type === "agent_presence")
-        cleanup = renderPresence(box, w, host);
       else if (w.type === "link_out") {
         try {
           const pinned = new URL(host.appOrigin);

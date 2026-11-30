@@ -37,9 +37,41 @@ def graph_secret(**overrides):
     )
 
 
+def test_mailbox_is_read_only_by_default():
+    items = mailbox_changes(
+        graph_secret(),
+        mailbox=MAILBOX,
+        mailbox_address=SENDER,
+        vault_agents=[BOB.did_aw],
+        approver=ALICE.did_aw,
+    )
+    validate_change(change_set(drafter=by_member(CAROL), changes=items))
+    assert {item["ref"] for item in items if item["kind"] == "operation"} == {
+        "list-messages", "get-message",
+    }
+    messages = f"/v1.0/users/{MAILBOX}/messages"
+    assert {
+        (item["after"]["host"], item["after"]["path"], tuple(item["after"]["methods"]))
+        for item in items if item["kind"] == "destination"
+    } == {
+        ("login.microsoftonline.com", urlsplit(TOKEN).path, ("POST",)),
+        ("graph.microsoft.com", messages, ("GET",)),
+        ("graph.microsoft.com", messages + "/{message_id}", ("GET",)),
+    }
+    [policy] = [item["after"] for item in items if item["kind"] == "policy"]
+    [grant] = [item["after"] for item in items if item["kind"] == "grant"]
+    assert policy["approval"] == "none"
+    assert grant["subject"] == {"principal": BOB.did_aw}
+    assert grant["operations"] == policy["operations"]
+    assert {pin["operation_id"] for pin in grant["operations"]} == {
+        "list-messages", "get-message",
+    }
+
+
 def test_mailbox_is_fixed_and_only_the_selected_vault_agents_get_a_grant():
     items = mailbox_changes(
-        graph_secret(), mailbox=MAILBOX, mailbox_address=SENDER, vault_agents=[BOB.did_aw], approver=ALICE.did_aw
+        graph_secret(), mailbox=MAILBOX, mailbox_address=SENDER, vault_agents=[BOB.did_aw],
+        approver=ALICE.did_aw, include_writes=True,
     )
     validate_change(change_set(drafter=by_member(CAROL), changes=items))
     records = [item["after"] for item in items if item["kind"] == "operation"]
@@ -95,6 +127,7 @@ def test_send_has_one_text_recipient_and_optional_archive_has_a_fixed_folder():
         mailbox=MAILBOX, mailbox_address=SENDER,
         vault_agents=[BOB.did_aw],
         approver=ALICE.did_aw,
+        include_writes=True,
         include_archive=True,
     )
     operations = {
@@ -121,6 +154,25 @@ def test_send_has_one_text_recipient_and_optional_archive_has_a_fixed_folder():
     assert not archive.params_valid({"message_id": "AAMkAA=", "destinationId": "deleteditems"})
 
 
+def test_archive_does_not_add_send_or_reply():
+    items = mailbox_changes(
+        graph_secret(),
+        mailbox=MAILBOX,
+        mailbox_address=SENDER,
+        vault_agents=[BOB.did_aw],
+        approver=ALICE.did_aw,
+        include_archive=True,
+    )
+    assert {item["ref"] for item in items if item["kind"] == "operation"} == {
+        "list-messages", "get-message", "archive-message",
+    }
+    [archive_policy] = [
+        item["after"] for item in items
+        if item["kind"] == "policy" and item["after"]["approval"] == "per_use"
+    ]
+    assert [pin["operation_id"] for pin in archive_policy["operations"]] == ["archive-message"]
+
+
 def test_graph_setup_requires_the_tenant_certificate_configuration():
     with pytest.raises(ValueError):
         mailbox_changes(
@@ -133,7 +185,8 @@ def test_graph_setup_requires_the_tenant_certificate_configuration():
 
 def test_mailbox_reply_sends_one_explicit_recipient_and_threads_the_message():
     items = mailbox_changes(
-        graph_secret(), mailbox=MAILBOX, mailbox_address=SENDER, vault_agents=[BOB.did_aw], approver=ALICE.did_aw,
+        graph_secret(), mailbox=MAILBOX, mailbox_address=SENDER, vault_agents=[BOB.did_aw],
+        approver=ALICE.did_aw, include_writes=True,
     )
     [body] = [item["after"] for item in items if item["kind"] == "operation" and item["ref"] == "reply"]
     operation = OperationTemplate.from_after(body)

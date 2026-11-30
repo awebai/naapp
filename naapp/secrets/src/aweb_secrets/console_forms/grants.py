@@ -33,7 +33,8 @@ _FIELDS = {
     "reason",
 }
 _GRAPH_FIELDS = {
-    "secret_ref", "mailbox", "mailbox_address", "vault_agents", "include_archive", "reason",
+    "secret_ref", "mailbox", "mailbox_address", "vault_agents",
+    "include_writes", "include_archive", "reason",
 }
 
 
@@ -261,7 +262,7 @@ def _graph_form(installation_id: str) -> str:
     return (
         "<h1>Grant access to a Microsoft 365 mailbox</h1>"
         "<p>Choose an active Graph certificate secret with no prior grants. "
-        "This setup grants mailbox access to the listed vault-team identities. "
+        "This setup grants read-only mailbox access to the listed vault-team identities by default. "
         "Later grants require a separate owner confirmation. "
         "You approve each send, reply and archive with your passkey.</p>"
         f'<form id="graph-mailbox" class="form" method="post" data-installation="{installation}" '
@@ -274,6 +275,7 @@ def _graph_form(installation_id: str) -> str:
         )
         + '<p><label for="graph-vault-agents">Vault member DIDs, one per line</label><br>'
         '<textarea id="graph-vault-agents" name="vault_agents" rows="4" required></textarea></p>'
+        '<p><label><input type="checkbox" name="include_writes"> Allow sending and replying</label></p>'
         '<p><label><input type="checkbox" name="include_archive"> Allow moving to Archive</label></p>'
         "<p>Archive requires Exchange mailbox-scoped Mail.ReadWrite permission.</p>"
         '<p><label for="graph-reason">Reason for this change (optional)</label><br>'
@@ -328,11 +330,11 @@ def grant_forms_router(*, changes: ConsoleChanges) -> APIRouter:
                 if owner is None:
                     raise HTTPException(403, "owner_required")
                 if graph:
-                    if (
-                        not isinstance(body["vault_agents"], list)
-                        or type(body["include_archive"]) is not bool
-                    ):
+                    if not isinstance(body["vault_agents"], list):
                         raise _invalid("vault_agents")
+                    for field in ("include_writes", "include_archive"):
+                        if type(body[field]) is not bool:
+                            raise _invalid(field)
                     try:
                         items = mailbox_changes(
                             stored.record,
@@ -340,6 +342,7 @@ def grant_forms_router(*, changes: ConsoleChanges) -> APIRouter:
                             mailbox_address=_text(body, "mailbox_address"),
                             vault_agents=body["vault_agents"],
                             approver=owner.principal_did,
+                            include_writes=body["include_writes"],
                             include_archive=body["include_archive"],
                         )
                     except ValueError:

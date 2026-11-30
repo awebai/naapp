@@ -460,7 +460,7 @@ def test_health_accepts_public_deployment_identity(
     )
 
     assert render_ops.verify_health(
-        "https://library.example/health", expected_commit=_SHA_A
+        "https://library.example/health", expected_commit=_SHA_A, expected_service_id="srv-abc123"
     ) == payload
 
 
@@ -1435,10 +1435,12 @@ def test_health_client_proof_requires_same_path_red_then_green(
         url: str,
         *,
         expected_commit: str,
+        expected_service_id: str,
         allow_legacy_missing_build: bool,
         user_agent: str,
         evidence,
     ):
+        assert expected_service_id == config.service_id
         calls.append((url, user_agent, expected_commit, allow_legacy_missing_build))
         evidence.record(
             {
@@ -2975,3 +2977,137 @@ def test_a_repository_move_without_its_confirmation_changes_nothing(
     with pytest.raises(render_ops.OpsError, match="repository move refused"):
         command(args)
     assert client.posts == []
+
+
+def _serve_health(monkeypatch: pytest.MonkeyPatch, payload: dict) -> str:
+    url = "https://library.example/health"
+
+    class Response:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def geturl(self) -> str:
+            return url
+
+        def read(self, *args) -> bytes:
+            return json.dumps(payload).encode()
+
+    monkeypatch.setattr(
+        render_ops, "open_health_url", lambda url, timeout, user_agent: Response()
+    )
+    return url
+
+
+_DETAILS_MARKER = "details-marker-91c4"
+
+
+def _documented_health(**changes: object) -> dict:
+    """Library's /health as the runtime serves it: identity, checks and details."""
+    payload = {
+        "status": "ok",
+        "service": "library",
+        "build": {"git_sha": _SHA_A},
+        "checks": {"database": "ok", "outbox": "ok"},
+        "details": {"outbox": {"pending": 0, "note": _DETAILS_MARKER}},
+    }
+    payload.update(changes)
+    return payload
+
+
+def test_health_accepts_the_runtimes_checks_and_details(monkeypatch: pytest.MonkeyPatch) -> None:
+    url = _serve_health(monkeypatch, _documented_health())
+    payload = render_ops.verify_health(url, expected_commit=_SHA_A)
+    assert payload["build"] == {"git_sha": _SHA_A}
+
+
+@pytest.mark.parametrize(
+    "checks",
+    [
+        {"database": "ok", "outbox": "error"},
+        {"database": "OK"},
+        {"database": True},
+        ["database"],
+        "ok",
+    ],
+)
+def test_health_refuses_checks_that_are_not_all_ok(monkeypatch: pytest.MonkeyPatch, checks: object) -> None:
+    url = _serve_health(monkeypatch, _documented_health(checks=checks))
+    with pytest.raises(render_ops.OpsError, match="checks") as raised:
+        render_ops.verify_health(url, expected_commit=_SHA_A)
+    assert _DETAILS_MARKER not in str(raised.value)
+
+
+def test_health_still_refuses_a_key_outside_the_documented_shape(monkeypatch: pytest.MonkeyPatch) -> None:
+    url = _serve_health(monkeypatch, _documented_health(debug={"x": 1}))
+    with pytest.raises(render_ops.OpsError, match="unexpected Library health payload"):
+        render_ops.verify_health(url, expected_commit=_SHA_A)
+
+
+@pytest.mark.parametrize(
+    ("changes", "error"),
+    [
+        ({"status": "degraded"}, render_ops.OpsError),
+        ({"service": "folio"}, render_ops.OpsError),
+        ({"build": {"git_sha": "b" * 40}}, render_ops.TransientHealthError),
+    ],
+)
+def test_health_with_checks_still_refuses_a_wrong_status_service_or_build(
+    monkeypatch: pytest.MonkeyPatch, changes: dict, error: type[Exception]
+) -> None:
+    url = _serve_health(monkeypatch, _documented_health(**changes))
+    with pytest.raises(error) as raised:
+        render_ops.verify_health(url, expected_commit=_SHA_A)
+    assert _DETAILS_MARKER not in str(raised.value)
+
+
+
+def test_health_refuses_a_deployment_of_another_render_service(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Another service running the same commit is not the pinned deploy."""
+    url = _serve_health(monkeypatch, deployment_health_payload(service_id="srv-other999"))
+    with pytest.raises(render_ops.OpsError, match="another Render service"):
+        render_ops.verify_health(url, expected_commit=_SHA_A, expected_service_id="srv-abc123")
+
+
+def test_health_with_a_deployment_block_needs_the_expected_service(monkeypatch: pytest.MonkeyPatch) -> None:
+    url = _serve_health(monkeypatch, deployment_health_payload())
+    with pytest.raises(render_ops.OpsError, match="no expected service"):
+        render_ops.verify_health(url, expected_commit=_SHA_A)
+
+
+def test_surfaces_compare_identity_and_checks_never_details(
+    monkeypatch: pytest.MonkeyPatch, config: render_ops.ProductionConfig
+) -> None:
+    """The outbox figures in details move between two reads and are never reported."""
+    ages = {f"{config.origin_url}{config.health_path}": 7.0, f"{config.public_url}{config.health_path}": 8.0}
+
+    class Response:
+        status = 200
+
+        def __init__(self, url: str) -> None:
+            self.url = url
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def geturl(self) -> str:
+            return self.url
+
+        def read(self, *args) -> bytes:
+            return json.dumps(_documented_health(
+                details={"outbox": {"oldest_undelivered_age_seconds": ages[self.url]}}
+            )).encode()
+
+    monkeypatch.setattr(render_ops, "open_health_url", lambda url, timeout, user_agent: Response(url))
+    result = render_ops.verify_health_surfaces(config, expected_commit=_SHA_A)
+    assert result["origin"] == result["public"]
+    for payload in result.values():
+        assert "details" not in payload
+        assert payload["checks"] == {"database": "ok", "outbox": "ok"}

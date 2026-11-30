@@ -16,6 +16,7 @@ from typing import Any
 
 import pytest
 from aweb_naapp_testing import Member
+from aweb_naapp_testing.server import coordination_server
 from awid_service.testing import REGISTRY_URL, dns_naming
 from nacl.signing import SigningKey
 
@@ -40,8 +41,20 @@ def member_files(tmp_path: Path, member: Member) -> tuple[Path, Path]:
     return certificate, key
 
 
+@pytest.fixture(params=["", "/api"], ids=["at-origin", "mounted-under-api"])
+async def pilot(request, coordination_registry, test_db_factory, monkeypatch, tmp_path):
+    """The team's server, at its origin or mounted under /api as the pilot's is:
+    its record publishes the mounted base, and its origin is the pilot origin."""
+    async with coordination_server(
+        coordination_registry, test_db_factory, monkeypatch, tmp_path / "pilot",
+        mount=request.param,
+    ) as coordination:
+        yield coordination
+
+
 @pytest.fixture
-async def prepared(coordination, test_db_factory, tmp_path) -> dict[str, Any]:
+async def prepared(pilot, test_db_factory, tmp_path) -> dict[str, Any]:
+    coordination = pilot
     """A private team made by its namespace controller, with Tasks installed
     at its published server, and the Tasks settings the witness runs with."""
     (member,) = team_members("witness", ["wendy"])
@@ -68,7 +81,7 @@ async def prepared(coordination, test_db_factory, tmp_path) -> dict[str, Any]:
     return {
         "settings": settings,
         "argv": [
-            "--registry-url", REGISTRY_URL, "--pilot-origin", coordination.base,
+            "--registry-url", REGISTRY_URL, "--pilot-origin", coordination.server.url,
             "--team-domain", domain, "--team-name", name,
             "--member-certificate", str(certificate), "--member-key", str(key),
         ],
@@ -89,9 +102,9 @@ async def run(coordination, prepared: dict[str, Any], *, controller: SigningKey 
 
 
 async def test_the_witness_passes_a_prepared_private_team_with_no_registry_credential(
-    coordination, prepared
+    pilot, prepared
 ) -> None:
-    status, lines = await run(coordination, prepared)
+    status, lines = await run(pilot, prepared)
 
     assert status == 0, lines
     assert [line.split()[:2] for line in lines] == [
@@ -100,18 +113,18 @@ async def test_the_witness_passes_a_prepared_private_team_with_no_registry_crede
     ]
 
 
-async def test_the_witness_refuses_a_key_act_dns_does_not_name(coordination, prepared) -> None:
-    status, lines = await run(coordination, prepared, controller=SigningKey.generate())
+async def test_the_witness_refuses_a_key_act_dns_does_not_name(pilot, prepared) -> None:
+    status, lines = await run(pilot, prepared, controller=SigningKey.generate())
 
     assert (status, lines) == (1, ["refused key_act team_key_unverified"])
 
 
-async def test_the_witness_needs_the_tasks_service_token_unset(coordination, prepared) -> None:
+async def test_the_witness_needs_the_tasks_service_token_unset(pilot, prepared) -> None:
     settings = prepared["settings"].model_copy(
         update={"awid_service_token": "a-service-token-of-at-least-32-bytes"}
     )
 
-    status, lines = await run(coordination, prepared, settings=settings)
+    status, lines = await run(pilot, prepared, settings=settings)
 
     assert status == 2
     assert lines[0].startswith("error: ")

@@ -199,7 +199,9 @@ async def run(
             server = await runtime.team_server_directory().resolve(team_id, certificate_id)
         except TeamServerUnavailable as exc:
             raise Refused("team_server", exc.code) from None
-        if canonical_server_origin(server.server_url) != canonical_server_origin(args.pilot_origin):
+        # The record's audience is its server's origin; its URL keeps the
+        # path the server is mounted under, as the pilot's /api is.
+        if server.audience != canonical_server_origin(args.pilot_origin):
             raise Refused("team_server", "other_server")
         print(f"ok team_server server={server.server_url}", file=out)
 

@@ -33,20 +33,25 @@ from .test_app import world_fixture as world_fixture
 STANDING_KEY = SigningKey.generate()
 
 
-@pytest.fixture(autouse=True)
-def standing_cutover(monkeypatch, tmp_path):
-    """The registry signs statements with STANDING_KEY, and the app is past the
-    cutover with that key pinned for the registry's origin."""
-    key_file = tmp_path / "registry-standing-key.pem"
-    key_file.write_bytes(
-        b"-----BEGIN ED25519 PRIVATE KEY-----\n"
-        + base64.b64encode(bytes(STANDING_KEY))
-        + b"\n-----END ED25519 PRIVATE KEY-----\n"
-    )
-    monkeypatch.setenv("AWID_STANDING_SIGNING_KEY_FILE", str(key_file))
+def configure_standing(monkeypatch, tmp_path, *, issue: bool = True) -> None:
+    """The app past the cutover, with STANDING_KEY pinned for the registry's
+    origin; the registry signs statements with it only when it ``issue``s."""
+    if issue:
+        key_file = tmp_path / "registry-standing-key.pem"
+        key_file.write_bytes(
+            b"-----BEGIN ED25519 PRIVATE KEY-----\n"
+            + base64.b64encode(bytes(STANDING_KEY))
+            + b"\n-----END ED25519 PRIVATE KEY-----\n"
+        )
+        monkeypatch.setenv("AWID_STANDING_SIGNING_KEY_FILE", str(key_file))
     monkeypatch.setenv("AWID_PUBLIC_ORIGINS", REGISTRY_URL)
     monkeypatch.setenv("AWEB_MEMBER_STANDING", "true")
     monkeypatch.setenv("AWEB_STANDING_KEY_PINS", json.dumps({REGISTRY_URL: did_key(STANDING_KEY)}))
+
+
+@pytest.fixture(autouse=True)
+def standing_cutover(monkeypatch, tmp_path):
+    configure_standing(monkeypatch, tmp_path)
 
 
 @pytest.fixture

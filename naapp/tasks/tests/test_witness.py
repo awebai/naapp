@@ -25,8 +25,17 @@ from aweb_tasks.config import TasksSettings
 
 from .deployment import TEST_APP_ID, served_manifest, write_key_files
 from .test_app import ALL_SCOPES, DOMAIN, NAMESPACE_KEY, ORIGIN, install, team_members
+from .test_member_standing import configure_standing
 from .test_member_standing import coordination_registry as coordination_registry
-from .test_member_standing import standing_cutover as standing_cutover
+
+
+@pytest.fixture(autouse=True)
+def standing_cutover(request, monkeypatch, tmp_path):
+    """Past the cutover; the registry issues standing unless the test is marked
+    ``no_standing_issued``."""
+    configure_standing(
+        monkeypatch, tmp_path, issue=request.node.get_closest_marker("no_standing_issued") is None
+    )
 
 
 def member_files(tmp_path: Path, member: Member) -> tuple[Path, Path]:
@@ -79,6 +88,7 @@ async def prepared(pilot, test_db_factory, tmp_path) -> dict[str, Any]:
     certificate, key = member_files(tmp_path, member)
     name, domain = member.team_id.split(":", 1)
     return {
+        "team_id": member.team_id,
         "settings": settings,
         "argv": [
             "--registry-url", REGISTRY_URL, "--pilot-origin", coordination.server.url,
@@ -86,6 +96,13 @@ async def prepared(pilot, test_db_factory, tmp_path) -> dict[str, Any]:
             "--member-certificate", str(certificate), "--member-key", str(key),
         ],
     }
+
+
+async def stored_events(coordination, prepared: dict[str, Any]) -> list[str]:
+    rows = await coordination.server.db.get_manager("aweb").fetch_all(
+        "SELECT event_type FROM {{tables.app_events}} WHERE team_id = $1", prepared["team_id"]
+    )
+    return [row["event_type"] for row in rows]
 
 
 async def run(coordination, prepared: dict[str, Any], *, controller: SigningKey = NAMESPACE_KEY,
@@ -109,8 +126,21 @@ async def test_the_witness_passes_a_prepared_private_team_with_no_registry_crede
     assert status == 0, lines
     assert [line.split()[:2] for line in lines] == [
         ["ok", "key_act"], ["ok", "certificate"], ["ok", "team_server"], ["ok", "grant"],
-        ["ok", "standing"],
+        ["ok", "standing"], ["ok", "egress"],
     ]
+    # The team's server stored the one event the witness sent it.
+    assert await stored_events(pilot, prepared) == [f"{TEST_APP_ID}/task.status"]
+
+
+@pytest.mark.no_standing_issued
+async def test_the_witness_refuses_a_member_without_standing_before_any_effect(
+    pilot, prepared
+) -> None:
+    status, lines = await run(pilot, prepared)
+
+    assert status == 1
+    assert lines[-1] == "refused standing standing_not_issued"
+    assert await stored_events(pilot, prepared) == []
 
 
 async def test_the_witness_refuses_a_key_act_dns_does_not_name(pilot, prepared) -> None:

@@ -20,7 +20,13 @@ and the first refusal ends the run with exit status 1:
 4. grant: Tasks' own signed grant read at the pilot, through the operator
    egress guard: an active installation;
 5. standing: the member's registry-signed standing statement, admitted by the
-   registry's applied feed.
+   registry's applied feed;
+6. egress: one ambient ``task.status`` app event, delivered to the team's
+   server through the app-event path to each team's own server (aweb-adyx.2):
+   pinned to the verified route, signed with the app-event key, posted through
+   the operator egress guard, and accepted by the server. It needs Tasks'
+   database for its outbox and the app-event key, and it is the run's only
+   effect, after every other check has passed.
 
 Exit status 2 is a setup error, printed as ``error: ...``.
 """
@@ -38,10 +44,13 @@ from contextlib import aclosing
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, TextIO
+from uuid import UUID
 
 import httpx
+from aweb_naapp.outbox import drain
 from aweb_naapp.runtime.app import NaappRuntime
 from aweb_naapp.runtime.authorization import GrantUnavailable
+from aweb_naapp.runtime.db import NaappDatabase
 from aweb_naapp.runtime.installation import apply_installation_migrations
 from aweb_naapp.runtime.member_standing import MemberStanding
 from aweb_naapp.runtime.operator_egress import OperatorEgress
@@ -121,6 +130,56 @@ async def standing_statement(
     return response.json().get("standing")
 
 
+async def _deliver_event(
+    runtime: NaappRuntime, settings: TasksSettings, team_id: str
+) -> tuple[UUID, str]:
+    """One ambient app event for ``team_id``, delivered by one drain pass of
+    the app-event channel; the event id and the server's receipt."""
+    events = runtime.app_events
+    if not await events.prefetch(team_id):
+        raise Refused("egress", "route_unverified")
+    database = NaappDatabase(
+        settings,
+        module_name="tasks",
+        migrations_path=MIGRATIONS_PATH,
+        stores=(apply_installation_migrations,),
+    )
+    await database.connect()
+    try:
+        async with database.db.transaction() as tx:
+            event_id = await events.emit(
+                tx,
+                team_id=team_id,
+                event_type=f"{settings.app_id}/task.status",
+                resource_ref="witness",
+                delivery_intent="ambient",
+                payload={"status": "witness"},
+            )
+        assert event_id is not None
+        async with httpx.AsyncClient(timeout=settings.app_emit_timeout_seconds) as client:
+            options = events.drain_options(client)
+            await drain(
+                database.db,
+                channel=options["channel"],
+                resolver=options["resolver"],
+                transport=options["transport"],
+                policy=options["policy"],
+            )
+        row = await database.db.fetch_one(
+            "SELECT state, receipt, last_error_class FROM {{tables.outbox_deliveries}}"
+            " WHERE event_id = $1",
+            event_id,
+        )
+    finally:
+        await database.disconnect()
+    if row is None:
+        raise Refused("egress", "not_routed")
+    if row["state"] != "delivered":
+        raise Refused("egress", f"{row['state']}:{row['last_error_class']}")
+    receipt = bytes(row["receipt"] or b"").decode("utf-8", "replace")
+    return event_id, " ".join(receipt.split())
+
+
 def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="aweb_tasks.witness")
     p.add_argument("--registry-url", required=True)
@@ -157,7 +216,11 @@ async def run(
     member_did_key = did_key_from_signing_key(member_key)
     cert_header = base64.b64encode(json.dumps(certificate).encode()).decode("ascii")
     settings = settings.model_copy(
-        update={"awid_registry_url": args.registry_url, "enforce_team_key_pins": True}
+        update={
+            "awid_registry_url": args.registry_url,
+            "enforce_team_key_pins": True,
+            "app_events_routing": "team-server",
+        }
     )
     runtime = NaappRuntime(
         settings,
@@ -170,6 +233,9 @@ async def run(
         egress=OperatorEgress.from_settings(settings, resolver=resolver),
         team_key_pins=MemoryTeamKeyPins(),
     )
+    if runtime.app_events.key is None:
+        print("error: the Tasks app-event key is not configured", file=out)
+        return 2
     cache = runtime.team_cache()
     try:
         try:
@@ -260,6 +326,9 @@ async def run(
             finally:
                 await standing.aclose()
         print(f"ok standing issuer={standing.issuer}", file=out)
+
+        event_id, receipt = await _deliver_event(runtime, settings, team_id)
+        print(f"ok egress event={event_id} receipt={receipt}", file=out)
     except Refused as refused:
         print(f"refused {refused.check} {refused.code}", file=out)
         return 1

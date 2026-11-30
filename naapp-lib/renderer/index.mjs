@@ -2,7 +2,7 @@ import { messages } from "./catalogs.mjs";
 import { renderMarkdown, inertLinks } from "./sanitize.mjs";
 import { createActions } from "./actions.mjs";
 import { createDecision } from "./decisions.mjs";
-import { renderMedia, renderPresence } from "./media.mjs";
+import { renderMedia } from "./media.mjs";
 import { safeLink } from "./sanitize.mjs";
 import { element, chrome } from "./dom.mjs";
 import { renderCollection } from "./collections.mjs";
@@ -31,7 +31,6 @@ const known = new Set([
   "file_drop",
   "image",
   "video",
-  "agent_presence",
   "link_out",
   ...collectionTypes,
 ]);
@@ -279,8 +278,6 @@ export function createPageRenderer({
       else if (w.type === "file_drop") actions.fileDrop(box, w);
       else if (w.type === "image" || w.type === "video")
         cleanup = renderMedia(box, w, host);
-      else if (w.type === "agent_presence")
-        cleanup = renderPresence(box, w, host);
       else if (w.type === "link_out") {
         try {
           const pinned = new URL(host.appOrigin);

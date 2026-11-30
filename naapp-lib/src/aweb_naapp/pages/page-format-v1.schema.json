@@ -1341,41 +1341,6 @@
       ],
       "additionalProperties": false
     },
-    "widget_agent_presence": {
-      "type": "object",
-      "properties": {
-        "id": {
-          "type": "string",
-          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}(?![\\s\\S])"
-        },
-        "type": {
-          "const": "agent_presence"
-        },
-        "fallback": {
-          "type": "string",
-          "maxLength": 4096
-        },
-        "props": {
-          "type": "object",
-          "properties": {
-            "subject": {
-              "type": "string",
-              "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}(?![\\s\\S])"
-            }
-          },
-          "required": [
-            "subject"
-          ],
-          "additionalProperties": false
-        }
-      },
-      "required": [
-        "id",
-        "type",
-        "props"
-      ],
-      "additionalProperties": false
-    },
     "widget_stack": {
       "type": "object",
       "properties": {
@@ -1539,7 +1504,6 @@
               "image",
               "video",
               "activity_timeline",
-              "agent_presence",
               "stack",
               "grid",
               "link_out"
@@ -1760,18 +1724,6 @@
           "if": {
             "properties": {
               "type": {
-                "const": "agent_presence"
-              }
-            }
-          },
-          "then": {
-            "$ref": "#/$defs/widget_agent_presence"
-          }
-        },
-        {
-          "if": {
-            "properties": {
-              "type": {
                 "const": "stack"
               }
             }
@@ -1825,7 +1777,6 @@
                     "image",
                     "video",
                     "activity_timeline",
-                    "agent_presence",
                     "stack",
                     "grid",
                     "link_out"

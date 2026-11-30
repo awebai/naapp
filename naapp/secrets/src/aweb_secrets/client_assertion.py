@@ -6,7 +6,7 @@ import base64
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 from aweb_secrets_values import ValueInvalid
@@ -28,6 +28,34 @@ def _base64url(value: bytes) -> str:
 
 def _segment(value: Mapping[str, str | int]) -> str:
     return _base64url(json.dumps(value, separators=(",", ":")).encode())
+
+
+def generate_certificate_value(client_id: str) -> tuple[dict[str, str], str]:
+    """Create an OAuth credential for native sealing and its public fingerprint."""
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    now = datetime.now(UTC)
+    subject = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "OAuth client assertion")])
+    certificate = (
+        x509.CertificateBuilder()
+        .subject_name(subject)
+        .issuer_name(subject)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(minutes=5))
+        .not_valid_after(now + timedelta(days=365))
+        .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+        .sign(key, hashes.SHA256())
+    )
+    value = {
+        "client_id": client_id,
+        "certificate_pem": certificate.public_bytes(serialization.Encoding.PEM).decode("ascii"),
+        "private_key_pem": key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        ).decode("ascii"),
+    }
+    return value, certificate.fingerprint(hashes.SHA256()).hex()
 
 
 @dataclass(frozen=True, repr=False)

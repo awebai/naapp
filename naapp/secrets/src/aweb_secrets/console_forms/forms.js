@@ -163,29 +163,20 @@
       event.preventDefault();
       if (button.disabled) return;
       button.disabled = true;
-      const fields = [...selected().querySelectorAll("[data-value]")];
+      const section = selected();
+      const fields = [...section.querySelectorAll("[data-value]")];
       const secret = control("secret_id") ? record("native") : null;
       const reason = read("reason") || "Save a native secret value";
       let value = Object.fromEntries(
         fields
-          .map(input => [input.dataset.value, input.type === "file" ? input.files[0] : input.value])
+          .map(input => [input.dataset.value, input.value])
           .filter(([name, entry]) => entry || name === "username")
       );
+      const generateCertificate = section.hasAttribute("data-generate-certificate");
+      if (generateCertificate) value.generate_certificate = true;
       for (const input of nativeForm.querySelectorAll("[data-value]")) input.value = "";
       feedback.textContent = "Saving your draft…";
       try {
-        for (const field of fields) {
-          const name = field.dataset.value;
-          const entry = value[name];
-          if (entry instanceof File) {
-            if (entry.size > Number(field.dataset.maxBytes)) {
-              feedback.textContent = "The private key file is too large. Choose a PEM key file.";
-              button.disabled = false;
-              return;
-            }
-            value[name] = await entry.text();
-          }
-        }
         const pending = api.post(nativeForm.action, {
           ...(secret ? {secret} : {}),
           value, reason,
@@ -193,8 +184,18 @@
         value = null;
         const receipt = await pending;
         const timestamp = new Date(receipt.created_at).toLocaleString();
-        feedback.textContent = "Version " + receipt.version + " sealed at " + timestamp
-          + ". Open the approval link sent to your registered contact to confirm it.";
+        feedback.textContent = "Version " + receipt.version + " sealed at " + timestamp + ". "
+          + (generateCertificate
+            ? "Register this public certificate before confirming the draft from your approval link."
+            : "Open the approval link sent to your registered contact to confirm it.");
+        if (generateCertificate) {
+          document.querySelector("#native-fingerprint").textContent =
+            "SHA-256 fingerprint: " + receipt.certificate_sha256;
+          document.querySelector("#native-certificate-download").href = URL.createObjectURL(
+            new Blob([receipt.certificate_pem], {type: "application/x-pem-file"})
+          );
+          document.querySelector("#native-certificate").hidden = false;
+        }
       } catch (error) {
         feedback.textContent = error.status === 400
           ? "Check the fields for this authentication kind and enter the value again."

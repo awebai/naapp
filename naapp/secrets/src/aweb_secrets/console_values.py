@@ -9,15 +9,18 @@ metadata enters the final, reauthorized staging transaction. The later console
 draft/approve/confirm flow owns activation of both candidates.
 """
 
+import asyncio
 from datetime import UTC, datetime
 from typing import Any
 
 from aweb_naapp.console import ConsoleRoute, ConsoleSession, KeyBoundConsoleSession
 from aweb_naapp.runtime.installation import AdmittedInstallation, InstallationRefused
+from aweb_secrets_values import OAUTH2_CERTIFICATE
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pgdbm import TransactionManager
 
 from aweb_secrets import records
+from aweb_secrets.client_assertion import generate_certificate_value
 from aweb_secrets.console import OwnerConsole, _body, _require_json, _text
 from aweb_secrets.console_changes import ConsoleChanges, _errors
 from aweb_secrets.custody import (
@@ -89,10 +92,11 @@ class ConsoleValues:
         installation_id: str,
         initial: SecretRecord | None,
         ref: str,
-        value: dict[str, str],
+        value: Any,
         reason: str,
-    ) -> dict[str, int | datetime]:
+    ) -> dict[str, int | datetime | str]:
         admitted = await changes._installation(current, installation_id)
+        registration: dict[str, str] = {}
         async with self.console.db.transaction() as tx:
             await self._authorize(tx, current, admitted)
             items: list[dict[str, Any]] = []
@@ -106,6 +110,23 @@ class ConsoleValues:
                     raise HTTPException(409, "secret_exists")
                 record = initial
                 items.append({"kind": "secret", "op": "create", "ref": ref, "after": record.after})
+            if isinstance(value, dict) and "generate_certificate" in value:
+                required = {"generate_certificate", "client_id"}
+                if (
+                    record.kind != OAUTH2_CERTIFICATE
+                    or not required <= value.keys() <= required | {"key_id"}
+                    or value["generate_certificate"] is not True
+                ):
+                    raise ValueInvalid("invalid certificate generation request")
+                client_id = _text(value, "client_id")
+                key_id = _text(value, "key_id") if "key_id" in value else None
+                value, fingerprint = await asyncio.to_thread(generate_certificate_value, client_id)
+                if key_id is not None:
+                    value["key_id"] = key_id
+                registration = {
+                    "certificate_pem": value["certificate_pem"],
+                    "certificate_sha256": fingerprint,
+                }
             version = await self._custody.sealer.ingest(
                 tx,
                 installation_id=installation_id,
@@ -128,7 +149,7 @@ class ConsoleValues:
                 tx, current, admitted, items=items, sealed=[context], reason=reason
             )
         await changes.approvals.deliver(pending)
-        return {"version": version, "created_at": created_at}
+        return {"version": version, "created_at": created_at, **registration}
 
     async def stage_onepassword_reference(
         self,
@@ -313,7 +334,7 @@ def console_values_router(services: ConsoleValues, *, prefix: str = "") -> APIRo
 
 
 def console_native_values_router(services: ConsoleValues, *, changes: ConsoleChanges) -> APIRouter:
-    """Stage an owner-entered native value and its draft in one transaction."""
+    """Stage a native value and its owner draft in one transaction."""
     router = APIRouter(route_class=ConsoleRoute)
     root = "/installations/{installation_id}/native-values"
 
@@ -321,7 +342,7 @@ def console_native_values_router(services: ConsoleValues, *, changes: ConsoleCha
     @router.post(root + "/{ref}", status_code=201, dependencies=[Depends(_require_json)])
     async def draft_native_value(
         installation_id: str, request: Request, ref: str | None = None
-    ) -> dict[str, int | datetime]:
+    ) -> dict[str, int | datetime | str]:
         current = await services.console.sessions.current(request)
         creating = ref is None
         fields = {"secret", "value", "reason"} if creating else {"value", "reason"}

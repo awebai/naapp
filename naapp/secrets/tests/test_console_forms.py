@@ -21,17 +21,19 @@ from aweb_naapp.runtime.approvals import ApprovalState
 from aweb_naapp.runtime.passkeys import RelyingParty
 from aweb_naapp_testing.owner_acts import INSTALLATION_ID
 from aweb_secrets_values import OAUTH2_CERTIFICATE
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes
 from playwright.async_api import TimeoutError as BrowserTimeout
 from playwright.async_api import expect
 
 from aweb_secrets import records
-from aweb_secrets.custody import CustodyUnavailable, SealContext, encode_value
+from aweb_secrets.custody import CustodyUnavailable, SealContext, decode_value, encode_value
 from aweb_secrets.custody.opening import UseSecretOpener
 from aweb_secrets.destination import DestinationRecord
 from aweb_secrets.owners import owner_scope
 from tests.console_network import passkey_origin as passkey_origin
 from tests.harness import CertificateTokenEndpoint, oauth_certificate, running_upstream
-from tests.test_admission import BOB, _install
+from tests.test_admission import BOB, POLICY_BODY, _install
 from tests.test_broker_audit import envelopes
 from tests.test_broker_service import broker_for, submission
 from tests.test_change_records import ITEMS
@@ -199,6 +201,7 @@ async def test_native_browser_draft_dispatch_and_replacement(
     ref = "staging-api"
     malformed = os.urandom(24).hex()
     browser_logs = []
+    private_markers = []
     opener = UseSecretOpener(
         world.db, native=world.custody.opener,
         credential_opener=world.custody.backend_credential_opener,
@@ -226,27 +229,35 @@ async def test_native_browser_draft_dispatch_and_replacement(
         await expect(page.locator("#form-status")).to_have_attribute("data-state", "applied")
 
     async def save(page, path, value, version):
+        if kind == OAUTH2_CERTIFICATE:
+            await expect(page.locator("#native-secret input[type=file]")).to_have_count(0)
+            await expect(page.locator('#native-secret [data-value="certificate_pem"]')).to_have_count(0)
         fields = [page.locator(f'#native-secret [data-kind="{kind}"] [data-value="{key}"]')
                   for key in value]
-        for (name, text), field in zip(value.items(), fields, strict=True):
-            if name == "private_key_pem":
-                assert await field.get_attribute("type") == "file"
-                await field.set_input_files(
-                    {"name": "key.pem", "mimeType": "application/x-pem-file", "buffer": text.encode()}
-                )
-            elif name == "certificate_pem":
-                assert await field.evaluate("(field) => field.tagName") == "TEXTAREA"
-                await field.fill(text)
-            else:
-                assert await field.get_attribute("type") == "password"
-                await field.fill(text)
+        for text, field in zip(value.values(), fields, strict=True):
+            assert await field.get_attribute("type") == "password"
+            await field.fill(text)
         async with page.expect_response(service + path) as receipt:
             await page.get_by_role("button", name="Save a native value draft").click()
         response = await receipt.value
         assert response.status == 201
         assert_value_free(value.values(), "the sealing response", await response.body())
         body = await response.json()
-        assert set(body) == {"version", "created_at"} and body["version"] == version
+        expected_fields = {"version", "created_at"}
+        certificate = None
+        if kind == OAUTH2_CERTIFICATE:
+            expected_fields.update({"certificate_pem", "certificate_sha256"})
+            certificate = x509.load_pem_x509_certificate(body["certificate_pem"].encode("ascii"))
+            assert body["certificate_sha256"] == certificate.fingerprint(hashes.SHA256()).hex()
+            await expect(page.get_by_role("link", name="Download public certificate")).to_be_visible()
+            async with page.expect_download() as download:
+                await page.get_by_role("link", name="Download public certificate").click()
+            assert (await (await download.value).path()).read_bytes() == body["certificate_pem"].encode()
+            await expect(page.locator("#native-status")).to_contain_text("before confirming")
+            await expect(page.get_by_text("SHA-256 fingerprint", exact=False)).to_contain_text(
+                body["certificate_sha256"]
+            )
+        assert set(body) == expected_fields and body["version"] == version
         sealed = await world.db.fetch_one(
             "SELECT created_at, ciphertext FROM {{tables.sealed_versions}} WHERE version=$1",
             version,
@@ -258,13 +269,23 @@ async def test_native_browser_draft_dispatch_and_replacement(
         await expect(page.locator("#native-status")).to_contain_text(f"Version {version}")
         state = await page.evaluate("() => JSON.stringify({...sessionStorage, ...localStorage})")
         assert_value_free(value.values(), "browser state after sealing", await page.content(), state)
+        return certificate
+
+    async def retain_generated_key(context, certificate):
+        value = decode_value(kind, (await opener.open(context)).reveal())
+        if x509.load_pem_x509_certificate(value["certificate_pem"].encode("ascii")) != certificate:
+            pytest.fail("the sealed certificate differs from the registration certificate")
+        private_markers.append(value["private_key_pem"])
 
     endpoint = None
     if kind == OAUTH2_CERTIFICATE:
         client_id = str(uuid4())
-        first_certificate, entered = oauth_certificate(client_id)
-        next_certificate, replacement = oauth_certificate(client_id)
-        endpoint = CertificateTokenEndpoint(client_id, (first_certificate, next_certificate))
+        _, imported = oauth_certificate(client_id)
+        _, unrelated = oauth_certificate(client_id)
+        private_markers.extend((imported["private_key_pem"], unrelated["private_key_pem"]))
+        entered = {"client_id": client_id}
+        replacement = {**entered, "key_id": "registered-replacement"}
+        endpoint = CertificateTokenEndpoint(client_id, ())
     async with (
         running_upstream(tmp_path, certificate_endpoint=endpoint) as upstream,
         await browser.new_context() as context,
@@ -317,30 +338,37 @@ async def test_native_browser_draft_dispatch_and_replacement(
             await certificate_fields.get_by_label("Assertion audience URL").fill(token_url)
             await certificate_fields.get_by_label("OAuth scopes").fill(endpoint.scope)
             await certificate_fields.get_by_label("Assertion signing algorithm").select_option("PS256")
-            refused_status = await page.evaluate(
-                """async ({path, kind, params, value}) => {
+            refused_statuses = await page.evaluate(
+                """async ({path, kind, params, values}) => {
                   const fields = document.querySelector("#native-secret").elements;
                   const secret = {
                     v: 1, secret_id: fields.secret_id.value, ref: fields.ref.value,
                     description: "", kind, kind_params: params, sensitivity: "standard",
                     approve_only: false, backend: "native",
                   };
-                  try {
-                    await window.awebConsole.post(path, {secret, value, reason: "Check key pair"});
-                    return 201;
-                  } catch (error) { return error.status; }
+                  const statuses = [];
+                  for (const value of values) {
+                    try {
+                      await window.awebConsole.post(path, {secret, value, reason: "Check key pair"});
+                      statuses.push(201);
+                    } catch (error) { statuses.push(error.status); }
+                  }
+                  return statuses;
                 }""",
                 {
                     "path": root, "kind": kind,
                     "params": {"token_endpoint": token_url, "scope": endpoint.scope,
                                "audience": token_url, "signing_alg": "PS256"},
-                    "value": {**entered, "private_key_pem": replacement["private_key_pem"]},
+                    "values": [
+                        {**imported, "private_key_pem": unrelated["private_key_pem"]},
+                        {**imported, "generate_certificate": True},
+                    ],
                 },
             )
-            assert refused_status == 400
+            assert refused_statuses == [400, 400]
             assert await world.db.fetch_value("SELECT count(*) FROM {{tables.sealed_versions}}") == 0
             assert await world.db.fetch_value("SELECT count(*) FROM {{tables.change_sets}}") == 0
-        await save(page, root, entered, 1)
+        first_certificate = await save(page, root, entered, 1)
         [staged] = await world.db.fetch_all(
             "SELECT secret_id, version FROM {{tables.change_set_sealed}}"
         )
@@ -350,7 +378,11 @@ async def test_native_browser_draft_dispatch_and_replacement(
         refused = await broker.submit(secret=ref, submission=request)
         assert (refused.status, refused.body["code"]) == (403, "grant_missing")
         assert upstream.requests == []
+        if endpoint is not None:
+            endpoint.certificates = (first_certificate,)
         await approve_latest(page)
+        if endpoint is not None:
+            await retain_generated_key(first, first_certificate)
 
         async with world.db.transaction() as tx:
             stored = await records.secret_by_ref(tx, INSTALLATION_ID, TEAM, ref)
@@ -382,9 +414,10 @@ async def test_native_browser_draft_dispatch_and_replacement(
                     ),
                 )
         # Attach a test destination and grant to the record created by the browser.
+        policy = {**POLICY_BODY, "rate": [{**POLICY_BODY["rate"][0], "capacity": 3}]}
         await _install(
             world.db, installation_id=INSTALLATION_ID,
-            secret=dict(stored.record.after), active_version=None,
+            secret=dict(stored.record.after), active_version=None, policy_body=policy,
         )
         if endpoint is not None:
             neighbor = replace(request, authorization=replace(request.authorization, principal=BOB))
@@ -399,22 +432,42 @@ async def test_native_browser_draft_dispatch_and_replacement(
         assert upstream.paths == expected_paths
 
         await page.goto(service + "/secrets/replace?ref=" + ref)
-        await save(page, root + "/" + ref, replacement, 2)
+        next_certificate = await save(page, root + "/" + ref, replacement, 2)
         second = SealContext(INSTALLATION_ID, TEAM, first.secret_id, 2)
         with pytest.raises(CustodyUnavailable):
             await opener.open(second)
         assert await world.db.fetch_value("SELECT active_version FROM {{tables.secrets}}") == 1
+        if endpoint is not None:
+            assert next_certificate.public_key() != first_certificate.public_key()
+            # A new broker cache forces a fresh assertion while only the old
+            # public certificate is registered and the replacement is pending.
+            broker = broker_for(world.db, world.fence, world.custody, upstream)
+            pending = await broker.submit(
+                secret=ref,
+                submission=submission(
+                    upstream, installation=INSTALLATION_ID, generation=world.admitted.generation,
+                    url=upstream.url(upstream_path), request_id="pending-rotation",
+                ),
+            )
+            assert pending.status == 200
+            assert pending.body["result"]["status"] == 200
+            assert len(endpoint.used) == 2
+            broker_replies.append(pending.body)
+            endpoint.certificates = (first_certificate, next_certificate)
         await approve_latest(page)
         assert await world.db.fetch_value("SELECT active_version FROM {{tables.secrets}}") == 2
         assert await world.db.fetch_value(
             "SELECT array_agg(version ORDER BY version) FROM {{tables.sealed_versions}}"
         ) == [2]
-        if (await opener.open(second)).reveal() != encode_value(kind, replacement):
+        if endpoint is not None:
+            await retain_generated_key(second, next_certificate)
+        elif (await opener.open(second)).reveal() != encode_value(kind, replacement):
             pytest.fail("replacement did not open to the submitted value")
         with pytest.raises(CustodyUnavailable):
             await opener.open(first)
         if endpoint is not None:
             endpoint.certificates = (next_certificate,)
+            endpoint.key_id = replacement["key_id"]
             rotated = await broker.submit(
                 secret=ref,
                 submission=submission(
@@ -425,8 +478,8 @@ async def test_native_browser_draft_dispatch_and_replacement(
             assert rotated.status == 200
             assert rotated.body["result"]["status"] == 200
             broker_replies.append(rotated.body)
-            assert upstream.paths == expected_paths * 2
-            assert len(endpoint.used) == 2
+            assert upstream.paths == expected_paths * 3
+            assert len(endpoint.used) == 3
 
         events = await envelopes(world.db)
         acts = [
@@ -437,7 +490,7 @@ async def test_native_browser_draft_dispatch_and_replacement(
         ]
         assert sorted(acts) == ["resource.created", "resource.version_added", "resource.version_added"]
         retained = await page.evaluate("() => JSON.stringify({...sessionStorage, ...localStorage})")
-        markers = (*entered.values(), *replacement.values(), malformed)
+        markers = (*entered.values(), *replacement.values(), *private_markers, malformed)
         assert_value_free(markers, "the browser", page.url, await page.content(), retained)
         assert_value_free(markers, "logs", *browser_logs, caplog.text)
         assert_value_free(markers, "HTTP responses", *native_http_responses)

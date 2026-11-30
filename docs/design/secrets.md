@@ -872,25 +872,26 @@ The scheme is executed server-side, so the raw value never leaves secrets
 | `header` | `<owner-set name>: <owner-set prefix><v>` | The name is fixed in secret metadata, never chosen by the agent. |
 | `query` | `<owner-set param>=<v>` | Recorded URLs replace the value with `[REDACTED]`. Upstream logs will hold it. **Open (aweb-acgh.18.11):** the console warns. |
 | `oauth2-client-credentials` | The broker exchanges client credentials at the owner-set token endpoint, then injects `Bearer <access_token>`. | The token endpoint passes the same egress guard and is an internal step of the dispatch. The access token is cached in process memory with its TTL minus 60 s, never returned, and added to the redaction set. The scope string is owner-set. |
-| `oauth2-certificate-credentials` | On a token cache miss, the broker signs a short-lived `private_key_jwt` client assertion and sends it only to the configured token endpoint. The resource request uses the access token as a bearer. | Uses the same endpoint guard and version-bound cache as shared-secret OAuth. The certificate and exportable RSA key use native custody. Runner delivery, derived capture, and 1Password references do not accept this kind. |
+| `oauth2-certificate-credentials` | On a token cache miss, the broker signs a short-lived `private_key_jwt` client assertion and sends it only to the configured token endpoint. The resource request uses the access token as a bearer. | Uses the same endpoint guard and version-bound cache as shared-secret OAuth. Secrets generates and seals the RSA key in native custody. Runner delivery, derived capture, and 1Password references do not accept this kind. |
 | `aws-sigv4` | The broker signs the final canonical request (after header filtering) with SigV4, including `x-amz-date` and `x-amz-content-sha256`. | Region and service are owner-set per secret and never agent-chosen. `X-Amz-Target`, which selects the operation for AWS JSON APIs, is allowed only when a named operation fixes it. STS is token-issuing (§8.3). |
 
-For certificate authentication, register the public certificate with the
-authorization server. In the Secrets console choose **OAuth2 certificate
-credentials**. Enter the client ID and one PEM certificate, and select the
-matching unencrypted RSA private key file. Enter the registered key ID if
-the server requires one. Configure the token endpoint, scope, assertion audience, and
-signing algorithm (`PS256` or `RS256`). Use the audience string the server
-requires, preserving any trailing slash it specifies. The token endpoint and
-the resource each need an approved destination.
+In the Secrets console choose **OAuth2 certificate credentials**. Enter the
+client ID and, when the server requires one, the configured key ID. Configure
+the token endpoint, scope, assertion audience and signing algorithm (`PS256`
+or `RS256`). Preserve any trailing slash the server requires in the audience.
+Save the draft to generate and seal a new key pair on the Secrets host. The
+owner receives the self-signed public certificate and its SHA-256 fingerprint.
+Register that certificate with the authorization server before confirming the
+draft. The token endpoint and resource each need an approved destination.
 
 For Microsoft Graph, use the tenant's
 `https://login.microsoftonline.com/<tenant-id>/oauth2/v2.0/token` URL as both
 token endpoint and audience, `PS256`, and the scope
 `https://graph.microsoft.com/.default`. Microsoft Entra identifies the
-certificate by its SHA-256 thumbprint. Replace the value through the same
-owner-approved native rotation flow. The newly active version obtains its
-own token with the replacement key.
+certificate by its SHA-256 thumbprint. Rotation generates a new key and public
+certificate while the previous version stays active. Register the new public
+certificate before confirming the replacement. The newly active version
+obtains its own token with the replacement key.
 
 `oauth2-refresh` and `mtls-client-cert` are in the secrets SOT §3.
 Certificate client assertions authenticate the OAuth token request.

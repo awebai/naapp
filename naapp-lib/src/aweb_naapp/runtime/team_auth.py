@@ -17,7 +17,6 @@ signed the request, not that the signer may perform it; see
 
 from __future__ import annotations
 
-import asyncio
 import base64
 import hashlib
 import json
@@ -75,17 +74,11 @@ from aweb_naapp.runtime.member_standing import MemberStanding
 
 logger = logging.getLogger(__name__)
 
-# At most 20,000 certificate records per refresh; incomplete history is never cached.
-MAX_CERTIFICATE_PAGES = 100
-CERTIFICATE_PAGE_SIZE = 200
-
 TEAM_AUTH_ENVELOPE_V2 = 2
 # The envelope contract allows at most five minutes; a larger configured window is clamped.
 MAX_TIMESTAMP_SKEW_SECONDS = 300
 # AWID team facts are reused for at most a minute; a longer configured TTL is clamped.
 MAX_TEAM_FACTS_TTL_SECONDS = 60
-# Unknown certificates may force one full-history refresh per team in this window.
-UNKNOWN_CERTIFICATE_REFRESH_SECONDS = 5
 _B64URL_NO_PADDING = re.compile(r"^[A-Za-z0-9_-]+$")
 
 
@@ -212,28 +205,6 @@ def _current_member_refusal(status_code: int) -> HTTPException:
     )
 
 
-def _raise_if_private_team_unreadable(response: httpx.Response, team_id: str) -> None:
-    if response.status_code != 403:
-        return
-    try:
-        payload = response.json()
-    except ValueError:
-        return
-    detail = payload.get("detail") if isinstance(payload, dict) else None
-    if isinstance(detail, dict) and detail.get("code") == "team_private":
-        raise HTTPException(
-            status_code=403,
-            detail={
-                "code": "team_private_unreadable",
-                "message": (
-                    f"App cannot read private AWID team {team_id}; configure "
-                    f"awid_member_credentials[{team_id}] with a current member "
-                    "certificate of that team, or the AWID service token"
-                ),
-            },
-        )
-
-
 @dataclass(frozen=True)
 class AWIDMemberCredential:
     """An ordinary member certificate the app holds for one team, and its
@@ -302,9 +273,6 @@ class AWIDTeamCache:
             },
         )
         self._cache: dict[str, CachedTeamFacts] = {}
-        self._team_refresh_locks: dict[str, asyncio.Lock] = {}
-        self._unknown_refresh_at: dict[str, int] = {}
-        self._team_refresh_errors: dict[str, tuple[int, Any]] = {}
         self._certificate_cache: dict[tuple[str, str], CachedTeamFacts] = {}
         self._did_keys: dict[tuple[str, str], CachedDidKey] = {}
         self._transport = transport
@@ -403,9 +371,6 @@ class AWIDTeamCache:
         """The authentication of one AWID read."""
         return self._request_auth.headers("GET", urlsplit(url).path)
 
-    def _reads_team_history(self, team_id: str) -> bool:
-        return bool(self._request_auth.service_token) or team_id in self._member_credentials
-
     def _client(self) -> httpx.AsyncClient:
         if self._transport is None:
             return httpx.AsyncClient(timeout=10.0)
@@ -466,67 +431,11 @@ class AWIDTeamCache:
         return proof
 
     async def get(self, team_id: str, certificate_id: str | None = None) -> CachedTeamFacts:
-        if not self._reads_team_history(team_id):
-            if certificate_id:
-                return await self._get_certificate_status(team_id, certificate_id)
-            return await self._get_team_key(team_id)
-        now = time.monotonic_ns()
-        cached = self._cache.get(team_id)
-        if (
-            cached
-            and cached.expires_at > now
-            and (certificate_id is None or certificate_id in cached.published_certificate_ids)
-        ):
-            return cached
-
-        lock = self._team_refresh_locks.setdefault(team_id, asyncio.Lock())
-        async with lock:
-            now = time.monotonic_ns()
-            cached = self._cache.get(team_id)
-            fresh = cached is not None and cached.expires_at > now
-            if (
-                cached is not None
-                and fresh
-                and (certificate_id is None or certificate_id in cached.published_certificate_ids)
-            ):
-                return cached
-            last_refresh = self._unknown_refresh_at.get(team_id)
-            if last_refresh is not None and now - last_refresh < seconds_to_ns(
-                UNKNOWN_CERTIFICATE_REFRESH_SECONDS
-            ):
-                if cached is not None and fresh:
-                    return cached
-                failure = self._team_refresh_errors.get(team_id)
-                if failure is not None:
-                    raise HTTPException(status_code=failure[0], detail=failure[1])
-
-            # Count every attempt before I/O, so cold/expired-cache outages also
-            # coalesce. Cached failures never substitute for usable team facts.
-            self._unknown_refresh_at[team_id] = now
-            try:
-                facts = await self._refresh_team_facts(team_id, now)
-            except HTTPException as exc:
-                if exc.status_code == 401 and refusal_code(exc) == "unknown_team":
-                    # Do not retain attacker-selected nonexistent teams. Check
-                    # identity because another waiter may still own this lock.
-                    if self._team_refresh_locks.get(team_id) is lock:
-                        self._team_refresh_locks.pop(team_id, None)
-                        self._unknown_refresh_at.pop(team_id, None)
-                        self._team_refresh_errors.pop(team_id, None)
-                else:
-                    self._team_refresh_errors[team_id] = (exc.status_code, exc.detail)
-                    # A slow failure must not consume its own retry window and
-                    # make every waiter repeat the same upstream timeout.
-                    self._unknown_refresh_at[team_id] = time.monotonic_ns()
-                raise
-            self._team_refresh_errors.pop(team_id, None)
-            if not fresh and (
-                certificate_id is None or certificate_id in facts.published_certificate_ids
-            ):
-                # An ordinary successful load does not consume the early-refresh
-                # allowance for a certificate published immediately afterwards.
-                self._unknown_refresh_at.pop(team_id, None)
-            return facts
+        """The team's facts for one certificate, from that certificate's own
+        status; with no certificate, the team's key alone."""
+        if certificate_id:
+            return await self._get_certificate_status(team_id, certificate_id)
+        return await self._get_team_key(team_id)
 
     async def _get_team_key(self, team_id: str) -> CachedTeamFacts:
         """The team's key with no certificate history, for a cache that reads
@@ -565,15 +474,14 @@ class AWIDTeamCache:
         return await self._pinned_team_key(team_id, team_did_key.strip(), key_act=record)
 
     async def check_member_credentials(self) -> None:
-        """Read each configured member credential's team with that credential,
-        fresh, and require its certificate to be published, unrevoked and
-        signed by the team's current key: the app's startup check. RuntimeError
-        names the team and the certificate."""
+        """Require each configured member credential's certificate to be
+        published, unrevoked and signed by the team's current key, from that
+        certificate's own status: the app's startup check. RuntimeError names
+        the team and the certificate."""
         for team_id, credential in self._member_credentials.items():
             certificate_id = credential.certificate_id
             try:
-                # A check, not a load: requests read their own facts.
-                facts = await self._refresh_team_facts(team_id, time.monotonic_ns(), store=False)
+                facts = await self._get_certificate_status(team_id, certificate_id)
                 check_team_certificate(
                     base64.b64encode(json.dumps(dict(credential.certificate)).encode()).decode(
                         "ascii"
@@ -589,121 +497,6 @@ class AWIDTeamCache:
                     f"awid_member_credentials[{team_id}]: certificate {certificate_id} "
                     f"cannot read the team's AWID facts ({detail})"
                 ) from None
-
-    async def _refresh_team_facts(
-        self, team_id: str, now: int, *, store: bool = True
-    ) -> CachedTeamFacts:
-        domain, team_name = parse_team_id(team_id)
-        try:
-            async with self._client() as client:
-                team_url = f"{self.registry_url}/v1/namespaces/{domain}/teams/{team_name}"
-                team_resp = await client.get(team_url, headers=self._read_headers(team_url))
-                _raise_if_private_team_unreadable(team_resp, team_id)
-                if team_resp.status_code == 404:
-                    raise refusal(401, "unknown_team", "The team is not registered in AWID")
-                if team_resp.status_code >= 400:
-                    raise refusal(503, "registry_unavailable", "The AWID registry is unavailable")
-                team_payload = team_resp.json()
-
-                team_did_key = str(team_payload.get("team_did_key") or "").strip()
-                if not team_did_key:
-                    raise refusal(
-                        503,
-                        "registry_response_incomplete",
-                        "The AWID team response has no team key",
-                    )
-
-                published: set[str] = set()
-                revoked: set[str] = set()
-                cursor: str | None = None
-                seen_cursors: set[str] = set()
-                for _ in range(MAX_CERTIFICATE_PAGES):
-                    params: dict[str, str | int] = {
-                        "active_only": "false",
-                        "limit": CERTIFICATE_PAGE_SIZE,
-                    }
-                    if cursor is not None:
-                        params["cursor"] = cursor
-                    certificates_url = (
-                        f"{self.registry_url}/v1/namespaces/{domain}/teams/{team_name}/certificates"
-                    )
-                    cert_resp = await client.get(
-                        certificates_url,
-                        params=params,
-                        headers=self._read_headers(certificates_url),
-                    )
-                    _raise_if_private_team_unreadable(cert_resp, team_id)
-                    if cert_resp.status_code >= 400:
-                        raise refusal(
-                            503,
-                            "revocation_lookup_unavailable",
-                            "AWID's certificate revocation lookup is unavailable",
-                        )
-                    cert_payload = cert_resp.json()
-                    page = cert_payload.get("certificates")
-                    has_more = cert_payload.get("has_more")
-                    if (
-                        not isinstance(page, list)
-                        or len(page) > CERTIFICATE_PAGE_SIZE
-                        or not isinstance(has_more, bool)
-                        or not all(
-                            isinstance(item, dict)
-                            and isinstance(item.get("certificate_id"), str)
-                            and bool(item["certificate_id"])
-                            and "revoked_at" in item
-                            for item in page
-                        )
-                    ):
-                        raise refusal(
-                            503,
-                            "registry_response_incomplete",
-                            "AWID's certificate revocation response is incomplete",
-                        )
-                    published.update(item["certificate_id"] for item in page)
-                    revoked.update(
-                        item["certificate_id"] for item in page if item["revoked_at"] is not None
-                    )
-                    if not has_more:
-                        break
-                    next_cursor = cert_payload.get("next_cursor")
-                    if (
-                        not isinstance(next_cursor, str)
-                        or not next_cursor.strip()
-                        or next_cursor in seen_cursors
-                    ):
-                        raise refusal(
-                            503,
-                            "registry_pagination_failed",
-                            "AWID's certificate pagination did not advance",
-                        )
-                    seen_cursors.add(next_cursor)
-                    cursor = next_cursor
-                else:
-                    raise refusal(
-                        503,
-                        "registry_pagination_failed",
-                        "AWID's certificate pagination exceeded its limit",
-                    )
-        except HTTPException as exc:
-            logger.warning("AWID team facts refresh failed: %s", exc.detail)
-            raise
-        except Exception as exc:
-            logger.exception("AWID team facts refresh failed")
-            raise refusal(503, "registry_unavailable", "The AWID registry is unavailable") from exc
-
-        if store:
-            # A check (store=False) reads without changing pins.
-            team_did_key = await self._pinned_team_key(team_id, team_did_key)
-        facts = CachedTeamFacts(
-            team_did_key=team_did_key,
-            published_certificate_ids=frozenset(published),
-            revoked_certificate_ids=frozenset(revoked),
-            fetched_at=now,
-            expires_at=now + seconds_to_ns(self.ttl_seconds),
-        )
-        if store:
-            self._cache[team_id] = facts
-        return facts
 
     async def _get_certificate_status(self, team_id: str, certificate_id: str) -> CachedTeamFacts:
         now = time.monotonic_ns()

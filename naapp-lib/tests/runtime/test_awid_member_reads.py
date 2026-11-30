@@ -9,8 +9,7 @@ from __future__ import annotations
 import pytest
 from aweb_naapp_testing import Member
 from aweb_naapp_testing.owner_acts import APP_ID, AUDIENCE, TeamOwner, designation_subject
-from awid_service.testing import REGISTRY_URL, SERVICE_TOKEN
-from fastapi import HTTPException
+from awid_service.testing import REGISTRY_URL
 
 from aweb_naapp.hooks.owner_act import APP_ACTS
 from aweb_naapp.hooks.owner_act_nonces import OwnerActVerifier
@@ -52,41 +51,10 @@ def member_cache(registry, *credentials: Member, token: str | None = None) -> AW
     )
 
 
-def gated_reads(registry, *, start=0) -> list:
-    return [
-        request
-        for request in registry.transport.calls[start:]
-        if request.url.path.endswith(("/teams/backend", "/teams/frontend", "/certificates"))
-    ]
-
-
-async def test_a_member_credential_reads_its_private_teams_facts_without_a_token(registry):
-    caller, service = await private_team(registry)
-    setup_reads = len(registry.transport.calls)
-    facts = await member_cache(registry, service).get(TEAM_ID, "caller")
-    assert facts.team_did_key == caller.team_did_key
-    assert {"caller", "service"} <= facts.published_certificate_ids
-    reads = gated_reads(registry, start=setup_reads)
-    assert reads
-    for request in reads:
-        assert "X-AWID-Service-Token" not in request.headers
-        assert request.headers["Authorization"].startswith(f"DIDKey {service.did_key} ")
-        assert request.headers["X-AWEB-Timestamp"]
-
-
 async def test_the_owners_team_key_is_read_without_a_caller_certificate(registry):
     """The team-key read an owner act's verifier makes has no certificate id."""
     caller, service = await private_team(registry)
     assert (await member_cache(registry, service).get(TEAM_ID)).team_did_key == caller.team_did_key
-
-
-async def test_revoking_the_services_certificate_stops_its_reads(registry):
-    _, service = await private_team(registry)
-    await registry.revoke("service")
-    with pytest.raises(HTTPException) as refused:
-        await member_cache(registry, service).get(TEAM_ID, "caller")
-    assert refused.value.status_code == 403
-    assert refused.value.detail["code"] == "team_private_unreadable"
 
 
 async def test_a_credential_reads_only_its_own_team(registry):
@@ -106,21 +74,14 @@ async def test_a_credential_reads_only_its_own_team(registry):
     assert all("Authorization" not in r.headers for r in other_reads)
 
 
-async def test_the_token_keeps_precedence_over_a_member_credential(registry):
-    _, service = await private_team(registry)
-    setup_reads = len(registry.transport.calls)
-    await member_cache(registry, service, token=SERVICE_TOKEN).get(TEAM_ID, "caller")
-    for request in gated_reads(registry, start=setup_reads):
-        assert request.headers["X-AWID-Service-Token"] == SERVICE_TOKEN
-        assert "Authorization" not in request.headers
-
-
 async def test_a_public_teams_key_is_a_plain_read_without_token_or_credential(registry):
     member = Member(team_id=TEAM_ID)
     await registry.add_team(TEAM_ID, member.team_did_key, visibility="public")
     cache = AWIDTeamCache(registry_url=REGISTRY_URL, ttl_seconds=60, transport=registry.transport)
     assert (await cache.get(TEAM_ID)).team_did_key == member.team_did_key
-    for request in gated_reads(registry):
+    act_reads = [r for r in registry.transport.calls if r.url.path.endswith("/key-act")]
+    assert act_reads
+    for request in act_reads:
         assert "Authorization" not in request.headers
         assert "X-AWID-Service-Token" not in request.headers
 

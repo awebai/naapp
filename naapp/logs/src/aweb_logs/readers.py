@@ -18,11 +18,13 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 from uuid import UUID
 
+from aweb_naapp.console.handoff_sessions import HoldingMemberProof
 from aweb_naapp.hooks.envelope import verify
 from aweb_naapp.roles import (
     holding_record_of_scope,
     members_of,
     principal_key,
+    read_holding_of_scope,
 )
 from aweb_naapp.runtime.authorization import Grant
 from aweb_naapp.runtime.human_roles import HumanRoleHolding, HumanRoleHoldings
@@ -35,6 +37,7 @@ from aweb_naapp.runtime.passkeys import (
     RetirementRefused,
     installation_context,
 )
+from fastapi import HTTPException
 from pgdbm import AsyncDatabaseManager
 from pgdbm.core import TransactionManager
 
@@ -288,7 +291,9 @@ class ReaderRemovals:
     records ``role.revoked`` with the member's team certificate as authority,
     which logs appends to its own chain. Team authority never removes the
     installation's last reader able to sign in, a current holder with an
-    unrevoked passkey; only the owner's act can.
+    unrevoked passkey who is a current human member of the team; only the
+    owner's act can. ``member`` observes a holding's membership as the
+    console checks it: a removal it cannot answer for changes nothing.
     """
 
     def __init__(
@@ -298,11 +303,34 @@ class ReaderRemovals:
         fence: InstallationFence,
         passkeys: Passkeys,
         recorder: CredentialAudit,
+        member: Callable[[str], Awaitable[HoldingMemberProof]],
     ) -> None:
         self.directory = directory
         self.fence = fence
         self.passkeys = passkeys
         self.recorder = recorder
+        self.member = member
+
+    async def _observe_members(
+        self, reader: Reader, *, excluding: str
+    ) -> dict[str, HoldingMemberProof]:
+        """The membership proof of each other current reader of ``reader``'s
+        installation who is a member of the team now, observed before any
+        effect lock is taken. A membership that cannot be answered refuses."""
+        async with self.directory.db.transaction() as tx:
+            readers = await self.directory.current_readers_in(
+                tx, installation_id=reader.installation_id, team_id=reader.team_id
+            )
+        members = {}
+        for other in readers:
+            if other.scope == excluding:
+                continue
+            try:
+                members[other.scope] = await self.member(other.scope)
+            except HTTPException as refused:
+                if refused.status_code != 403:
+                    raise
+        return members
 
     async def remove(self, *, principal: Principal, grant: Grant, scope: str) -> None:
         if principal.team_id != grant.team_id:
@@ -311,6 +339,7 @@ class ReaderRemovals:
         if reader is None or reader.team_id != grant.team_id:
             raise RemovalRefused("reader_unknown", 404)
         await self.fence.refresh(grant.team_id)
+        members = await self._observe_members(reader, excluding=scope)
         async with self.directory.db.transaction() as tx:
             # The fence first, then the holding, then B3: the order every
             # holder and holding writer takes. The holding is held, not
@@ -338,18 +367,23 @@ class ReaderRemovals:
                 # Admission holds the installation's fence row for update until
                 # commit, and every holding writer holds it at least for share,
                 # so this count sees every earlier removal or revocation
-                # committed. Only a reader who can sign in protects.
-                others = [
-                    other
-                    for other in await self.directory.current_readers_in(
-                        guard,
-                        installation_id=admitted.installation_id,
-                        team_id=admitted.team_id,
-                    )
-                    if other.scope != scope
-                ]
-                if not others:
-                    raise RetirementRefused("last_reader_protected")
+                # committed. Only a reader who can sign in protects: one who
+                # is still a member of the team, by membership observed before
+                # this transaction, for the certificate its holding retains now.
+                for other in await self.directory.current_readers_in(
+                    guard,
+                    installation_id=admitted.installation_id,
+                    team_id=admitted.team_id,
+                ):
+                    observed = members.get(other.scope)
+                    if other.scope == scope or observed is None:
+                        continue
+                    if not observed.proves(await read_holding_of_scope(guard, other.scope)):
+                        continue
+                    # Lock waits never extend the observation's deadline.
+                    observed.proof.require_fresh()
+                    return
+                raise RetirementRefused("last_reader_protected")
 
             prepared = await self.recorder.prepare_containment(
                 tx, admitted=admitted, principal=principal

@@ -135,7 +135,13 @@ class ReaderService:
         self.governance = governance
         self.fence = fence
         self.sessions = sessions
-        self.removals = ReaderRemovals(directory, fence=fence, passkeys=passkeys, recorder=recorder)
+        self.removals = ReaderRemovals(
+            directory,
+            fence=fence,
+            passkeys=passkeys,
+            recorder=recorder,
+            member=handoffs.observe_holding_member,
+        )
         reads = ReaderReads(db, sessions=sessions, directory=directory, chain_keys=chain_keys)
         self.handoff_router = handoffs.api_router()
         router = APIRouter()

@@ -50,6 +50,7 @@ from awid.signing import (
 )
 from awid.team_certificate import (
     TeamCertificateError,
+    TeamCertificateReason,
     check_team_certificate,
     decode_team_certificate,
     refusal_answer,
@@ -487,7 +488,8 @@ class AWIDTeamCache:
         for team_id, credential in self._member_credentials.items():
             certificate_id = credential.certificate_id
             try:
-                facts = await self._get_certificate_status(team_id, certificate_id)
+                # A check, not a load: requests read their own facts.
+                facts = await self._get_certificate_status(team_id, certificate_id, store=False)
                 check_team_certificate(
                     base64.b64encode(json.dumps(dict(credential.certificate)).encode()).decode(
                         "ascii"
@@ -498,16 +500,27 @@ class AWIDTeamCache:
                     registered_certificate_ids=facts.published_certificate_ids,
                 )
             except (HTTPException, TeamCertificateError) as exc:
-                detail = exc.detail if isinstance(exc, HTTPException) else str(exc)
+                if isinstance(exc, TeamCertificateError):
+                    detail: Any = str(exc)
+                elif refusal_code(exc) == "certificate_unregistered":
+                    detail = TeamCertificateReason.UNREGISTERED.value
+                else:
+                    detail = exc.detail
                 raise RuntimeError(
                     f"awid_member_credentials[{team_id}]: certificate {certificate_id} "
                     f"cannot read the team's AWID facts ({detail})"
                 ) from None
 
-    async def _get_certificate_status(self, team_id: str, certificate_id: str) -> CachedTeamFacts:
+    async def _get_certificate_status(
+        self, team_id: str, certificate_id: str, *, store: bool = True
+    ) -> CachedTeamFacts:
+        """One certificate's facts from its own status. ``store`` holds the
+        served key to the team's pin and caches the facts; a check
+        (``store=False``) reads fresh and changes neither, so it runs before
+        the app's database exists."""
         now = time.monotonic_ns()
         cache_key = (team_id, certificate_id)
-        cached = self._certificate_cache.get(cache_key)
+        cached = self._certificate_cache.get(cache_key) if store else None
         if cached and cached.expires_at > now:
             return cached
         domain, team_name = parse_team_id(team_id)
@@ -555,14 +568,18 @@ class AWIDTeamCache:
             raise refusal(
                 503, "certificate_status_unavailable", "AWID certificate status is unavailable"
             ) from exc
+        served_key = payload["team_did_key"]
         facts = CachedTeamFacts(
-            team_did_key=await self._pinned_team_key(team_id, payload["team_did_key"]),
+            team_did_key=(
+                await self._pinned_team_key(team_id, served_key) if store else served_key
+            ),
             published_certificate_ids=frozenset({certificate_id}),
             revoked_certificate_ids=revoked,
             fetched_at=now,
             expires_at=now + seconds_to_ns(self.ttl_seconds),
         )
-        self._certificate_cache[cache_key] = facts
+        if store:
+            self._certificate_cache[cache_key] = facts
         return facts
 
     async def current_did_key(self, did_aw: str) -> str | None:

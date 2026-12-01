@@ -132,19 +132,14 @@ async def test_another_teams_evidence_is_not_authority(registry, cache, member):
     assert refused.value.status_code == 403
 
 
-async def test_unreadable_private_team_facts_are_retryable(registry, member):
+async def test_a_service_token_awid_does_not_recognise_does_not_stop_the_check(registry, member):
+    """AWID answers a certificate's status and its team's key act to anyone,
+    a private team's too, so the check needs no credential."""
     cache = AWIDTeamCache(
         registry_url=REGISTRY_URL, ttl_seconds=60, service_token="wrong-service-token-at-least-32-bytes",
         transport=registry.transport,
     )
-    visibility = await registry.db.fetch_value("SELECT visibility FROM {{tables.teams}}")
-    if visibility == "public":
-        await require(cache, member)
-    else:
-        with pytest.raises(HTTPException) as refused:
-            await require(cache, member)
-        assert refused.value.status_code == 503
-        assert refused.value.detail["code"] == "current_membership_unavailable"
+    await require(cache, member)
 
 
 @pytest.mark.parametrize("evidence", [

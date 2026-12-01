@@ -53,6 +53,8 @@ PATH = "/v1/hooks/ingest"
 APP_ID = "secrets-test"
 SEEDS = {"core": CORE_SEED, "app": SECRETS_SEED, "client": MEMBER_SEED}
 NAMESPACE_KEY = SigningKey.generate()
+# DNS naming the test team's namespace controller, as the Logs process reads it.
+AWID_DNS = dns_naming("ingest.example", NAMESPACE_KEY)
 
 
 async def _install(db, team_id, data):
@@ -233,7 +235,7 @@ async def world_fixture(coordination, test_db_factory, tmp_path, monkeypatch, re
         settings,
         email=no_mail(),
         awid_transport=coordination.registry.transport,
-        awid_txt_resolver=dns_naming("ingest.example", NAMESPACE_KEY),
+        awid_txt_resolver=AWID_DNS,
         resolver=coordination.site.resolver(),
         now=lambda: now,
     )

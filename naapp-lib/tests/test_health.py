@@ -101,6 +101,52 @@ def test_render_deployment_identity_rejects_partial_metadata(monkeypatch) -> Non
         resolve_render_deployment_identity()
 
 
+_RENDER_SERVICE_ENV = {
+    name: value
+    for name, value in _RENDER_DEPLOYMENT_ENV.items()
+    if not name.startswith("RENDER_GIT_")
+}
+
+
+def test_health_reports_an_image_backed_service_by_its_baked_build(monkeypatch) -> None:
+    # An image-backed Render service gets no RENDER_GIT_* fields; the image's
+    # own baked source SHA is its build identity.
+    for name, value in _RENDER_SERVICE_ENV.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv(_FALLBACK, _SHA_B)
+
+    expected = {
+        "status": "ok",
+        "service": "example",
+        "build": {"git_sha": _SHA_B},
+        "deployment": {
+            "service_id": "srv-d8qm4jvavr4c73dhrmgg",
+            "service_name": "example",
+            "hostname": "example-02jf.onrender.com",
+            "origin_url": "https://example-02jf.onrender.com",
+        },
+    }
+    assert _health(("/health", "/live", "/ready")) == [expected, expected, expected]
+
+
+def test_mounting_health_refuses_an_image_backed_service_without_a_baked_build(
+    monkeypatch,
+) -> None:
+    for name, value in _RENDER_SERVICE_ENV.items():
+        monkeypatch.setenv(name, value)
+    with pytest.raises(ValueError, match=_FALLBACK):
+        mount_health(FastAPI(), ExampleSettings(_env_file=None))
+
+
+@pytest.mark.parametrize("present", ["RENDER_GIT_REPO_SLUG", "RENDER_GIT_BRANCH", "RENDER_GIT_COMMIT"])
+def test_render_deployment_identity_rejects_a_partial_git_set(monkeypatch, present) -> None:
+    for name, value in _RENDER_SERVICE_ENV.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv(present, _RENDER_DEPLOYMENT_ENV[present])
+    with pytest.raises(ValueError):
+        resolve_render_deployment_identity()
+
+
 @pytest.mark.parametrize(
     ("name", "value"),
     [

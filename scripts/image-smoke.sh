@@ -5,6 +5,10 @@
 # requires /live to answer with the app's id and the build commit in
 # IMAGE_SMOKE_SHA. The e2e stacks run the apps from the checkout, so this is
 # the check that the image itself imports and serves.
+#
+# The image runs as an image-backed Render service does: Render's service
+# metadata and no RENDER_GIT_* fields, so the only build identity is the commit
+# the image baked in, which must equal its revision label.
 set -euo pipefail
 
 app=${1:?usage: image-smoke.sh <app>}
@@ -26,7 +30,13 @@ cleanup() {
 }
 trap cleanup EXIT
 
-docker build --file "naapp/$app/Dockerfile" --tag "$image" .
+# The release's build arguments and revision label (scripts/publish_release.py).
+docker build --file "naapp/$app/Dockerfile" \
+  --build-arg "SOURCE_COMMIT=$sha" \
+  --label "org.opencontainers.image.revision=$sha" \
+  --tag "$image" .
+revision=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")
+[ "$revision" = "$sha" ] || { echo "the $app image's revision label is $revision, not $sha" >&2; exit 1; }
 
 # The kids the app's manifest declares; throwaway seeds, readable by the
 # image's user and writable by no one else (the key-file reader's rule).
@@ -57,7 +67,9 @@ docker run --detach --name "$container" --network host \
   --volume "$keys:/keys:ro" \
   --env "${prefix}_DATABASE_URL=$database_url" \
   --env "${prefix}_APP_KEY_FILES=$key_files" \
-  --env "${prefix}_GIT_SHA=$sha" \
+  --env RENDER_SERVICE_ID=srv-imagesmoke0000000000 \
+  --env "RENDER_SERVICE_NAME=$app" \
+  --env "RENDER_EXTERNAL_HOSTNAME=$app-image-smoke.onrender.com" \
   "$image" >/dev/null
 
 for _ in $(seq 60); do
@@ -77,5 +89,11 @@ app, sha, body = sys.argv[1:]
 live = json.loads(body)
 assert live.get("service") == app, live
 assert live.get("build") == {"git_sha": sha}, live
+assert live.get("deployment") == {
+    "service_id": "srv-imagesmoke0000000000",
+    "service_name": app,
+    "hostname": f"{app}-image-smoke.onrender.com",
+    "origin_url": f"https://{app}-image-smoke.onrender.com",
+}, live
 print(f"the {app} image serves /live as {app} at {sha}")
 PY

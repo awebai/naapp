@@ -527,7 +527,7 @@ class ProductionRequest:
     credential: str
 
 
-async def approval_request(root, kind):
+async def approval_request(root, kind, *, backend_item=None):
     """Seed confirmed metadata, then mint through the actual signed root tool.
 
     Configuration is fixture state; B1, admission, B2 association/audit and TLS
@@ -552,16 +552,37 @@ async def approval_request(root, kind):
     credential = uuid4().hex
     async with db.transaction() as tx:
         await records.create_policy(tx, installation_id, policy, team_id=member.team_id)
-        await records.create_secret(
-            tx, installation_id, member.team_id, SecretRecord.from_after(SECRET)
+        record = SecretRecord.from_after(
+            {**SECRET, "backend": "onepassword" if backend_item is not None else "native"}
         )
-        version = await custody.sealer.ingest(
-            tx,
-            installation_id=installation_id,
-            team_id=member.team_id,
-            secret_id=SECRET["secret_id"],
-            value=encode_value("bearer", {"value": credential}),
-        )
+        await records.create_secret(tx, installation_id, member.team_id, record)
+        if backend_item is None:
+            version = await custody.sealer.ingest(
+                tx,
+                installation_id=installation_id,
+                team_id=member.team_id,
+                secret_id=record.secret_id,
+                value=encode_value("bearer", {"value": credential}),
+            )
+        else:
+            from aweb_secrets.custody.onepassword import project_item
+            from tests.custody.test_onepassword import reference
+
+            token = await custody.stage_backend_credential(
+                tx, installation_id=installation_id, team_id=member.team_id,
+                value=encode_value("bearer", {"value": credential}),
+            )
+            observed = project_item(reference(), backend_item, credential_context=token)
+            binding = await custody.stage_onepassword_reference(
+                tx, installation_id=installation_id, team_id=member.team_id,
+                secret_id=record.secret_id, observed=observed,
+            )
+            version = binding.context.version
+            await tx.execute(
+                "UPDATE {{tables.onepassword_credentials}} SET active_version=$3"
+                " WHERE installation_id=$1 AND team_id=$2",
+                installation_id, member.team_id, token.version,
+            )
         await records.set_active_version(
             tx, installation_id, member.team_id, SECRET["secret_id"], version
         )

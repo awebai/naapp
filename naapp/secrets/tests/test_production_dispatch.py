@@ -22,9 +22,9 @@ async def member_replay(root, pending):
     )
 
 
-async def decide_run(root, *, decision):
+async def decide_run(root, *, decision, backend_item=None):
     service, client, configured, member, *_ = root
-    pending = await approval_request(root, "run")
+    pending = await approval_request(root, "run", backend_item=backend_item)
     human = configured.console_origin
     db = service.runtime.db()
     before = await db.fetch_all("SELECT payload,signature FROM outbox_events ORDER BY position")
@@ -96,8 +96,8 @@ async def decide_run(root, *, decision):
     return pending
 
 
-async def admitted_run(root) -> ProductionRequest:
-    pending = await decide_run(root, decision="approve")
+async def admitted_run(root, *, backend_item=None) -> ProductionRequest:
+    pending = await decide_run(root, decision="approve", backend_item=backend_item)
     service, *_ = root
     admitted = await member_replay(root, pending)
     assert admitted.status_code == 202 and admitted.json()["state"] == "admitted", (

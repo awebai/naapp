@@ -61,10 +61,12 @@ from aweb_secrets.custody import (
     ValueInvalid,
     decode_value,
 )
+from aweb_secrets.custody.onepassword import SecretVersionChanged
 from aweb_secrets.custody.opening import BackendObservation, UseSecretOpener
 from aweb_secrets.custody.run_pins import PreparedRunPin, RunPins, observation_pin
 from aweb_secrets.grant import is_secrets_role
 from aweb_secrets.member_types import MemberSubmission, ToolReply
+from aweb_secrets.onepassword_reconciliation import BackendReconciler
 from aweb_secrets.policy import IDENTIFIER
 from aweb_secrets.redaction import KnownValues
 from aweb_secrets.response_audit import ResponseKey
@@ -251,8 +253,12 @@ class RunDispatch:
         claim_wait: timedelta,
         derived_max_ttl_s: int,
         internal_destinations: InternalDestinations,
+        reconciler: BackendReconciler | None = None,
+        after_reconcile: Callable[[str, str, tuple[str, ...]], Awaitable[None]] | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
+        if (reconciler is None) != (after_reconcile is None):
+            raise ValueError("backend reconciliation requires postcommit cache cleanup")
         if (
             not isinstance(response_key, ResponseKey)
             or not isinstance(service_key, SigningKey)
@@ -263,6 +269,7 @@ class RunDispatch:
         ):
             raise ValueError("run composition requires valid keys and bounded lifetimes")
         self._db, self._fence, self._opener = db, fence, opener
+        self._reconciler, self._after_reconcile = reconciler, after_reconcile
         self._pins = pins
         self._committer, self._response_key, self._service_key = (
             committer,
@@ -790,6 +797,10 @@ class RunDispatch:
                 view = await self._registration_view(grant.team_id)
                 try:
                     opened = await self._open(original)
+                except SecretVersionChanged:
+                    return await self._preparation_failed(
+                        submission, grant, original, "secret_version_changed"
+                    )
                 except (CustodyUnavailable, ValueInvalid, TimeoutError):
                     return await self._preparation_failed(
                         submission, grant, original, "custody_unavailable"
@@ -844,6 +855,23 @@ class RunDispatch:
                 if kind not in CAPTURE_FIELDS:
                     raise CustodyUnavailable("the secret's kind cannot be released to a runner")
                 observation = await self._opener.observe(context)
+                if (
+                    observation is not None
+                    and observation.item_version != observation.binding.item_version
+                ):
+                    if self._reconciler is None or self._after_reconcile is None:
+                        raise CustodyUnavailable("backend reconciliation unavailable")
+                    changed = await self._reconciler.reconcile(
+                        observation, admitted=original.installation
+                    )
+                    await self._after_reconcile(
+                        original.installation.installation_id,
+                        original.installation.team_id,
+                        changed.affected_secret_ids,
+                    )
+                    # Reconciliation retires the old version and its authority;
+                    # this attempt must never open or publish the new value.
+                    raise SecretVersionChanged(observation.item_version)
                 value = await self._opener.open(context)
                 fields = decode_value(kind, value.reveal())
                 required = {

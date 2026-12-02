@@ -36,6 +36,17 @@ RUN groupadd --gid 10001 tasks \
     && useradd --uid 10001 --gid 10001 --create-home --shell /usr/sbin/nologin tasks
 USER 10001:10001
 
+# The exact commit the image is built from, when the build supplies one, as the
+# release does (scripts/publish_release.py): /health reports it as the build.
+# A build without it reports the platform's commit instead, as a
+# repository-backed Render service does; an image-backed service refuses to
+# start without one.
+ARG SOURCE_COMMIT
+RUN test -z "$SOURCE_COMMIT" || { test "${#SOURCE_COMMIT}" -eq 40 \
+    && case "$SOURCE_COMMIT" in *[!0-9a-f]*) exit 1;; esac; }
+ENV TASKS_GIT_SHA=$SOURCE_COMMIT
+LABEL org.opencontainers.image.revision=$SOURCE_COMMIT
+
 EXPOSE 8765
 # Probes /live, which checks no dependency: a database outage must not make an
 # orchestrator restart a process that is serving requests.

@@ -3,7 +3,9 @@
     python -m aweb_naapp.ops [--config FILE] [--env-file FILE] COMMAND
 
 status and verify only read. deploy, rollback, suspend, resume and job mutate the
-service and require --apply plus the exact service ID. job runs only a job listed
+service and require --apply plus the exact service ID. An image-backed service
+(its config names an image_repository) is deployed, verified and rolled back by
+image digest, each image named with the commit it was built from. job runs only a job listed
 in the app's ops/one-off-jobs.json, with each typed slot given as slot=value.
 Each prints one JSON result. suspend, resume and job report an outcome and exit 3
 unless it is suspended, resumed or succeeded; a failure before anything was sent
@@ -32,8 +34,12 @@ def parser() -> argparse.ArgumentParser:
     sub.add_parser("status")
     deploy = sub.add_parser("deploy")
     deploy.add_argument("--commit", default=os.environ.get("PROD_COMMIT", ""))
+    deploy.add_argument("--image-digest", default=os.environ.get("PROD_IMAGE_DIGEST", ""))
     deploy.add_argument("--rollback-deploy-id", default=os.environ.get("ROLLBACK_DEPLOY_ID", ""))
     deploy.add_argument("--rollback-commit", default=os.environ.get("ROLLBACK_COMMIT", ""))
+    deploy.add_argument(
+        "--rollback-image-digest", default=os.environ.get("ROLLBACK_IMAGE_DIGEST", "")
+    )
     deploy.add_argument("--repo-root", default=".")
     # Only for the first deploy after the service moved repositories: the repository
     # it moved from, repeated in its own confirmation.
@@ -51,11 +57,18 @@ def parser() -> argparse.ArgumentParser:
     verify = sub.add_parser("verify")
     verify.add_argument("--deploy-id", default=os.environ.get("PROD_DEPLOY_ID", ""))
     verify.add_argument("--commit", default=os.environ.get("PROD_COMMIT", ""))
+    verify.add_argument("--image-digest", default=os.environ.get("PROD_IMAGE_DIGEST", ""))
     rollback = sub.add_parser("rollback")
     rollback.add_argument("--rollback-deploy-id", default=os.environ.get("ROLLBACK_DEPLOY_ID", ""))
     rollback.add_argument("--rollback-commit", default=os.environ.get("ROLLBACK_COMMIT", ""))
     rollback.add_argument("--current-deploy-id", default=os.environ.get("CURRENT_DEPLOY_ID", ""))
     rollback.add_argument("--current-commit", default=os.environ.get("CURRENT_COMMIT", ""))
+    rollback.add_argument(
+        "--rollback-image-digest", default=os.environ.get("ROLLBACK_IMAGE_DIGEST", "")
+    )
+    rollback.add_argument(
+        "--current-image-digest", default=os.environ.get("CURRENT_IMAGE_DIGEST", "")
+    )
     rollback.add_argument("--confirm-service-id", default=os.environ.get("CONFIRM_SERVICE_ID", ""))
     # Only to observe or restore while suspended: the rollback runs on a suspended
     # service and reads back what Render did, with a structured result.
@@ -86,6 +99,16 @@ def run(args: argparse.Namespace) -> dict:
         render.confirm_apply(config, apply=args.apply, confirm_service_id=args.confirm_service_id)
     if args.command == "deploy":
         render.confirm_repository_change(args.from_repository, args.confirm_from_repository)
+    if config.image_backed and args.command in {"deploy", "verify"}:
+        render.require_digest(args.image_digest)
+    if config.image_backed and args.command == "rollback":
+        if args.allow_suspended:
+            raise render.OpsError(
+                "ALLOW_SUSPENDED rolls back a repository-backed service by deploy; "
+                "an image-backed service rolls back by digest"
+            )
+        render.require_digest(args.rollback_image_digest, "rollback image digest")
+        render.require_digest(args.current_image_digest, "current image digest")
     if args.command == "resume":
         render.require_commit(args.commit)
     if args.command == "job":
@@ -95,6 +118,18 @@ def run(args: argparse.Namespace) -> dict:
     client = render.RenderClient(render.load_api_key(Path(args.env_file).expanduser()))
     if args.command == "status":
         return render.status(client, config)
+    if args.command == "deploy" and config.image_backed:
+        return render.deploy_digest(
+            client,
+            config,
+            digest=args.image_digest,
+            commit=args.commit,
+            rollback_deploy_id=args.rollback_deploy_id,
+            rollback_digest=args.rollback_image_digest,
+            rollback_commit=args.rollback_commit,
+            repo_root=Path(args.repo_root),
+            timeout_seconds=args.timeout,
+        )
     if args.command == "deploy":
         return render.deploy(
             client,
@@ -110,6 +145,10 @@ def run(args: argparse.Namespace) -> dict:
         return render.wait(
             client, config, deploy_id=args.deploy_id, commit=args.commit, timeout_seconds=args.timeout
         )
+    if args.command == "verify" and config.image_backed:
+        return render.verify_digest(
+            client, config, deploy_id=args.deploy_id, digest=args.image_digest, commit=args.commit
+        )
     if args.command == "verify":
         return render.verify(client, config, deploy_id=args.deploy_id, commit=args.commit)
     if args.command == "suspend":
@@ -118,6 +157,18 @@ def run(args: argparse.Namespace) -> dict:
         return suspension.resume(client, config, commit=args.commit, timeout_seconds=args.timeout)
     if args.command == "job":
         return jobs.run_job(client, config, listed, timeout_seconds=args.timeout)
+    if config.image_backed:
+        return render.rollback_digest(
+            client,
+            config,
+            rollback_deploy_id=args.rollback_deploy_id,
+            rollback_digest=args.rollback_image_digest,
+            rollback_commit=args.rollback_commit,
+            current_deploy_id=args.current_deploy_id,
+            current_digest=args.current_image_digest,
+            current_commit=args.current_commit,
+            timeout_seconds=args.timeout,
+        )
     if args.allow_suspended:
         return suspension.rollback_suspended(
             client,

@@ -111,6 +111,7 @@ from aweb_secrets.human_holding_identity import owner_holding_identity
 from aweb_secrets.installation_lookup import InstallationLookup
 from aweb_secrets.jobs import apply_job_migrations
 from aweb_secrets.metadata_routes import MetadataServices, metadata_router
+from aweb_secrets.onepassword_reconciliation import BackendReconciler
 from aweb_secrets.owners import OWNER_ROLE, OwnerDirectory, apply_owner_migrations, is_owner_scope
 from aweb_secrets.passkey_context import PasskeyContexts
 from aweb_secrets.passkey_email import PasskeyEmailDelivery
@@ -440,9 +441,13 @@ async def _compose(
         native=SecretOpener(provider, db),
         credential_opener=BackendCredentialOpener(provider, db),
     )
+    reconciler = BackendReconciler(
+        db=db, custody=custody, containment=containment, fence=fence
+    )
     common: dict[str, Any] = dict(
         fence=fence,
         opener=opener,
+        reconciler=reconciler,
         committer=committer,
         response_key=response_key,
         producer=runtime.hook_producer,
@@ -476,6 +481,7 @@ async def _compose(
     runs = run_dispatch(
         db,
         **common,
+        after_reconcile=containment.evict,
         pins=custody.run_pins,
         passkeys=passkeys,
         origin=settings.public_origin,

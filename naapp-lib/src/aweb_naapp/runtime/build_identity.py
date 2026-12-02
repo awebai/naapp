@@ -48,8 +48,8 @@ def resolve_render_deployment_identity() -> dict[str, str] | None:
     """Return Render's automatic public deployment metadata when available.
 
     A commit by itself remains valid build identity for local tests. Once any
-    automatic service field is present, the service fields are required, and
-    the git fields are either all present (a repository-backed service) or all
+    other automatic field is present, the service fields are required, and the
+    git fields are either all present (a repository-backed service) or all
     absent (an image-backed service, whose build identity is the source SHA
     baked into its image). Region is intentionally absent: Render publishes no
     automatic region metadata, and a configured value would not independently
@@ -59,7 +59,7 @@ def resolve_render_deployment_identity() -> dict[str, str] | None:
         field: _clean_automatic_value(environment_name)
         for field, environment_name in _RENDER_DEPLOYMENT_ENV.items()
     }
-    if not any(values[field] for field in _RENDER_SERVICE_ENV):
+    if not any(values[field] for field in values if field != "commit"):
         return None
 
     git_present = [field for field in _RENDER_GIT_ENV if values[field] is not None]

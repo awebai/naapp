@@ -148,6 +148,27 @@ def test_render_deployment_identity_rejects_a_partial_git_set(monkeypatch, prese
 
 
 @pytest.mark.parametrize(
+    "git_fields",
+    [
+        ("RENDER_GIT_BRANCH",),
+        ("RENDER_GIT_REPO_SLUG",),
+        ("RENDER_GIT_REPO_SLUG", "RENDER_GIT_BRANCH", "RENDER_GIT_COMMIT"),
+    ],
+)
+def test_mounting_health_refuses_git_metadata_without_render_s_service_fields(
+    monkeypatch, git_fields
+) -> None:
+    # Only a commit by itself is a non-Render build identity; any other
+    # automatic field is Render's metadata and must be complete, even when the
+    # image baked a build.
+    for name in git_fields:
+        monkeypatch.setenv(name, _RENDER_DEPLOYMENT_ENV[name])
+    monkeypatch.setenv(_FALLBACK, _SHA_A)
+    with pytest.raises(ValueError, match="RENDER_SERVICE_ID"):
+        mount_health(FastAPI(), ExampleSettings(_env_file=None))
+
+
+@pytest.mark.parametrize(
     ("name", "value"),
     [
         ("RENDER_SERVICE_ID", "not-a-service"),

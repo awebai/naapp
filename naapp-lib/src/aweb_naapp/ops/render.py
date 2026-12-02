@@ -11,6 +11,7 @@ Standard library only. Nothing here is imported by a naapp at runtime.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -31,6 +32,9 @@ API_BASE = "https://api.render.com/v1"
 COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
 DEPLOY_RE = re.compile(r"^dep-[a-z0-9]+$")
 SERVICE_RE = re.compile(r"^srv-[a-z0-9]+$")
+DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
+IMAGE_REPOSITORY_RE = re.compile(r"^[a-z0-9.-]+(:[0-9]+)?(/[a-z0-9._-]+)+$")
+IMAGE_REF_RE = re.compile(r"^[a-z0-9.-]+(:[0-9]+)?(/[a-z0-9._-]+)+@sha256:[0-9a-f]{64}$")
 TIMESTAMP_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$")
 IN_PROGRESS_STATUSES = {
     "created",
@@ -84,19 +88,32 @@ def _relative_inside_repository(value: str, *, allow_root: bool) -> bool:
     return not path.is_absolute() and ".." not in path.parts
 
 
+_REPOSITORY_BUILD_FIELDS = frozenset({"root_dir", "dockerfile_path", "docker_context"})
+
+
 @dataclass(frozen=True)
 class ProductionConfig:
+    """A repository-backed service, which Render builds from ``repo`` at a
+    commit, or an image-backed one, which runs an ``image_repository`` image
+    by digest. Both name the source ``repo`` and ``branch``: a deploy moves
+    production forward along it."""
+
     service_id: str
     service_name: str
     region: str
     repo: str
     branch: str
-    root_dir: str
-    dockerfile_path: str
-    docker_context: str
     origin_url: str
     public_url: str
     health_path: str
+    root_dir: str = ""
+    dockerfile_path: str = ""
+    docker_context: str = ""
+    image_repository: str = ""
+
+    @property
+    def image_backed(self) -> bool:
+        return bool(self.image_repository)
 
     @classmethod
     def load(cls, path: Path) -> ProductionConfig:
@@ -104,9 +121,14 @@ class ProductionConfig:
             raw = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise OpsError(f"invalid production config: {path}") from exc
-        expected = {item.name for item in fields(cls)}
-        if not isinstance(raw, dict) or set(raw) != expected:
-            raise OpsError(f"production config must have exactly the fields {sorted(expected)}")
+        names = {item.name for item in fields(cls)}
+        repository_backed = names - {"image_repository"}
+        image_backed = names - _REPOSITORY_BUILD_FIELDS
+        if not isinstance(raw, dict) or set(raw) not in (repository_backed, image_backed):
+            raise OpsError(
+                "production config must have exactly the fields "
+                f"{sorted(repository_backed)} or, for an image-backed service, {sorted(image_backed)}"
+            )
         if not all(isinstance(value, str) for value in raw.values()):
             raise OpsError("production config values must be strings")
         config = cls(**raw)
@@ -118,6 +140,10 @@ class ProductionConfig:
             raise OpsError("production URLs must use https")
         if not config.health_path.startswith("/"):
             raise OpsError("health_path must be absolute")
+        if "image_repository" in raw:
+            if not IMAGE_REPOSITORY_RE.fullmatch(config.image_repository):
+                raise OpsError("image_repository must be a registry repository, without a tag or digest")
+            return config
         if not _relative_inside_repository(config.root_dir, allow_root=True):
             raise OpsError("root_dir must be the repository root or a relative path inside it")
         if not _relative_inside_repository(config.dockerfile_path, allow_root=False):
@@ -125,6 +151,123 @@ class ProductionConfig:
         if not _relative_inside_repository(config.docker_context, allow_root=True):
             raise OpsError("docker_context must be a relative path inside the repository")
         return config
+
+
+REVISION_LABEL = "org.opencontainers.image.revision"
+_MANIFEST_MEDIA_TYPES = ", ".join(
+    (
+        "application/vnd.oci.image.index.v1+json",
+        "application/vnd.oci.image.manifest.v1+json",
+        "application/vnd.docker.distribution.manifest.list.v2+json",
+        "application/vnd.docker.distribution.manifest.v2+json",
+    )
+)
+_CHALLENGE_RE = re.compile(r'(\w+)="([^"]*)"')
+
+
+class RegistryClient:
+    """Anonymous reads of a release image from its registry, by digest. Every
+    manifest and blob read must hash to the digest it was asked for."""
+
+    def __init__(self, base_url: str, *, timeout: float = 30.0) -> None:
+        self._base_url = base_url.rstrip("/")
+        self._timeout = timeout
+        self._token: str | None = None
+
+    @classmethod
+    def for_repository(cls, image_repository: str) -> RegistryClient:
+        return cls(f"https://{image_repository.split('/', 1)[0]}")
+
+    def _open(self, url: str, headers: dict[str, str]) -> bytes:
+        try:
+            # A registry may redirect a blob to its storage; the hash check, not
+            # the location, is what makes the content the digest's.
+            with urlopen(Request(url, headers=headers), timeout=self._timeout) as response:
+                return bytes(response.read())
+        except HTTPError as exc:
+            exc.close()
+            raise
+        except (URLError, OSError, HTTPException) as exc:
+            raise OpsError(f"the image registry did not answer: {type(exc).__name__}") from exc
+
+    def _pull_token(self, challenge: str) -> str:
+        """The anonymous pull token a registry's Bearer challenge names."""
+        fields_ = dict(_CHALLENGE_RE.findall(challenge))
+        realm = fields_.get("realm", "")
+        if not challenge.startswith("Bearer ") or not realm.startswith(self._base_url.split("://")[0] + "://"):
+            raise OpsError("the image registry asked for credentials it does not name an anonymous token for")
+        query = urlencode({key: fields_[key] for key in ("service", "scope") if key in fields_})
+        try:
+            answer = json.loads(self._open(f"{realm}?{query}", {"Accept": "application/json"}))
+        except (HTTPError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise OpsError("the image registry refused an anonymous pull token") from exc
+        token = answer.get("token") if isinstance(answer, dict) else None
+        if not isinstance(token, str) or not token:
+            raise OpsError("the image registry refused an anonymous pull token")
+        return token
+
+    def by_digest(self, name: str, kind: str, digest: str) -> Any:
+        """The JSON manifest or blob ``digest`` of repository ``name``, verified by its hash."""
+        url = f"{self._base_url}/v2/{name}/{kind}/{digest}"
+        headers = {"Accept": _MANIFEST_MEDIA_TYPES}
+        for attempt in (1, 2):
+            if self._token:
+                headers["Authorization"] = f"Bearer {self._token}"
+            try:
+                data = self._open(url, headers)
+                break
+            except HTTPError as exc:
+                if exc.code == 401 and attempt == 1:
+                    self._token = self._pull_token(exc.headers.get("WWW-Authenticate", ""))
+                    continue
+                raise OpsError(f"the image registry answered HTTP {exc.code} for {digest}") from exc
+        if "sha256:" + hashlib.sha256(data).hexdigest() != digest:
+            raise OpsError(f"the image registry's content for {digest} does not match its digest")
+        try:
+            return json.loads(data)
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise OpsError(f"the image registry's content for {digest} is not JSON") from exc
+
+    def revisions(self, image_repository: str, digest: str) -> list[tuple[str, str | None]]:
+        """Each entry of the image index ``digest``, in order: its platform
+        (os/architecture, with any variant) and its source revision label."""
+        name = image_repository.split("/", 1)[1]
+        index = _mapping(self.by_digest(name, "manifests", digest))
+        entries = index.get("manifests")
+        if not isinstance(entries, list) or not entries:
+            raise OpsError(f"{digest} is not a multi-platform image index")
+        revisions: list[tuple[str, str | None]] = []
+        for entry in map(_mapping, entries):
+            platform = _mapping(entry.get("platform"))
+            key = f"{text(platform.get('os'))}/{text(platform.get('architecture'))}"
+            if platform.get("variant") is not None:
+                key += f"/{text(platform.get('variant'))}"
+            manifest = _mapping(self.by_digest(name, "manifests", str(entry.get("digest"))))
+            config = _mapping(
+                self.by_digest(name, "blobs", str(_mapping(manifest.get("config")).get("digest")))
+            )
+            labels = _mapping(_mapping(config.get("config")).get("Labels"))
+            revisions.append((key, token(labels.get(REVISION_LABEL), COMMIT_RE)))
+        return revisions
+
+
+def require_image_source(
+    registry: RegistryClient, config: ProductionConfig, digest: str, commit: str, field: str
+) -> None:
+    """The image ``digest`` was built from ``commit``: every entry of its index
+    is labelled so, no platform is listed twice (Render would run only one of
+    them), and it has the linux/amd64 image Render runs."""
+    revisions = registry.revisions(config.image_repository, digest)
+    platforms = [platform for platform, _revision in revisions]
+    repeated = sorted({platform for platform in platforms if platforms.count(platform) > 1})
+    if repeated:
+        raise OpsError(f"{field} {digest} lists {', '.join(repeated)} more than once; nothing was changed")
+    if "linux/amd64" not in platforms or any(revision != commit for _platform, revision in revisions):
+        raise OpsError(
+            f"{field} {digest} is not built from {commit}: its revision labels are "
+            f"{sorted({str(revision) for _platform, revision in revisions})} "
+            f"for {sorted(platforms)}; nothing was changed"
+        )
 
 
 def load_api_key(path: Path) -> str:
@@ -229,6 +372,12 @@ class RenderClient:
             key="deploy",
         )
 
+    def set_image(self, service_id: str, image: dict[str, Any]) -> dict[str, Any]:
+        return self._object("PATCH", f"/services/{service_id}", {"image": image}, key="service")
+
+    def deploy_configured_image(self, service_id: str) -> dict[str, Any]:
+        return self._object("POST", f"/services/{service_id}/deploys", {}, key="deploy")
+
     def rollback(self, service_id: str, deploy_id: str) -> dict[str, Any]:
         return self._object(
             "POST", f"/services/{service_id}/rollback", {"deployId": deploy_id}, key="deploy"
@@ -295,6 +444,11 @@ def deploy_commit(deploy: dict[str, Any]) -> str:
     return text(_mapping(deploy.get("commit")).get("id")) or text(deploy.get("commitId")) or ""
 
 
+def deploy_image(deploy: dict[str, Any]) -> str:
+    """The image ref an image-backed deploy runs, or "" for a deploy of a commit."""
+    return text(_mapping(deploy.get("image")).get("ref")) or ""
+
+
 def commit_ill_typed(deploy: dict[str, Any]) -> bool:
     """The deploy carries commit metadata of another type. Absent metadata is not
     ill-typed: an image-backed deploy in the history has none."""
@@ -321,13 +475,16 @@ def token(value: Any, pattern: re.Pattern[str]) -> str | None:
 
 
 def safe_deploy(deploy: dict[str, Any]) -> dict[str, Any]:
-    return {
+    safe = {
         "id": token(deploy.get("id"), DEPLOY_RE),
         "status": deploy_status(deploy),
         "commit": token(deploy_commit(deploy), COMMIT_RE),
         "created_at": token(deploy.get("createdAt"), TIMESTAMP_RE),
         "finished_at": token(deploy.get("finishedAt"), TIMESTAMP_RE),
     }
+    if deploy_image(deploy):
+        safe["image"] = token(deploy_image(deploy), IMAGE_REF_RE)
+    return safe
 
 
 _ABSENT = object()
@@ -336,7 +493,11 @@ _ABSENT = object()
 def validate_service(
     service: dict[str, Any], config: ProductionConfig, *, suspended: str | None = "not_suspended"
 ) -> None:
-    """Fail closed unless the service is the pinned one; ``suspended=None`` accepts either state."""
+    """Fail closed unless the service is the pinned one; ``suspended=None`` accepts either state.
+
+    An image-backed service is pinned by its id, name, region and URL, its
+    configured image must be an immutable digest of the configured repository,
+    and it runs the image's own command."""
     details = _mapping(service.get("serviceDetails"))
     docker = _mapping(details.get("envSpecificDetails"))
     # An absent rootDir and an empty one both mean the repository root; null does not.
@@ -367,6 +528,23 @@ def validate_service(
         "suspended": "not_suspended",
         "autoDeploy": "no",
     }
+    if config.image_backed:
+        for key in ("repo", "branch", "rootDir", "dockerfilePath", "dockerContext"):
+            del observed[key], expected[key]
+        image_path = text(service.get("imagePath")) or ""
+        if not (
+            IMAGE_REF_RE.fullmatch(image_path)
+            and image_path.startswith(f"{config.image_repository}@")
+        ):
+            raise OpsError(
+                "Render service does not match production config: imagePath is not an "
+                "immutable digest of the configured image repository"
+            )
+        if docker.get("dockerCommand"):
+            raise OpsError(
+                "Render service does not match production config: dockerCommand overrides "
+                "the image's own command"
+            )
     if suspended is None:
         if text(observed["suspended"]) not in SUSPENDED_STATES:
             raise OpsError("Render service has an unknown suspended state")
@@ -383,6 +561,26 @@ def require_commit(value: str, field: str = "commit") -> str:
     if not COMMIT_RE.fullmatch(value):
         raise OpsError(f"{field} must be a full lowercase 40-character Git SHA")
     return value
+
+
+def require_digest(value: str, field: str = "image digest") -> str:
+    if not DIGEST_RE.fullmatch(value):
+        raise OpsError(f"{field} must be exactly sha256:<64 lowercase hex characters>")
+    return value
+
+
+def require_repository_backed(config: ProductionConfig) -> None:
+    if config.image_backed:
+        raise OpsError("this service is image-backed: deploy, verify and roll it back by digest")
+
+
+def require_image_backed(config: ProductionConfig) -> None:
+    if not config.image_backed:
+        raise OpsError("this service is repository-backed: deploy, verify and roll it back by commit")
+
+
+def image_ref(config: ProductionConfig, digest: str) -> str:
+    return f"{config.image_repository}@{digest}"
 
 
 def require_deploy_id(value: str, field: str = "deploy ID") -> str:
@@ -540,8 +738,20 @@ def require_deploy(deploy: dict[str, Any], *, deploy_id: str, commit: str) -> No
         raise OpsError("deploy ID/commit does not match the approved artifact")
 
 
-def require_rollback_artifact(deploy: dict[str, Any], *, deploy_id: str, commit: str) -> None:
-    require_deploy(deploy, deploy_id=deploy_id, commit=commit)
+def require_image_deploy(deploy: dict[str, Any], *, deploy_id: str, ref: str) -> None:
+    if deploy.get("id") != deploy_id or deploy_image(deploy) != ref:
+        raise OpsError("deploy ID/image does not match the approved artifact")
+
+
+def require_rollback_artifact(
+    deploy: dict[str, Any], *, deploy_id: str, commit: str = "", ref: str = ""
+) -> None:
+    """The deploy is the named one, of ``ref`` when an image is named, else of
+    ``commit``, and it went live."""
+    if ref:
+        require_image_deploy(deploy, deploy_id=deploy_id, ref=ref)
+    else:
+        require_deploy(deploy, deploy_id=deploy_id, commit=commit)
     if deploy_status(deploy) not in ROLLBACK_ARTIFACT_STATUSES:
         status = deploy_status(deploy) or "an unknown status"
         raise OpsError(f"rollback artifact is not known-good: {status}")
@@ -551,17 +761,21 @@ def wait_for_deploy(
     client: RenderClient,
     config: ProductionConfig,
     deploy_id: str,
-    expected_commit: str,
+    expected_artifact: str,
     *,
+    artifact: Callable[[dict[str, Any]], str] = deploy_commit,
     timeout_seconds: float = 900,
     interval_seconds: float = 10.0,
     sleep: Callable[[float], None] = time.sleep,
 ) -> dict[str, Any]:
+    """Wait until the deploy is live; ``artifact`` reads what it deploys (its
+    commit, or for an image-backed service its image ref), which must stay
+    ``expected_artifact``."""
     deadline = time.monotonic() + timeout_seconds
     while time.monotonic() < deadline:
         deploy = client.deploy_by_id(config.service_id, deploy_id)
-        if deploy_commit(deploy) != expected_commit:
-            raise OpsError("Render deploy commit changed while waiting")
+        if artifact(deploy) != expected_artifact:
+            raise OpsError("Render deploy artifact changed while waiting")
         status = deploy_status(deploy) or ""
         if status == "live":
             return deploy
@@ -632,6 +846,7 @@ def deploy(
     interval_seconds: float = 10.0,
 ) -> dict[str, Any]:
     """Deploy ``commit``; ``rollback_commit`` is the live commit it moves forward from."""
+    require_repository_backed(config)
     require_commit(commit)
     require_commit(rollback_commit, "rollback commit")
     require_deploy_id(rollback_deploy_id, "rollback deploy ID")
@@ -668,6 +883,7 @@ def wait(
     timeout_seconds: float = 900,
     interval_seconds: float = 10.0,
 ) -> dict[str, Any]:
+    require_repository_backed(config)
     require_deploy_id(deploy_id)
     require_commit(commit)
     validate_service(client.service(config.service_id), config)
@@ -679,6 +895,7 @@ def wait(
 
 
 def verify(client: RenderClient, config: ProductionConfig, *, deploy_id: str, commit: str) -> dict[str, Any]:
+    require_repository_backed(config)
     require_deploy_id(deploy_id)
     require_commit(commit)
     validate_service(client.service(config.service_id), config)
@@ -701,6 +918,7 @@ def rollback(
 ) -> dict[str, Any]:
     """Redeploy an earlier deploy's built artifact. There is deliberately no path that
     deploys a commit here: a commit deploy rebuilds under the current service settings."""
+    require_repository_backed(config)
     require_deploy_id(rollback_deploy_id, "rollback deploy ID")
     require_commit(rollback_commit, "rollback commit")
     require_deploy_id(current_deploy_id, "current live deploy ID")
@@ -724,6 +942,183 @@ def rollback(
         current_live(client.deploys(config.service_id)), deploy_id=created_id, commit=rollback_commit
     )
     return {"rollback_deploy": safe_deploy(finished), "health": check_health(config)}
+
+
+def require_app(config: ProductionConfig, commit: str) -> dict[str, str]:
+    """Every service URL serves the pinned app at ``commit``, by its /live identity."""
+    served: dict[str, str] = {}
+    for url in service_urls(config):
+        identity = app_identity(probe(url), config)
+        if identity is None or identity["git_sha"] != commit:
+            raise OpsError(f"{url} serves {identity and identity['git_sha']}, not the app at {commit}")
+        served[url] = commit
+    return served
+
+
+def wait_for_app(
+    config: ProductionConfig,
+    commit: str,
+    *,
+    timeout_seconds: float,
+    interval_seconds: float,
+    sleep: Callable[[float], None] = time.sleep,
+) -> dict[str, str]:
+    """Wait until every service URL serves the app at ``commit``: Render's router
+    can serve the previous instance for a short while after a deploy reads live."""
+    deadline = time.monotonic() + timeout_seconds
+    while True:
+        try:
+            return require_app(config, commit)
+        except OpsError:
+            if time.monotonic() >= deadline:
+                raise
+        sleep(interval_seconds)
+
+
+def run_image(
+    client: RenderClient,
+    config: ProductionConfig,
+    ref: str,
+    commit: str,
+    *,
+    timeout_seconds: float,
+    interval_seconds: float,
+    app_timeout_seconds: float,
+) -> dict[str, Any]:
+    """Point the service at ``ref``, read the write back, deploy it and wait until
+    it is live and the app serves ``commit``, the image's source commit.
+
+    Render's service update nests the image and ignores fields it does not
+    know, so the write is read back before any deploy is created."""
+    service = client.service(config.service_id)
+    image: dict[str, Any] = {"ownerId": service.get("ownerId"), "imagePath": ref}
+    credential = text(_mapping(service.get("registryCredential")).get("id"))
+    if credential:
+        image["registryCredentialId"] = credential
+    client.set_image(config.service_id, image)
+    configured = text(client.service(config.service_id).get("imagePath"))
+    if configured != ref:
+        raise OpsError(
+            "the image write did not land: the service is not configured for the approved "
+            "image, and no deploy was created"
+        )
+    created = client.deploy_configured_image(config.service_id)
+    deploy_id = require_deploy_id(str(created.get("id") or ""), "created deploy ID")
+    finished = wait_for_deploy(
+        client, config, deploy_id, ref, artifact=deploy_image,
+        timeout_seconds=timeout_seconds, interval_seconds=interval_seconds,
+    )
+    require_image_deploy(current_live(client.deploys(config.service_id)), deploy_id=deploy_id, ref=ref)
+    app = wait_for_app(
+        config, commit, timeout_seconds=app_timeout_seconds, interval_seconds=interval_seconds
+    )
+    return {"deploy": finished, "app": app}
+
+
+def deploy_digest(
+    client: RenderClient,
+    config: ProductionConfig,
+    *,
+    registry: RegistryClient,
+    digest: str,
+    commit: str,
+    rollback_deploy_id: str,
+    rollback_digest: str,
+    rollback_commit: str,
+    repo_root: Path,
+    timeout_seconds: float = 900,
+    interval_seconds: float = 10.0,
+    app_timeout_seconds: float = 300,
+) -> dict[str, Any]:
+    """Deploy the image ``digest``, built from ``commit``, to an image-backed
+    service. The live deploy is the rollback artifact, named by its digest and
+    the commit its app serves; ``commit`` must be strictly ahead of that one on
+    the configured branch."""
+    require_image_backed(config)
+    require_digest(digest)
+    require_commit(commit)
+    require_deploy_id(rollback_deploy_id, "rollback deploy ID")
+    require_digest(rollback_digest, "rollback image digest")
+    require_commit(rollback_commit, "rollback commit")
+    validate_service(client.service(config.service_id), config)
+    live = current_live(client.deploys(config.service_id))
+    require_rollback_artifact(
+        live, deploy_id=rollback_deploy_id, ref=image_ref(config, rollback_digest)
+    )
+    require_app(config, rollback_commit)
+    verify_git_target(
+        repo_root, commit, expected_repo=config.repo, branch=config.branch, live_commit=rollback_commit
+    )
+    require_image_source(registry, config, digest, commit, "image")
+    ran = run_image(
+        client, config, image_ref(config, digest), commit,
+        timeout_seconds=timeout_seconds, interval_seconds=interval_seconds,
+        app_timeout_seconds=app_timeout_seconds,
+    )
+    return {"deploy": safe_deploy(ran["deploy"]), "rollback": safe_deploy(live), "app": ran["app"]}
+
+
+def verify_digest(
+    client: RenderClient, config: ProductionConfig, *, deploy_id: str, digest: str, commit: str
+) -> dict[str, Any]:
+    """The service is configured for the image ``digest``, the named deploy of it
+    is live, and the app serves ``commit``, the image's source commit."""
+    require_image_backed(config)
+    require_deploy_id(deploy_id)
+    require_digest(digest)
+    require_commit(commit)
+    ref = image_ref(config, digest)
+    service = client.service(config.service_id)
+    validate_service(service, config)
+    if service.get("imagePath") != ref:
+        raise OpsError("the configured image is not the approved image")
+    artifact = client.deploy_by_id(config.service_id, deploy_id)
+    require_image_deploy(artifact, deploy_id=deploy_id, ref=ref)
+    require_image_deploy(current_live(client.deploys(config.service_id)), deploy_id=deploy_id, ref=ref)
+    return {"deploy": safe_deploy(artifact), "app": require_app(config, commit)}
+
+
+def rollback_digest(
+    client: RenderClient,
+    config: ProductionConfig,
+    *,
+    registry: RegistryClient,
+    rollback_deploy_id: str,
+    rollback_digest: str,
+    rollback_commit: str,
+    current_deploy_id: str,
+    current_digest: str,
+    current_commit: str,
+    timeout_seconds: float = 900,
+    interval_seconds: float = 10.0,
+    app_timeout_seconds: float = 300,
+) -> dict[str, Any]:
+    """Point an image-backed service back at the image of an earlier deploy that
+    went live, and deploy it. Nothing is rebuilt: the earlier deploy names the
+    exact image, by digest."""
+    require_image_backed(config)
+    require_deploy_id(rollback_deploy_id, "rollback deploy ID")
+    require_digest(rollback_digest, "rollback image digest")
+    require_commit(rollback_commit, "rollback commit")
+    require_deploy_id(current_deploy_id, "current live deploy ID")
+    require_digest(current_digest, "current image digest")
+    require_commit(current_commit, "current live commit")
+    if current_deploy_id == rollback_deploy_id:
+        raise OpsError("current live deploy and rollback artifact must be different")
+    validate_service(client.service(config.service_id), config)
+    live = current_live(client.deploys(config.service_id))
+    require_image_deploy(live, deploy_id=current_deploy_id, ref=image_ref(config, current_digest))
+    artifact = client.deploy_by_id(config.service_id, rollback_deploy_id)
+    ref = image_ref(config, rollback_digest)
+    require_rollback_artifact(artifact, deploy_id=rollback_deploy_id, ref=ref)
+    require_app(config, current_commit)
+    require_image_source(registry, config, rollback_digest, rollback_commit, "rollback image")
+    ran = run_image(
+        client, config, ref, rollback_commit,
+        timeout_seconds=timeout_seconds, interval_seconds=interval_seconds,
+        app_timeout_seconds=app_timeout_seconds,
+    )
+    return {"rollback_deploy": safe_deploy(ran["deploy"]), "app": ran["app"]}
 
 
 class _NoRedirect(HTTPRedirectHandler):

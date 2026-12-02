@@ -1,7 +1,7 @@
 """What the runtime verifier answers for each shared certificate case.
 
 Each request is signed for real by the case's signer. The registry's answers
-(the team key, the published and the revoked certificates) are the case's own.
+(the team key and each certificate's status) are the case's own.
 """
 
 from __future__ import annotations
@@ -38,14 +38,8 @@ def _registry(case: dict) -> httpx.MockTransport:
             if certificate_id not in case["registered_certificate_ids"]:
                 return httpx.Response(404)
             return httpx.Response(200, json=legacy_certificate_status(
-                VECTORS["team_id"], certificate_id, team_did_key=case["team_did_key"],
+                VECTORS["team_id"], team_did_key=case["team_did_key"],
                 revoked_at="2026-11-02T00:00:00Z" if certificate_id in revoked else None))
-        if request.url.path.endswith("/certificates"):
-            page = [
-                {"certificate_id": certificate_id, "revoked_at": "2026-11-02T00:00:00Z" if certificate_id in revoked else None}
-                for certificate_id in case["registered_certificate_ids"]
-            ]
-            return httpx.Response(200, json={"certificates": page, "has_more": False})
         name, domain = VECTORS["team_id"].split(":", 1)
         return httpx.Response(200, json=legacy_team_response(domain, name, team_did_key=case["team_did_key"]))
 

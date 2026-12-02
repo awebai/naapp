@@ -31,7 +31,7 @@ from aweb_logs.retention import apply_retention, purge
 from aweb_logs.verify import verify_chain
 
 from .deployment import no_mail
-from .test_ingest_http import ORIGIN, World, world_fixture  # noqa: F401
+from .test_ingest_http import AWID_DNS, ORIGIN, World, world_fixture  # noqa: F401
 from .test_retention import retention_setting
 
 RETENTION_DAYS = 30
@@ -45,6 +45,7 @@ async def logs_started(world: World):
         world.settings,
         email=no_mail(),
         awid_transport=world.coordination.registry.transport,
+        awid_txt_resolver=AWID_DNS,
         resolver=world.coordination.site.resolver(),
         now=lambda: world.now,
     )

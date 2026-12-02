@@ -52,6 +52,7 @@ from aweb_naapp_testing.compose_lane import (
 from aweb_naapp_testing.compose_lane import (
     docker as _docker,
 )
+from aweb_naapp_testing.lane_registry import found_registered_team
 from customer_acceptance import (
     UPSTREAM,
     confirm_native_bearer,
@@ -448,7 +449,13 @@ def test_the_owner_designates_a_human_holder_registered_on_another_machine(lane:
     assert child.exitstatus == 0, output
     human = first_json(output)
     principal = human["id"]
-    aw(holder.container, "id", "team", "create", "--name", TEAM, "--namespace", DOMAIN, "--registry", REGISTRY)
+    found_registered_team(
+        lane, holder.container, home=lane.runtime / "holder", domain=DOMAIN, name=TEAM,
+        registry=REGISTRY,
+        create=lambda: _docker("exec", holder.container, "aw", "--json", "id", "team", "create",
+                               "--name", TEAM, "--namespace", DOMAIN, "--registry", REGISTRY,
+                               timeout=300),
+    )
 
     # The team key moves to the owner's machine; the holder keeps none.
     team_key = lane.runtime / "holder" / ".awid" / "team-keys" / DOMAIN / f"{TEAM}.key"

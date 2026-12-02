@@ -158,28 +158,25 @@ async def test_runtime_exposes_the_same_exact_human_member_admission(human, regi
     assert proof.membership.team_id == TEAM
 
 
-async def test_an_unreadable_private_team_is_unavailable_not_a_membership_denial(
-    human, registry, caplog
+async def test_a_private_teams_member_is_checked_without_a_recognised_service_token(
+    human, registry
 ):
+    """AWID answers a certificate's status and its team's key act to anyone,
+    a private team's too, so the check needs no credential."""
     member, identity, client, _, _ = human
     await registry.db.execute(
         "UPDATE {{tables.teams}} SET visibility='private' WHERE domain=$1 AND name='people'", DOMAIN
     )
-    unreadable = AWIDTeamCache(
+    cache = AWIDTeamCache(
         registry_url=REGISTRY_URL,
         ttl_seconds=60,
         service_token="unrecognized-fixture-service",
         transport=registry.transport,
     )
-    with pytest.raises(HTTPException) as refused:
-        await check_human_member(
-            unreadable, client, team_id=TEAM, principal=identity, certificate=member.certificate()
-        )
-    assert (refused.value.status_code, refused.value.detail) == (
-        503,
-        "principal_status_unavailable",
+    proof = await check_human_member(
+        cache, client, team_id=TEAM, principal=identity, certificate=member.certificate()
     )
-    assert_refusal_log(caplog, "team_observation_unavailable")
+    assert proof.principal == identity and proof.did_key == member.did_key
 
 
 class _RedisClock(KeyRecordingRedis):

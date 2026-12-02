@@ -24,6 +24,7 @@ from aweb_naapp.runtime.event_emit import AppEvents
 from aweb_naapp.runtime.installation import InstallationRefused
 from aweb_naapp.runtime.team_auth import Principal
 from aweb_naapp_testing import Member
+from awid.standing_clock import TimeInterval
 from awid_service.testing import REGISTRY_URL, SERVICE_TOKEN, dns_naming
 from nacl.signing import SigningKey
 
@@ -45,9 +46,16 @@ class Clock:
     """The lease clock: real time, moved forward by the tests that need expiry."""
 
     offset: timedelta = field(default_factory=timedelta)
+    uncertainty: timedelta = field(default_factory=timedelta)
 
     def __call__(self) -> datetime:
         return datetime.now(UTC) + self.offset
+
+    def interval(self) -> TimeInterval:
+        """The standing clock's form: the same time as its earliest bound,
+        exact unless a test widens ``uncertainty``."""
+        now = self()
+        return TimeInterval(now, now + self.uncertainty, "test clock")
 
 
 @dataclass
@@ -128,6 +136,7 @@ async def world_fixture(coordination, test_db_factory, tmp_path):
         settings, awid_transport=coordination.registry.transport,
         awid_txt_resolver=dns_naming(DOMAIN, NAMESPACE_KEY),
         resolver=coordination.site.resolver(), clock=clock,
+        standing_clock=clock.interval,
     )
     async with app.router.lifespan_context(app):
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=ORIGIN) as client:

@@ -237,6 +237,38 @@ facts raise 503 with `detail.code=current_membership_unavailable`; propagate
 that retryable failure rather than treating it as revoked authority. The host
 still checks the creator's page/installation permissions separately.
 
+### Member standing
+
+`AWEB_MEMBER_STANDING` is the fleet-wide standing cutover, under the aweb
+server's own name, and it is off by default. When it's on, every ordinary
+member request carries its registry-signed standing statement in the v2
+payload (docs/team-auth-envelope-v2.md, "Ordinary member standing").
+
+The runtime verifies that statement with `awid.member_standing`, against
+`AWID_REGISTRY_URL`'s registry and the member's checked certificate. It
+admits the request only when the registry's applied feed, which one
+background follower per process keeps fresh, admits the statement.
+
+`AWEB_STANDING_KEY_PINS` maps a canonical HTTPS registry origin to its
+Ed25519 did:key, and a pin is never replaced by the registry's own answer.
+
+Refusals are the server's:
+- 401 `standing_required`;
+- 401 `standing_invalid`;
+- 403 `standing_denied`;
+- 503 `standing_unavailable`.
+
+Standing is decided at `awid.standing_clock`'s qualified time interval. By
+default `QualifiedClock()` has no time-owner evidence source, so it is
+unqualified on every platform and admission refuses with `standing_unavailable`
+until the deployment supplies evidence; local runs pass `standing_clock` to
+`NaappRuntime`, as the tests do.
+
+Admission at ingress is preliminary for a write that then waits on a lock. The
+write re-decides the same admitted statement, against the applied feed at fresh
+qualified time, after its waits and before it commits
+(`NaappRuntime.standing_guard`); a refusal there rolls the write back.
+
 ### App keys
 
 An app names its signing keys by kid, as key files:

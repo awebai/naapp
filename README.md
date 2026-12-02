@@ -23,13 +23,15 @@ records how `aweb-import` was made, and reproduces it from that aweb commit.
 
 ## Dependencies from aweb
 
-- `awid-service` and the aweb server (`aweb`, used only by tests) are published
-  releases from PyPI, pinned by each project's `uv.lock`.
+- `awid-service` comes by git pin to one aweb commit (its `awid` subdirectory),
+  named in each project's `tool.uv.sources` and resolved in its `uv.lock`; every
+  naapp project pins the same commit. The aweb server (`aweb`, used only by
+  tests) is a published release from PyPI, pinned by each project's `uv.lock`.
 - Tests that run `aw` use the release that `scripts/install-aw.sh` installs,
   checked against its recorded sha256.
-- The `test_production_awid` tests run the AWID release production runs, which
-  `scripts/test-egress/production-awid` pins. Move that pin when production
-  moves.
+- The `test_production_awid` tests run that same AWID commit as a separate
+  process, from `scripts/test-egress/production-awid`, which pins it too: move
+  that pin with the projects' pin.
 - The e2e stacks run the published awid and aweb server images, pinned by
   digest in the shared lane's `lane.compose.yaml` or the app's own Compose file.
 - Two e2e images are still built from aweb's source on GitHub, because aweb

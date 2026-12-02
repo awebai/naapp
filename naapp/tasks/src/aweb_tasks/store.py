@@ -11,7 +11,8 @@ emits. Reading a lease's liveness writes nothing.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -117,7 +118,10 @@ class TaskStore:
         events: AppEvents,
         app_id: str,
         clock: Clock = utc_now,
+        standing_guard: Callable[[], None] = lambda: None,
     ) -> None:
+        """``standing_guard`` re-decides the caller's member standing; it raises
+        the refusal that rolls a write back."""
         self.db = db
         self.installation_id = installation_id
         self.principal = principal
@@ -126,6 +130,15 @@ class TaskStore:
         self.events = events
         self.app_id = app_id
         self.clock = clock
+        self.standing_guard = standing_guard
+
+    @asynccontextmanager
+    async def _write(self) -> AsyncIterator[TransactionManager]:
+        """A write's transaction. The caller's standing, admitted at ingress, is
+        re-decided after every lock wait the write made and before it commits."""
+        async with self.db.transaction() as tx:
+            yield tx
+            self.standing_guard()
 
     # --- locking and facts ---------------------------------------------------
 
@@ -377,7 +390,7 @@ class TaskStore:
         self, *, title: str, body: str, type: str, priority: int, labels: Sequence[str],
         parent: int | None, assignee: str | None,
     ) -> dict[str, Any]:
-        async with self.db.transaction() as tx:
+        async with self._write() as tx:
             number = await self._lock_installation(tx)
             if parent is not None:
                 rows = await self._lock_tasks(tx, [parent])
@@ -403,7 +416,7 @@ class TaskStore:
             return await self._answer(tx, number, now)
 
     async def update(self, number: int, fields: Fields) -> dict[str, Any]:
-        async with self.db.transaction() as tx:
+        async with self._write() as tx:
             # A parent or a close walks the installation's structure.
             structural = fields.parent is not None or fields.status is TaskStatus.CLOSED
             if structural:
@@ -492,7 +505,7 @@ class TaskStore:
             ):
                 lease = _lease(r)
                 seen[r["number"]] = SeenClaim(revision=lease.revision, holder=lease.live_holder(before))
-        async with self.db.transaction() as tx:
+        async with self._write() as tx:
             await self._lock_installation(tx)
             descendants = await self._descendants(tx, number)
             rows = await self._lock_tasks(tx, [number, *descendants])
@@ -512,7 +525,7 @@ class TaskStore:
             return await self._answer(tx, number, now)
 
     async def reopen(self, number: int) -> dict[str, Any]:
-        async with self.db.transaction() as tx:
+        async with self._write() as tx:
             rows = await self._lock_tasks(tx, [number])
             now = self.clock()
             _check(decisions.reopen(self.installation_id, self._task(rows.get(number))))
@@ -520,7 +533,7 @@ class TaskStore:
             return await self._answer(tx, number, now)
 
     async def comment(self, number: int, body: str) -> dict[str, Any]:
-        async with self.db.transaction() as tx:
+        async with self._write() as tx:
             rows = await self._lock_tasks(tx, [number])
             now = self.clock()
             row = rows.get(number)
@@ -535,7 +548,7 @@ class TaskStore:
             return {"author": self.actor, "body": body, "created_at": now.isoformat()}
 
     async def add_dependency(self, number: int, waits_on: int) -> dict[str, Any]:
-        async with self.db.transaction() as tx:
+        async with self._write() as tx:
             await self._lock_installation(tx)
             rows = await self._lock_tasks(tx, [number, waits_on])
             now = self.clock()
@@ -559,7 +572,7 @@ class TaskStore:
             return await self._answer(tx, number, now)
 
     async def remove_dependency(self, number: int, waits_on: int) -> dict[str, Any]:
-        async with self.db.transaction() as tx:
+        async with self._write() as tx:
             await self._lock_installation(tx)
             rows = await self._lock_tasks(tx, [number, waits_on])
             now = self.clock()
@@ -590,7 +603,7 @@ class TaskStore:
 
     async def claim(self, number: int) -> dict[str, Any]:
         seen = await self._seen_claim_revision(number)
-        async with self.db.transaction() as tx:
+        async with self._write() as tx:
             rows = await self._lock_tasks(tx, [number])
             now = self.clock()
             lease = _settle(decisions.claim(
@@ -600,7 +613,7 @@ class TaskStore:
             return await self._answer(tx, number, now)
 
     async def renew_claim(self, number: int, presented_revision: int | None) -> dict[str, Any]:
-        async with self.db.transaction() as tx:
+        async with self._write() as tx:
             rows = await self._lock_tasks(tx, [number])
             now = self.clock()
             row = self._present(rows.get(number))
@@ -612,7 +625,7 @@ class TaskStore:
             return await self._answer(tx, number, now)
 
     async def release(self, number: int, presented_revision: int | None) -> dict[str, Any]:
-        async with self.db.transaction() as tx:
+        async with self._write() as tx:
             rows = await self._lock_tasks(tx, [number])
             now = self.clock()
             row = self._present(rows.get(number))
@@ -623,7 +636,7 @@ class TaskStore:
             return await self._answer(tx, number, now)
 
     async def takeover(self, number: int, presented_revision: int) -> dict[str, Any]:
-        async with self.db.transaction() as tx:
+        async with self._write() as tx:
             rows = await self._lock_tasks(tx, [number])
             now = self.clock()
             task = self._task(rows.get(number))
@@ -715,14 +728,14 @@ class TaskStore:
             self.installation_id, resource,
         )
         seen = None if row is None else row["revision"]
-        async with self.db.transaction() as tx:
+        async with self._write() as tx:
             row = await self._lock_resource(tx, resource)
             now = self.clock()
             lease = _settle(decisions.lock(_lease(row), self.caller, now, presented_revision=seen))
             return await self._lock_changed(tx, resource, row, lease, "locked", "lock", now, reason=reason)
 
     async def renew_lock(self, resource: str, presented_revision: int | None) -> dict[str, Any]:
-        async with self.db.transaction() as tx:
+        async with self._write() as tx:
             row = await self._lock_resource(tx, resource)
             now = self.clock()
             lease = _settle(decisions.renew(
@@ -731,7 +744,7 @@ class TaskStore:
             return await self._lock_changed(tx, resource, row, lease, "lock_renewed", "lock-renew", now, reason=None)
 
     async def unlock(self, resource: str, presented_revision: int | None) -> dict[str, Any]:
-        async with self.db.transaction() as tx:
+        async with self._write() as tx:
             row = await self._lock_resource(tx, resource)
             now = self.clock()
             lease = _settle(decisions.release(
@@ -740,7 +753,7 @@ class TaskStore:
             return await self._lock_changed(tx, resource, row, lease, "unlocked", "unlock", now, reason=None)
 
     async def break_lock(self, resource: str, presented_revision: int) -> dict[str, Any]:
-        async with self.db.transaction() as tx:
+        async with self._write() as tx:
             row = await self._lock_resource(tx, resource)
             now = self.clock()
             previous = _lease(row)
@@ -753,7 +766,7 @@ class TaskStore:
 
     async def release_all(self) -> dict[str, Any]:
         """Every claim and lock the caller holds, released, explicitly."""
-        async with self.db.transaction() as tx:
+        async with self._write() as tx:
             claim_rows = await tx.fetch_all(
                 "SELECT * FROM {{tables.claims}} WHERE installation_id = $1 AND holder_team = $2"
                 " AND holder_identity = $3 ORDER BY number FOR UPDATE",

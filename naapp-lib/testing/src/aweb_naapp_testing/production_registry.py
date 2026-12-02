@@ -1,9 +1,10 @@
-"""The AWID release production runs, as published, for tests that prove a
-service works against it rather than against this repository's AWID.
+"""The registry the apps run on, for tests that prove a service works against
+it served as a separate deployment rather than in the test's own process.
 
-:func:`running_production_registry` serves that release in its own process,
-from the locked project ``PRODUCTION_AWID_PROJECT`` names (in this repository,
-``scripts/test-egress/production-awid``), on a schema of its own in the test's
+:func:`running_production_registry` serves it in its own process, from the
+locked project ``PRODUCTION_AWID_PROJECT`` names (in this repository,
+``scripts/test-egress/production-awid``, pinned to the same aweb
+one-organisation commit as every naapp project), on a schema of its own in the test's
 PostgreSQL. It yields the same :class:`awid_service.testing.Registry` the
 in-process registry gives: seeding writes go to the release's own tables (the
 same 001-011 schema), and its ``transport`` carries each request over real HTTP

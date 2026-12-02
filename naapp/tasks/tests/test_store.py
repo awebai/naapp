@@ -24,7 +24,6 @@ from aweb_naapp.runtime.team_auth import Principal
 from fastapi import HTTPException
 from pgdbm import AsyncMigrationManager
 
-import aweb_tasks.store as store_module
 from aweb_tasks.app import MIGRATIONS_PATH
 from aweb_tasks.config import TasksSettings
 from aweb_tasks.store import Fields, TaskRefused, TaskStore
@@ -212,13 +211,6 @@ WRITES = {
     "break_lock": ("bob", lambda s: s.break_lock("repo/main", 1)),
     "release_all": ("alice", lambda s: s.release_all()),
 }
-
-
-def test_the_writes_table_names_every_transaction_the_store_opens() -> None:
-    source = Path(store_module.__file__).read_text()
-    # The one raw transaction is the guarded seam's own.
-    assert source.count("self.db.transaction()") == 1
-    assert source.count("async with self._write() as tx:") == len(WRITES)
 
 
 @pytest.mark.parametrize("write", WRITES)

@@ -99,6 +99,8 @@ def run(args: argparse.Namespace) -> dict:
         render.confirm_apply(config, apply=args.apply, confirm_service_id=args.confirm_service_id)
     if args.command == "deploy":
         render.confirm_repository_change(args.from_repository, args.confirm_from_repository)
+    if config.image_backed and args.command in {"wait", "resume"}:
+        render.require_repository_backed(config)
     if config.image_backed and args.command in {"deploy", "verify"}:
         render.require_digest(args.image_digest)
     if config.image_backed and args.command == "rollback":
@@ -122,6 +124,7 @@ def run(args: argparse.Namespace) -> dict:
         return render.deploy_digest(
             client,
             config,
+            registry=render.RegistryClient.for_repository(config.image_repository),
             digest=args.image_digest,
             commit=args.commit,
             rollback_deploy_id=args.rollback_deploy_id,
@@ -161,6 +164,7 @@ def run(args: argparse.Namespace) -> dict:
         return render.rollback_digest(
             client,
             config,
+            registry=render.RegistryClient.for_repository(config.image_repository),
             rollback_deploy_id=args.rollback_deploy_id,
             rollback_digest=args.rollback_image_digest,
             rollback_commit=args.rollback_commit,

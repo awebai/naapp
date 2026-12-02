@@ -58,17 +58,23 @@ from:
 
 - **deploy** requires the named live deploy, of the named image, with the app
   serving the named live commit, and the new commit strictly ahead of it on the
-  branch. It writes the service's image, reads the write back, and only then
-  creates a deploy. It waits until that deploy is live and every service URL
+  branch. The new image must be built from that commit: before anything is
+  written, the image index and each platform's config are read from the
+  registry by digest, each checked against its hash, and every platform's
+  `org.opencontainers.image.revision` label must equal the commit. It then
+  writes the service's image, reads the write back, and only then creates a
+  deploy. It waits until that deploy is live and every service URL
   serves the new commit.
 - **verify** requires the service configured for the image, the named deploy of
   it live, and the app serving its commit.
 - **rollback** requires an earlier deploy of the named image that went live,
+  with every platform's revision label equal to the named rollback commit,
   points the service back at that image and deploys it, with the same read-back
   and waits. Nothing is rebuilt.
 
-`prod-wait` and `ALLOW_SUSPENDED` are for repository-backed services; a deploy
-by digest waits for itself.
+`prod-wait`, `prod-resume` and `ALLOW_SUSPENDED` are for repository-backed
+services, and are refused for an image-backed one before any key is read; a
+deploy by digest waits for itself.
 
 ## Provider facts for the hosted rehearsal
 
@@ -90,4 +96,6 @@ service should confirm each assumed fact before a production service moves.
 | Render's router can serve the previous instance briefly after a deploy reads live | Observed by the pilot. Deploy and rollback poll the app's commit within a deadline. |
 | An image-backed service's `serviceDetails` carries `region` and `url` as a repository-backed one does, and `autoDeploy` can be `no` | Assumed. The tool refuses a service whose `autoDeploy` is not `no`. |
 | A start command set on the service (`serviceDetails.envSpecificDetails.dockerCommand`) overrides the image's own | Assumed, as the pilot reads it. The tool refuses a service that sets one. |
+| An image's registry answers anonymous reads with a Bearer challenge whose realm hands out a pull token, serves manifests and configs by digest, and may redirect a blob to its storage | Assumed from the registry API's standard token flow. The release documentation requires anonymous retrieval of a public image to be verified before it is declared pullable. Every read is checked against its digest, so a redirect cannot change the content. |
+| The release image index lists linux/amd64 and linux/arm64, each config labelled with the source commit | Built so by `scripts/publish_release.py:188-191`, and checked before publication by `scripts/oci-exact-publish.sh`. |
 | `POST /v1/services/{id}/rollback` for an image-backed service | Not used: a rollback by digest re-points the image instead, so the configured image always names what runs. |

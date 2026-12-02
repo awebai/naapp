@@ -11,6 +11,7 @@ Standard library only. Nothing here is imported by a naapp at runtime.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -150,6 +151,115 @@ class ProductionConfig:
         if not _relative_inside_repository(config.docker_context, allow_root=True):
             raise OpsError("docker_context must be a relative path inside the repository")
         return config
+
+
+REVISION_LABEL = "org.opencontainers.image.revision"
+_MANIFEST_MEDIA_TYPES = ", ".join(
+    (
+        "application/vnd.oci.image.index.v1+json",
+        "application/vnd.oci.image.manifest.v1+json",
+        "application/vnd.docker.distribution.manifest.list.v2+json",
+        "application/vnd.docker.distribution.manifest.v2+json",
+    )
+)
+_CHALLENGE_RE = re.compile(r'(\w+)="([^"]*)"')
+
+
+class RegistryClient:
+    """Anonymous reads of a release image from its registry, by digest. Every
+    manifest and blob read must hash to the digest it was asked for."""
+
+    def __init__(self, base_url: str, *, timeout: float = 30.0) -> None:
+        self._base_url = base_url.rstrip("/")
+        self._timeout = timeout
+        self._token: str | None = None
+
+    @classmethod
+    def for_repository(cls, image_repository: str) -> RegistryClient:
+        return cls(f"https://{image_repository.split('/', 1)[0]}")
+
+    def _open(self, url: str, headers: dict[str, str]) -> bytes:
+        try:
+            # A registry may redirect a blob to its storage; the hash check, not
+            # the location, is what makes the content the digest's.
+            with urlopen(Request(url, headers=headers), timeout=self._timeout) as response:
+                return bytes(response.read())
+        except HTTPError as exc:
+            exc.close()
+            raise
+        except (URLError, OSError, HTTPException) as exc:
+            raise OpsError(f"the image registry did not answer: {type(exc).__name__}") from exc
+
+    def _pull_token(self, challenge: str) -> str:
+        """The anonymous pull token a registry's Bearer challenge names."""
+        fields_ = dict(_CHALLENGE_RE.findall(challenge))
+        realm = fields_.get("realm", "")
+        if not challenge.startswith("Bearer ") or not realm.startswith(self._base_url.split("://")[0] + "://"):
+            raise OpsError("the image registry asked for credentials it does not name an anonymous token for")
+        query = urlencode({key: fields_[key] for key in ("service", "scope") if key in fields_})
+        try:
+            answer = json.loads(self._open(f"{realm}?{query}", {"Accept": "application/json"}))
+        except (HTTPError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise OpsError("the image registry refused an anonymous pull token") from exc
+        token = answer.get("token") if isinstance(answer, dict) else None
+        if not isinstance(token, str) or not token:
+            raise OpsError("the image registry refused an anonymous pull token")
+        return token
+
+    def by_digest(self, name: str, kind: str, digest: str) -> Any:
+        """The JSON manifest or blob ``digest`` of repository ``name``, verified by its hash."""
+        url = f"{self._base_url}/v2/{name}/{kind}/{digest}"
+        headers = {"Accept": _MANIFEST_MEDIA_TYPES}
+        for attempt in (1, 2):
+            if self._token:
+                headers["Authorization"] = f"Bearer {self._token}"
+            try:
+                data = self._open(url, headers)
+                break
+            except HTTPError as exc:
+                if exc.code == 401 and attempt == 1:
+                    self._token = self._pull_token(exc.headers.get("WWW-Authenticate", ""))
+                    continue
+                raise OpsError(f"the image registry answered HTTP {exc.code} for {digest}") from exc
+        if "sha256:" + hashlib.sha256(data).hexdigest() != digest:
+            raise OpsError(f"the image registry's content for {digest} does not match its digest")
+        try:
+            return json.loads(data)
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise OpsError(f"the image registry's content for {digest} is not JSON") from exc
+
+    def revisions(self, image_repository: str, digest: str) -> dict[str, str | None]:
+        """Each platform's source revision label in the image index ``digest``."""
+        name = image_repository.split("/", 1)[1]
+        index = _mapping(self.by_digest(name, "manifests", digest))
+        entries = index.get("manifests")
+        if not isinstance(entries, list) or not entries:
+            raise OpsError(f"{digest} is not a multi-platform image index")
+        revisions: dict[str, str | None] = {}
+        for entry in map(_mapping, entries):
+            platform = _mapping(entry.get("platform"))
+            key = f"{text(platform.get('os'))}/{text(platform.get('architecture'))}"
+            manifest = _mapping(self.by_digest(name, "manifests", str(entry.get("digest"))))
+            config = _mapping(
+                self.by_digest(name, "blobs", str(_mapping(manifest.get("config")).get("digest")))
+            )
+            labels = _mapping(_mapping(config.get("config")).get("Labels"))
+            revisions[key] = token(labels.get(REVISION_LABEL), COMMIT_RE)
+        return revisions
+
+
+def require_image_source(
+    registry: RegistryClient, config: ProductionConfig, digest: str, commit: str, field: str
+) -> None:
+    """The image ``digest`` was built from ``commit``: every platform's revision
+    label says so, and it has the linux/amd64 image Render runs."""
+    revisions = registry.revisions(config.image_repository, digest)
+    if "linux/amd64" not in revisions or any(value != commit for value in revisions.values()):
+        raise OpsError(
+            f"{field} {digest} is not built from {commit}: its revision labels are "
+            f"{sorted({str(value) for value in revisions.values()})} "
+            f"for {sorted(revisions)}; nothing was changed"
+        )
 
 
 def load_api_key(path: Path) -> str:
@@ -901,6 +1011,7 @@ def deploy_digest(
     client: RenderClient,
     config: ProductionConfig,
     *,
+    registry: RegistryClient,
     digest: str,
     commit: str,
     rollback_deploy_id: str,
@@ -930,6 +1041,7 @@ def deploy_digest(
     verify_git_target(
         repo_root, commit, expected_repo=config.repo, branch=config.branch, live_commit=rollback_commit
     )
+    require_image_source(registry, config, digest, commit, "image")
     ran = run_image(
         client, config, image_ref(config, digest), commit,
         timeout_seconds=timeout_seconds, interval_seconds=interval_seconds,
@@ -962,6 +1074,7 @@ def rollback_digest(
     client: RenderClient,
     config: ProductionConfig,
     *,
+    registry: RegistryClient,
     rollback_deploy_id: str,
     rollback_digest: str,
     rollback_commit: str,
@@ -991,6 +1104,7 @@ def rollback_digest(
     ref = image_ref(config, rollback_digest)
     require_rollback_artifact(artifact, deploy_id=rollback_deploy_id, ref=ref)
     require_app(config, current_commit)
+    require_image_source(registry, config, rollback_digest, rollback_commit, "rollback image")
     ran = run_image(
         client, config, ref, rollback_commit,
         timeout_seconds=timeout_seconds, interval_seconds=interval_seconds,

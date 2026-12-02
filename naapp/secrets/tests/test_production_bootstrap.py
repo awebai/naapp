@@ -27,6 +27,7 @@ from aweb_naapp_testing.team_server_site import team_server_site
 from aweb_naapp_testing.webauthn import SoftAuthenticator
 from awid.did import did_from_public_key
 from awid.dns_verify import DnsVerificationError
+from awid.standing_clock import TimeInterval
 from awid_service.deps import get_domain_verifier
 from awid_service.testing import SERVICE_TOKEN
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
@@ -53,6 +54,12 @@ from tests.test_composition import settings
 from tests.test_console_bootstrap import delivered_url
 from tests.test_jobs import after as job_after
 from tests.test_use_approvals import POLICY_BODY, SECRET
+
+
+def exact_now() -> TimeInterval:
+    """The qualified time member standing is decided at: real time, exactly."""
+    now = datetime.now(UTC)
+    return TimeInterval(now, now, "test clock")
 
 
 def test_committed_hook_keys_match_the_shared_event_and_delivery_identifier_contract():
@@ -145,6 +152,8 @@ async def root(
                 awid_transport=registry.transport,
                 awid_domain_verifier=None if options.get("real_identity_dns") else domain_authority,
                 egress=site.egress(configured),
+                # Past the member standing cutover, real time, exactly.
+                standing_clock=exact_now,
             )
             service.runtime.team_server_directory()._registry_override = no_dns_override
             # The activated receiver is external fixture state, not a running

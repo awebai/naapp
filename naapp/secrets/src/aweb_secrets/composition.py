@@ -50,6 +50,7 @@ from aweb_naapp.runtime.owner_act_router import OwnerActLimiter, mount_owner_act
 from aweb_naapp.runtime.passkeys import Passkeys, RelyingParty
 from aweb_naapp.signing_key import read_signing_key_file
 from awid.dns_verify import DomainVerifier
+from awid.standing_clock import TimeInterval
 from fastapi import APIRouter, Request
 from pgdbm.core import TransactionManager
 
@@ -534,10 +535,12 @@ def create_service(
     awid_transport: httpx.AsyncBaseTransport | None = None,
     awid_domain_verifier: DomainVerifier | None = None,
     egress: OperatorEgress | None = None,
+    standing_clock: Callable[[], TimeInterval | None] | None = None,
 ) -> SecretsService:
     """The production entry point; construction and startup require every
     dependency. ``egress`` is the app's guard for hook deliveries and
-    team-server reads, built from ``settings`` by default."""
+    team-server reads, built from ``settings`` by default.
+    ``standing_clock`` is the qualified time member standing is decided at."""
     key_files = {
         "secret_request_key_file": settings.secret_request_key_file,
         "secret_params_key_file": settings.secret_params_key_file,
@@ -650,6 +653,7 @@ def create_service(
         awid_transport=awid_transport,
         awid_domain_verifier=awid_domain_verifier,
         egress=egress if egress is not None else OperatorEgress.from_settings(settings),
+        standing_clock=standing_clock,
         prepare=prepare,
         tool_routers=(metadata, uses, contain),
         handoff_router=lambda rt: current().handoffs.api_router(),

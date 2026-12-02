@@ -66,7 +66,7 @@ from awid.id_tree_requests import CONTROLLER_REQUEST_TYPE
 from awid.log import canonical_server_origin
 from awid.registry import RegistryClient
 from awid.signing import canonical_json_bytes, load_signing_key_pem, sign_message
-from awid.standing_clock import QualifiedClock
+from awid.standing_clock import QualifiedClock, TimeInterval
 from awid.team_certificate import TeamCertificateError
 from awid.team_ids import build_team_id
 from awid.team_key_acts import MemoryTeamKeyPins
@@ -203,7 +203,7 @@ async def run(
     awid_transport: httpx.AsyncBaseTransport | None = None,
     awid_txt_resolver: TXTOutcomeResolver | None = None,
     resolver: Any = None,
-    standing_clock: Callable[[], datetime | None] | None = None,
+    standing_clock: Callable[[], TimeInterval | None] | None = None,
 ) -> int:
     args = parser().parse_args(argv)
     if settings.awid_service_token is not None:

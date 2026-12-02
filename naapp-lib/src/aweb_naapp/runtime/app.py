@@ -48,7 +48,7 @@ import httpx
 from awid.dns_verify import DomainVerifier
 from awid.external_authority import TXTOutcomeResolver, canonical_registry_origin
 from awid.registry import RegistryClient
-from awid.standing_clock import QualifiedClock
+from awid.standing_clock import QualifiedClock, TimeInterval
 from awid.team_key_acts import TeamKeyPinStore
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.dependencies.models import Dependant
@@ -200,7 +200,7 @@ class NaappRuntime:
         stores: Sequence[Store] = (),
         egress: OperatorEgress | None = None,
         monotonic: MonotonicClock = monotonic_ns,
-        standing_clock: Callable[[], datetime | None] | None = None,
+        standing_clock: Callable[[], TimeInterval | None] | None = None,
         team_key_pins: TeamKeyPinStore | None = None,
     ) -> None:
         """``egress`` is the deployment's one guard; by default it is built
@@ -219,8 +219,10 @@ class NaappRuntime:
         self._awid_domain_verifier = awid_domain_verifier
         self._registry_client: RegistryClient | None = None
         # Past the standing cutover, member standing is decided at the
-        # qualified UTC time (awid.standing_clock), and None from the clock
-        # refuses. It is unknown off Linux: local runs inject ``standing_clock``.
+        # qualified UTC interval (awid.standing_clock), and None from the clock
+        # refuses. QualifiedClock() has no time-owner evidence source, so it
+        # never qualifies until the deployment chooses one: local runs and
+        # tests inject ``standing_clock``.
         self._member_standing: MemberStanding | None = None
         if settings.member_standing:
             self._member_standing = MemberStanding(

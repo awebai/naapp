@@ -21,7 +21,6 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Callable, Mapping
-from datetime import datetime
 
 from awid.did import public_key_from_did
 from awid.member_standing import (
@@ -32,6 +31,7 @@ from awid.member_standing import (
     verify_statement,
 )
 from awid.registry import RegistryClient
+from awid.standing_clock import TimeInterval
 from awid.team_certificate import TeamCertificateError, verify_team_certificate_claims
 from fastapi import HTTPException
 
@@ -107,7 +107,7 @@ class MemberStanding:
         self,
         *,
         issuer: str,
-        clock: Callable[[], datetime | None],
+        clock: Callable[[], TimeInterval | None],
         key_pins: Mapping[str, str],
         poll_interval: float = 5.0,
     ) -> None:
@@ -174,7 +174,7 @@ class MemberStanding:
                 member_did_key=did_key,
             )
             now = self.clock()
-            if view.resume_after() is None and now is not None and now < statement.expires_at:
+            if view.resume_after() is None and now is not None and now.latest < statement.expires_at:
                 follower.anchor(statement)
             view.admit(statement, now=now, generation=generation)
         except StandingRefusal as refusal:

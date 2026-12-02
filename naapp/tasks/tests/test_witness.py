@@ -17,6 +17,7 @@ from typing import Any
 import pytest
 from aweb_naapp_testing import Member
 from aweb_naapp_testing.server import coordination_server
+from awid.standing_clock import TimeInterval
 from awid_service.testing import REGISTRY_URL, dns_naming
 from nacl.signing import SigningKey
 
@@ -105,6 +106,12 @@ async def stored_events(coordination, prepared: dict[str, Any]) -> list[str]:
     return [row["event_type"] for row in rows]
 
 
+def exact_now() -> TimeInterval:
+    """The witness's standing clock in tests: the wall time, taken as exact."""
+    now = datetime.now(UTC)
+    return TimeInterval(now, now, "test clock")
+
+
 async def run(coordination, prepared: dict[str, Any], *, controller: SigningKey = NAMESPACE_KEY,
               settings: TasksSettings | None = None) -> tuple[int, list[str]]:
     out = io.StringIO()
@@ -113,7 +120,7 @@ async def run(coordination, prepared: dict[str, Any], *, controller: SigningKey 
         awid_transport=coordination.registry.transport,
         awid_txt_resolver=dns_naming(DOMAIN, controller),
         resolver=coordination.site.resolver(),
-        standing_clock=lambda: datetime.now(UTC),
+        standing_clock=exact_now,
     )
     return status, out.getvalue().splitlines()
 

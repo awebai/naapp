@@ -7,7 +7,6 @@ installation and the verified principal.
 """
 
 from collections.abc import Callable
-from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
@@ -20,6 +19,7 @@ from aweb_naapp.runtime.installation import InstallationRefused, apply_installat
 from aweb_naapp.runtime.operator_egress import OperatorEgress
 from aweb_naapp.runtime.team_auth import refusal
 from awid.external_authority import TXTOutcomeResolver
+from awid.standing_clock import TimeInterval
 from fastapi import Body, Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, model_validator
@@ -128,7 +128,7 @@ def create_app(
     awid_txt_resolver: TXTOutcomeResolver | None = None,
     resolver: Resolver | None = None,
     clock: Clock = utc_now,
-    standing_clock: Callable[[], datetime | None] | None = None,
+    standing_clock: Callable[[], TimeInterval | None] | None = None,
 ) -> FastAPI:
     """Tasks' app. Hook events and team-server reads leave through the guard
     the settings configure; ``resolver`` replaces its DNS resolver.

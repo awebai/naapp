@@ -126,6 +126,22 @@ async def test_a_cold_app_admits_a_member_once_its_feed_reaches_the_statement(wo
     assert await task_count(world) == 1
 
 
+async def test_a_cold_app_anchors_only_a_statement_unexpired_at_its_latest_possible_time(
+    world: World,
+) -> None:
+    alice, _ = world.teams["ours"]
+    issued = await statement(world, alice)
+    # True time may already be a day past now, beyond the statement's expiry.
+    world.clock.uncertainty = timedelta(days=1)
+
+    response = await create(world, alice, [issued])
+
+    assert (response.status_code, code(response)) == (401, "standing_invalid")
+    assert "expired" in response.text
+    assert world.runtime.member_standing()._follower.view.resume_after() is None
+    assert await task_count(world) == 0
+
+
 async def test_another_members_statement_is_refused_before_any_effect(world: World) -> None:
     # A crossed binding: bob's statement on alice's signed request.
     alice, bob = world.teams["ours"]

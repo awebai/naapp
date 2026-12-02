@@ -21,7 +21,9 @@ lint:
 # PROD_COMMIT, PROD_DEPLOY_ID, ROLLBACK_DEPLOY_ID, ROLLBACK_COMMIT,
 # CURRENT_DEPLOY_ID, CURRENT_COMMIT, JOB_NAME, JOB_ARGS (slot=value pairs),
 # ALLOW_SUSPENDED=1 (prod-rollback on a suspended service, observed and read back),
-# RENDER_ENV_FILE.
+# RENDER_ENV_FILE. An image-backed service (its config names an image_repository)
+# names each image by digest beside its source commit: PROD_IMAGE_DIGEST,
+# ROLLBACK_IMAGE_DIGEST, CURRENT_IMAGE_DIGEST; prod-deploy waits for it itself.
 prod-status:
 	uv run python -m aweb_naapp.ops --config $(PROD_CONFIG) status
 

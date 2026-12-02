@@ -258,9 +258,16 @@ Refusals are the server's:
 - 403 `standing_denied`;
 - 503 `standing_unavailable`.
 
-Standing is decided at `awid.standing_clock`'s qualified time. Off Linux
-that clock's sync state is unknown, so admission refuses: local runs pass
-`standing_clock` to `NaappRuntime`, as the tests do.
+Standing is decided at `awid.standing_clock`'s qualified time interval. By
+default `QualifiedClock()` has no time-owner evidence source, so it is
+unqualified on every platform and admission refuses with `standing_unavailable`
+until the deployment supplies evidence; local runs pass `standing_clock` to
+`NaappRuntime`, as the tests do.
+
+Admission at ingress is preliminary for a write that then waits on a lock. The
+write re-decides the same admitted statement, against the applied feed at fresh
+qualified time, after its waits and before it commits
+(`NaappRuntime.standing_guard`); a refusal there rolls the write back.
 
 ### App keys
 

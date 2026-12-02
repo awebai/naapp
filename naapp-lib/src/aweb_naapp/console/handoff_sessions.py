@@ -222,6 +222,7 @@ class ConsoleHandoffs:
         principal: Callable[[Request], Awaitable[Principal]],
         human_member: Callable[..., Awaitable[HumanMemberProof]],
         limiter: LoginLimiter,
+        standing_guard: Callable[[Request], Callable[[], None]],
         requester_parent: RequesterParent | None = None,
     ):
         self.db, self.fence = db, fence
@@ -230,6 +231,10 @@ class ConsoleHandoffs:
         # (handoff-wire 1a). None admits only starts the holder signs.
         self.requester_parent = requester_parent
         self.principal, self.human_member, self.limiter = principal, human_member, limiter
+        # The runtime's standing_guard: a member's start re-decides the
+        # standing it was admitted with after its last lock wait, before it
+        # commits (NaappRuntime.standing_guard).
+        self.standing_guard = standing_guard
         self.store = HandoffStore(db)
         self._member_proofs: dict[tuple[str, str, bytes], HumanMemberProof] = {}
         self._member_locks: WeakValueDictionary[tuple[str, str, bytes], asyncio.Lock] = (
@@ -370,6 +375,7 @@ class ConsoleHandoffs:
         else:
             certificate = request.headers.get("X-AWID-Team-Certificate", "")
         proof = await self._proof(target, certificate)
+        standing = self.standing_guard(request)
         async with self.db.transaction() as tx:
             await self._hold(tx, {"login_evidence_ref": None}, target, proof)
             created = await self.store.create(start, tx=tx, team_id=signer.team_id)
@@ -389,6 +395,7 @@ class ConsoleHandoffs:
                 # The requester's original evidence window is not renewed by
                 # any wait above.
                 requester.require_fresh()
+            standing()
         await self.prune()
         return created
 
@@ -414,12 +421,14 @@ class ConsoleHandoffs:
                     refresh = (target, await self._proof(target, certificate), holding.held_since)
             except HTTPException:
                 refresh = None
+        standing = self.standing_guard(request)
         async with self.db.transaction() as tx:
             created = await self.store.create(start, tx=tx, team_id=signer.team_id)
             if refresh is not None:
                 target, proof, held_since = refresh
                 await self._retain_certificate(tx, target, certificate, held_since=held_since)
                 proof.require_fresh()
+            standing()
         await self.store.prune()
         return created
 

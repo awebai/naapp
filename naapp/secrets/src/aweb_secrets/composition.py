@@ -374,6 +374,7 @@ async def _compose(
         principal=runtime.principal,
         human_member=runtime.check_human_member,
         limiter=console.limiter,
+        standing_guard=runtime.standing_guard,
         requester_parent=requester_parent(runtime.registry_client()),
     )
     custody = Custody(provider, db)

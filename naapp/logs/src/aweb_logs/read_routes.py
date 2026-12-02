@@ -276,10 +276,14 @@ def _artefacts(value: Any) -> list[tuple[bytes, str]]:
 
 
 def reader_removal_router(
-    removals: ReaderRemovals, *, authorized: Callable[..., Awaitable[Authorization]]
+    removals: ReaderRemovals,
+    *,
+    authorized: Callable[..., Awaitable[Authorization]],
+    standing_guard: Callable[[Request], Callable[[], None]],
 ) -> APIRouter:
     """``POST /v1/reader-removals``. Mount only on the agent origin, with the
-    runtime's team-auth dependency for the manifest's ``remove-reader`` tool.
+    runtime's team-auth dependency for the manifest's ``remove-reader`` tool
+    and its ``standing_guard``, which the removal re-decides before it commits.
 
     The body names a current reader's scope. A scope that holds no current
     reader of the member's installation is refused with 404 ``reader_unknown``,
@@ -296,7 +300,12 @@ def reader_removal_router(
         if set(body) != {"scope"} or not isinstance(scope, str):
             raise HTTPException(status_code=400, detail="request_invalid")
         try:
-            await removals.remove(principal=auth.principal, grant=auth.grant, scope=scope)
+            await removals.remove(
+                principal=auth.principal,
+                grant=auth.grant,
+                scope=scope,
+                standing=standing_guard(request),
+            )
         except RemovalRefused as refused:
             raise HTTPException(status_code=refused.status, detail=refused.code) from None
         except InstallationRefused as refused:

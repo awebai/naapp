@@ -38,6 +38,7 @@ from aweb_naapp_testing.database_fixtures import (
 )
 from aweb_naapp_testing.human_members import HumanMember, HumanNamespace, human_namespace
 from aweb_naapp_testing.owner_acts import APP_ID, INSTALLATION_ID, TEAM_ID, TeamOwner, team_owner
+from aweb_naapp_testing.standing import no_standing_guard
 from aweb_naapp_testing.webauthn import SoftAuthenticator
 from awid.did import stable_id_from_public_key
 from awid.signing import canonical_json_bytes
@@ -315,6 +316,7 @@ async def world_fixture(
                 limiter=LoginLimiter(
                     db, client_identity=ClientIdentity(), limit=12, window=timedelta(minutes=1)
                 ),
+                standing_guard=no_standing_guard,
             )
             state.removals = ReaderRemovals(
                 directory,

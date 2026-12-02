@@ -35,6 +35,7 @@ from aweb_naapp.runtime.team_auth import AWIDTeamCache, authenticate_request
 from aweb_naapp_testing import REGISTRY_URL, SERVICE_TOKEN, Member, did_key
 from aweb_naapp_testing.human_members import human_namespace
 from aweb_naapp_testing.owner_acts import INSTALLATION_ID
+from aweb_naapp_testing.standing import no_standing_guard
 from aweb_naapp_testing.webauthn import SoftAuthenticator
 from awid.registry import RegistryClient
 from awid.signing import canonical_json_bytes
@@ -259,6 +260,7 @@ async def journey(world, request, human_member_cache_seconds) -> AsyncIterator[J
             limiter=LoginLimiter(
                 world.db, client_identity=ClientIdentity(), limit=100, window=timedelta(minutes=1)
             ),
+            standing_guard=no_standing_guard,
             # A start by the holder's direct-child agent (handoff-wire 1a),
             # verified against this registry; off unless a test asks for it.
             requester_parent=(

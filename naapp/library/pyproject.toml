@@ -48,7 +48,7 @@ packages = ["src/library"]
 # resolve from PyPI; tokenless certificate verification requires awid's status route
 # (AWID >=0.5.22).
 [tool.uv.sources]
-awid-service = { git = "https://github.com/awebai/aweb", rev = "fd53bc0da5712b595bc2ff945f51784d318c5f22", subdirectory = "awid" }
+awid-service = { git = "https://github.com/awebai/aweb", rev = "efaefae4f20948cfb60467b8261c4cb11d88b6d5", subdirectory = "awid" }
 aweb-naapp = { path = "../../naapp-lib", editable = true }
 aweb-naapp-testing = { path = "../../naapp-lib/testing", editable = true }
 

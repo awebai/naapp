@@ -28,7 +28,7 @@ packages = ["src/aweb_logs"]
 # logs runs on the naapp-lib of the checkout it lives in, so its Docker build uses the
 # repository root as its context (see Dockerfile). awid-service resolves from PyPI.
 [tool.uv.sources]
-awid-service = { git = "https://github.com/awebai/aweb", rev = "fd53bc0da5712b595bc2ff945f51784d318c5f22", subdirectory = "awid" }
+awid-service = { git = "https://github.com/awebai/aweb", rev = "efaefae4f20948cfb60467b8261c4cb11d88b6d5", subdirectory = "awid" }
 aweb-naapp = { path = "../../naapp-lib", editable = true }
 aweb-naapp-testing = { path = "../../naapp-lib/testing", editable = true }
 

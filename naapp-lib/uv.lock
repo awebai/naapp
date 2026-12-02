@@ -287,8 +287,8 @@ dev = [
 requires-dist = [
     { name = "asyncpg", marker = "extra == 'runtime'", specifier = ">=0.32.0" },
     { name = "aweb-naapp", extras = ["egress"], marker = "extra == 'runtime'" },
-    { name = "awid-service", marker = "extra == 'hooks'", git = "https://github.com/awebai/aweb?subdirectory=awid&rev=fd53bc0da5712b595bc2ff945f51784d318c5f22" },
-    { name = "awid-service", marker = "extra == 'runtime'", git = "https://github.com/awebai/aweb?subdirectory=awid&rev=fd53bc0da5712b595bc2ff945f51784d318c5f22" },
+    { name = "awid-service", marker = "extra == 'hooks'", git = "https://github.com/awebai/aweb?subdirectory=awid&rev=efaefae4f20948cfb60467b8261c4cb11d88b6d5" },
+    { name = "awid-service", marker = "extra == 'runtime'", git = "https://github.com/awebai/aweb?subdirectory=awid&rev=efaefae4f20948cfb60467b8261c4cb11d88b6d5" },
     { name = "cbor2", marker = "extra == 'runtime'", specifier = ">=6.1.2" },
     { name = "cryptography", marker = "extra == 'crypto'", specifier = ">=50.0.0" },
     { name = "dnspython", marker = "extra == 'egress'", specifier = ">=2.7.0" },
@@ -358,7 +358,7 @@ requires-dist = [
     { name = "aiosmtpd", specifier = ">=1.4.6" },
     { name = "aweb", marker = "extra == 'server'", specifier = ">=1.27.35" },
     { name = "aweb-naapp", extras = ["hooks", "runtime"], editable = "." },
-    { name = "awid-service", git = "https://github.com/awebai/aweb?subdirectory=awid&rev=fd53bc0da5712b595bc2ff945f51784d318c5f22" },
+    { name = "awid-service", git = "https://github.com/awebai/aweb?subdirectory=awid&rev=efaefae4f20948cfb60467b8261c4cb11d88b6d5" },
     { name = "cbor2", specifier = ">=5.6.0" },
     { name = "cryptography", specifier = ">=46.0.0" },
     { name = "dnspython", specifier = ">=2.7.0" },
@@ -370,7 +370,7 @@ provides-extras = ["server"]
 [[package]]
 name = "awid-service"
 version = "0.5.43"
-source = { git = "https://github.com/awebai/aweb?subdirectory=awid&rev=fd53bc0da5712b595bc2ff945f51784d318c5f22#fd53bc0da5712b595bc2ff945f51784d318c5f22" }
+source = { git = "https://github.com/awebai/aweb?subdirectory=awid&rev=efaefae4f20948cfb60467b8261c4cb11d88b6d5#efaefae4f20948cfb60467b8261c4cb11d88b6d5" }
 dependencies = [
     { name = "asyncpg" },
     { name = "base58" },

@@ -172,11 +172,12 @@ def test_ci_runs_the_e2e_with_the_pinned_aw_release() -> None:
     assert 'NAAPP_AW_BINARY="$${NAAPP_AW_BINARY:-$(AW_DIR)/aw}"' in _recipe("e2e-library")
 
 
-def test_the_e2e_stack_runs_published_awid_by_digest() -> None:
-    """The e2e stack's registry is a published awid image pinned by digest.
+def test_the_e2e_stack_runs_the_awid_the_projects_pin() -> None:
+    """The e2e stack's registry is built from the aweb commit the naapp
+    projects pin awid-service to, with that commit's own release Dockerfile.
 
-    awid is aweb's, released from aweb; a tag can move under a run, a digest
-    cannot. No other repository is checked out to build it.
+    A commit cannot move under a run. No other repository is checked out to
+    build it: compose builds from the pinned git context.
     """
     steps = [step for job in _workflow()["jobs"].values() for step in job["steps"]]
     foreign = [
@@ -190,9 +191,16 @@ def test_the_e2e_stack_runs_published_awid_by_digest() -> None:
     awid = compose["services"]["awid"]
     assert awid == {"extends": {"file": "${NAAPP_E2E_BASE_COMPOSE:?}", "service": "awid"}}
     lane = yaml.safe_load(BASE_COMPOSE.read_text(encoding="utf-8"))
-    image = lane["services"]["awid"].get("image", "")
-    assert re.fullmatch(r"ghcr\.io/awebai/awid:[0-9.]+@sha256:[0-9a-f]{64}", image), image
-    assert "build" not in lane["services"]["awid"]
+    pin = re.search(
+        r'awid-service = \{ git = "https://github\.com/awebai/aweb", rev = "([0-9a-f]{40})", subdirectory = "awid" \}',
+        (_ROOT / "naapp-lib" / "pyproject.toml").read_text(encoding="utf-8"),
+    )
+    assert pin is not None
+    assert "image" not in lane["services"]["awid"]
+    assert lane["services"]["awid"]["build"] == {
+        "context": f"https://github.com/awebai/aweb.git#{pin.group(1)}",
+        "dockerfile": "awid/Dockerfile.release",
+    }
 
 
 def test_ci_also_covers_naapp_lib() -> None:

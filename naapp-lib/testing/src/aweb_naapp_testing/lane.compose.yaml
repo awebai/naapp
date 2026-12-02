@@ -29,7 +29,9 @@ services:
       retries: 30
 
   awid:
-    image: ghcr.io/awebai/awid:0.5.40@sha256:0839d39c97a21de121b6431c93452856967bb92692a633ee821b004c52b87b6b
+    # The registry the naapp projects pin (their awid-service rev): built from
+    # that aweb commit with its own release Dockerfile, so it moves with the pin.
+    build: {context: "https://github.com/awebai/aweb.git#81d110e41c55ff99d786be57201927ee86ae072b", dockerfile: awid/Dockerfile.release}
     dns: ["${NAAPP_E2E_DNS_IP:-127.0.0.11}"]
     environment:
       AWID_DATABASE_URL: "${NAAPP_E2E_DATABASE_URL:?}"

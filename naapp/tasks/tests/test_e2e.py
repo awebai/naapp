@@ -23,6 +23,7 @@ from aweb_naapp_testing.compose_lane import (
     await_awid_txt,
     docker,
 )
+from aweb_naapp_testing.lane_registry import found_registered_team
 from awid.did import did_from_public_key
 from nacl.signing import SigningKey
 
@@ -130,13 +131,18 @@ def lane(tmp_path_factory: pytest.TempPathFactory, request: pytest.FixtureReques
         request.node.add_report_section("teardown", "lane Compose", lane.close())
 
 
-def found_team(lane: ComposeLane, machine: str) -> dict:
+def found_team(lane: ComposeLane, machine: str, home: Path) -> dict:
     """The namespace, its team and one agent member, connected to aweb: the
-    member also owns the team's installations."""
+    member also owns the team's installations. ``home`` is the machine's
+    identity home on the host."""
     prepared = aw(machine, "id", "namespace", "prepare-controller", "--domain", DOMAIN, "--registry", REGISTRY_ORIGIN)
     lane.publish_awid_txt(DOMAIN, prepared["controller_did"])
     await_awid_txt(machine, DOMAIN, prepared["controller_did"])
-    aw(machine, "id", "team", "create", "--name", TEAM, "--namespace", DOMAIN, "--registry", REGISTRY_ORIGIN)
+    found_registered_team(
+        lane, machine, home=home, domain=DOMAIN, name=TEAM, registry=REGISTRY_ORIGIN,
+        create=lambda: docker("exec", machine, "aw", "--json", "id", "team", "create", "--name", TEAM,
+                              "--namespace", DOMAIN, "--registry", REGISTRY_ORIGIN, timeout=300),
+    )
     member = aw(machine, "id", "create", "--name", "alice", "--domain", DOMAIN, "--root-parent",
                 "--registry", REGISTRY_ORIGIN)
     invite = aw(machine, "id", "team", "invite", "--team", TEAM, "--namespace", DOMAIN, "--member-global")
@@ -165,7 +171,7 @@ def test_a_member_creates_claims_locks_and_closes_through_aw_tasks(lane: Compose
     released_aw = os.environ.get("NAAPP_AW_BINARY")
     assert released_aw, "set NAAPP_AW_BINARY to the pinned Linux aw release"
     machine = lane.machine("alice", aw_binary=Path(released_aw))
-    member = found_team(lane, machine)
+    member = found_team(lane, machine, lane.runtime / "alice")
     # The app starts once it is a member of the team it serves.
     admit_app_member(lane, machine)
     lane.up("tasks")
@@ -218,7 +224,7 @@ def test_a_worker_granted_only_the_ordinary_tools_acts_as_its_resident(lane: Com
     released_aw = os.environ.get("NAAPP_AW_BINARY")
     assert released_aw, "set NAAPP_AW_BINARY to the pinned Linux aw release"
     machine = lane.machine("alice", aw_binary=Path(released_aw))
-    member = found_team(lane, machine)
+    member = found_team(lane, machine, lane.runtime / "alice")
     admit_app_member(lane, machine)
     lane.up("tasks")
     assert aw(machine, "plugin", "install", API).get("approved")

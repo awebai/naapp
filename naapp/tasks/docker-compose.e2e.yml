@@ -36,7 +36,7 @@ services:
       - "${NAAPP_E2E_RUNTIME:?}/tls:/runtime/tls:ro"
     depends_on:
       postgres: {condition: service_healthy}
-      awid: {condition: service_started}
+      awid: {condition: service_healthy}
 
   front:
     extends: {file: "${NAAPP_E2E_BASE_COMPOSE:?}", service: front}

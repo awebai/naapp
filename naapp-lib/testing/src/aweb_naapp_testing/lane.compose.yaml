@@ -49,6 +49,14 @@ services:
     networks:
       default:
         aliases: ["awid.svc.test"]
+    healthcheck:
+      # The registry serves once its own /live answers; a rebuild by a later
+      # `up --build` recreates it, and dependents wait for this again.
+      test: ["CMD", "curl", "-f", "http://localhost:8010/live"]
+      interval: 2s
+      timeout: 5s
+      start_period: 5s
+      retries: 30
     depends_on:
       postgres: {condition: service_healthy}
       redis: {condition: service_healthy}

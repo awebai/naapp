@@ -927,6 +927,13 @@ def test_status_refuses_a_service_whose_image_is_not_a_digest_of_the_repository(
         render.status(client, config)
 
 
+def test_status_refuses_an_image_backed_service_whose_start_command_overrides_the_image_s(fake) -> None:
+    state, config, client = _image_ready(fake)
+    state.service["serviceDetails"]["envSpecificDetails"] = {"dockerCommand": "uvicorn elsewhere:app"}
+    with pytest.raises(OpsError, match="dockerCommand"):
+        render.status(client, config)
+
+
 @pytest.fixture()
 def image_history(fake, checkout):
     """The live image is built from ``live``; the approved image from a later commit."""

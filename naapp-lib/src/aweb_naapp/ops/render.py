@@ -377,8 +377,9 @@ def validate_service(
 ) -> None:
     """Fail closed unless the service is the pinned one; ``suspended=None`` accepts either state.
 
-    An image-backed service is pinned by its id, name, region and URL, and its
-    configured image must be an immutable digest of the configured repository."""
+    An image-backed service is pinned by its id, name, region and URL, its
+    configured image must be an immutable digest of the configured repository,
+    and it runs the image's own command."""
     details = _mapping(service.get("serviceDetails"))
     docker = _mapping(details.get("envSpecificDetails"))
     # An absent rootDir and an empty one both mean the repository root; null does not.
@@ -420,6 +421,11 @@ def validate_service(
             raise OpsError(
                 "Render service does not match production config: imagePath is not an "
                 "immutable digest of the configured image repository"
+            )
+        if docker.get("dockerCommand"):
+            raise OpsError(
+                "Render service does not match production config: dockerCommand overrides "
+                "the image's own command"
             )
     if suspended is None:
         if text(observed["suspended"]) not in SUSPENDED_STATES:

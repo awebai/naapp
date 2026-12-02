@@ -89,4 +89,5 @@ service should confirm each assumed fact before a production service moves.
 | Given a multi-platform index digest, Render runs its `linux/amd64` member | Assumed, as the pilot deploys the index digest. |
 | Render's router can serve the previous instance briefly after a deploy reads live | Observed by the pilot. Deploy and rollback poll the app's commit within a deadline. |
 | An image-backed service's `serviceDetails` carries `region` and `url` as a repository-backed one does, and `autoDeploy` can be `no` | Assumed. The tool refuses a service whose `autoDeploy` is not `no`. |
+| A start command set on the service (`serviceDetails.envSpecificDetails.dockerCommand`) overrides the image's own | Assumed, as the pilot reads it. The tool refuses a service that sets one. |
 | `POST /v1/services/{id}/rollback` for an image-backed service | Not used: a rollback by digest re-points the image instead, so the configured image always names what runs. |

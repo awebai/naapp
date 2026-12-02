@@ -883,15 +883,23 @@ def _digest(data: bytes) -> str:
     return "sha256:" + hashlib.sha256(data).hexdigest()
 
 
-def _image(commit: str, *, labels: dict[str, str] | None = None) -> tuple[str, dict[str, bytes]]:
+def _image(
+    commit: str,
+    *,
+    labels: dict[str, str] | None = None,
+    platforms: list[tuple[str, str]] | None = None,
+) -> tuple[str, dict[str, bytes]]:
     """A two-platform release image built from ``commit``, as the release
     publishes it: an index, one manifest per platform, and each platform's
     config labelled with its source revision (``labels`` overrides a
-    platform's). Returns the index digest and every blob by digest."""
+    platform's). ``platforms`` lists the index's entries as (architecture,
+    revision) pairs instead. Returns the index digest and every blob by digest."""
     blobs: dict[str, bytes] = {}
     entries = []
-    for architecture in ("amd64", "arm64"):
-        revision = (labels or {}).get(architecture, commit)
+    listed = platforms or [
+        (architecture, (labels or {}).get(architecture, commit)) for architecture in ("amd64", "arm64")
+    ]
+    for architecture, revision in listed:
         config = json.dumps(
             {"architecture": architecture, "os": "linux", "config": {"Labels": {REVISION_LABEL: revision}}}
         ).encode()
@@ -1119,6 +1127,32 @@ def test_deploy_by_digest_refuses_an_image_with_one_platform_from_another_commit
     state.registry.update(blobs)
     with pytest.raises(OpsError, match="revision"):
         _deploy_digest(client, config, work, digest=mixed, commit=approved, live=live)
+    assert _writes(state) == []
+
+
+@pytest.mark.parametrize("old_first", [True, False])
+def test_deploy_by_digest_refuses_an_index_that_repeats_a_platform(image_history, old_first) -> None:
+    # Every entry of the index is an image Render may run: an older amd64
+    # image beside the approved one refuses, in either order.
+    state, config, client, work, live, approved, _new_digest = image_history
+    amd64 = [("amd64", live), ("amd64", approved)]
+    entries = (amd64 if old_first else amd64[::-1]) + [("arm64", approved)]
+    repeated, blobs = _image(approved, platforms=entries)
+    state.registry.update(blobs)
+    with pytest.raises(OpsError, match="linux/amd64"):
+        _deploy_digest(client, config, work, digest=repeated, commit=approved, live=live)
+    assert _writes(state) == []
+
+
+def test_rollback_by_digest_refuses_an_index_that_repeats_a_platform(fake) -> None:
+    state, config, client = _image_ready(fake)
+    repeated, blobs = _image(
+        EARLIER_COMMIT, platforms=[("amd64", EARLIER_COMMIT), ("amd64", EARLIER_COMMIT), ("arm64", EARLIER_COMMIT)]
+    )
+    state.registry.update(blobs)
+    state.deploys[1]["image"] = {"ref": _ref(repeated)}
+    with pytest.raises(OpsError, match="linux/amd64"):
+        _rollback_digest(client, config, rollback_digest=repeated)
     assert _writes(state) == []
 
 

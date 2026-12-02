@@ -60,8 +60,9 @@ from:
   serving the named live commit, and the new commit strictly ahead of it on the
   branch. The new image must be built from that commit: before anything is
   written, the image index and each platform's config are read from the
-  registry by digest, each checked against its hash, and every platform's
-  `org.opencontainers.image.revision` label must equal the commit. It then
+  registry by digest, each checked against its hash; every entry's
+  `org.opencontainers.image.revision` label must equal the commit, and no
+  platform may be listed twice. It then
   writes the service's image, reads the write back, and only then creates a
   deploy. It waits until that deploy is live and every service URL
   serves the new commit.

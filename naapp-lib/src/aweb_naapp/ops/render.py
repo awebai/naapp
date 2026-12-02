@@ -228,37 +228,45 @@ class RegistryClient:
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise OpsError(f"the image registry's content for {digest} is not JSON") from exc
 
-    def revisions(self, image_repository: str, digest: str) -> dict[str, str | None]:
-        """Each platform's source revision label in the image index ``digest``."""
+    def revisions(self, image_repository: str, digest: str) -> list[tuple[str, str | None]]:
+        """Each entry of the image index ``digest``, in order: its platform
+        (os/architecture, with any variant) and its source revision label."""
         name = image_repository.split("/", 1)[1]
         index = _mapping(self.by_digest(name, "manifests", digest))
         entries = index.get("manifests")
         if not isinstance(entries, list) or not entries:
             raise OpsError(f"{digest} is not a multi-platform image index")
-        revisions: dict[str, str | None] = {}
+        revisions: list[tuple[str, str | None]] = []
         for entry in map(_mapping, entries):
             platform = _mapping(entry.get("platform"))
             key = f"{text(platform.get('os'))}/{text(platform.get('architecture'))}"
+            if platform.get("variant") is not None:
+                key += f"/{text(platform.get('variant'))}"
             manifest = _mapping(self.by_digest(name, "manifests", str(entry.get("digest"))))
             config = _mapping(
                 self.by_digest(name, "blobs", str(_mapping(manifest.get("config")).get("digest")))
             )
             labels = _mapping(_mapping(config.get("config")).get("Labels"))
-            revisions[key] = token(labels.get(REVISION_LABEL), COMMIT_RE)
+            revisions.append((key, token(labels.get(REVISION_LABEL), COMMIT_RE)))
         return revisions
 
 
 def require_image_source(
     registry: RegistryClient, config: ProductionConfig, digest: str, commit: str, field: str
 ) -> None:
-    """The image ``digest`` was built from ``commit``: every platform's revision
-    label says so, and it has the linux/amd64 image Render runs."""
+    """The image ``digest`` was built from ``commit``: every entry of its index
+    is labelled so, no platform is listed twice (Render would run only one of
+    them), and it has the linux/amd64 image Render runs."""
     revisions = registry.revisions(config.image_repository, digest)
-    if "linux/amd64" not in revisions or any(value != commit for value in revisions.values()):
+    platforms = [platform for platform, _revision in revisions]
+    repeated = sorted({platform for platform in platforms if platforms.count(platform) > 1})
+    if repeated:
+        raise OpsError(f"{field} {digest} lists {', '.join(repeated)} more than once; nothing was changed")
+    if "linux/amd64" not in platforms or any(revision != commit for _platform, revision in revisions):
         raise OpsError(
             f"{field} {digest} is not built from {commit}: its revision labels are "
-            f"{sorted({str(value) for value in revisions.values()})} "
-            f"for {sorted(revisions)}; nothing was changed"
+            f"{sorted({str(revision) for _platform, revision in revisions})} "
+            f"for {sorted(platforms)}; nothing was changed"
         )
 
 

@@ -641,3 +641,37 @@ async def test_member_sql_facade_rolls_back_when_a_resource_wait_exhausts_freshn
         await changing
     assert refused.value.code == "authority_unavailable"
     assert await db.fetch_value("SELECT value FROM {{schema}}.member_content WHERE id=1") == "before"
+
+
+async def lock_waiters(db, count):
+    """Until ``count`` backends of this database wait on a lock; at most 10 s."""
+    for _ in range(200):
+        if await db.fetch_value(
+            "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()"
+            " AND wait_event_type = 'Lock'"
+        ) >= count:
+            return
+        await asyncio.sleep(0.05)
+    raise AssertionError(f"{count} backends never waited on a lock")
+
+
+async def test_a_permits_closing_check_takes_no_new_wait_after_its_body(db, setup):
+    """A write's last decision in its body (e.g. member standing) is followed
+    only by the permit's closing check, which re-takes the fence row lock the
+    transaction has held since its opening check, so nothing can wait after it."""
+    fence, _ = setup
+    permit = await fence.permit(TEAM)
+    exclusive = "SELECT 1 FROM {{tables.installation_fences}} WHERE team_id = $1 FOR UPDATE"
+    async with permit.transaction() as tx:
+        # A writer queues for the fence row behind this transaction's share lock.
+        queued = asyncio.ensure_future(db.execute(exclusive, TEAM))
+        await lock_waiters(db, 1)
+        # Any wait from here on fails the transaction instead of blocking.
+        await tx.execute("SET LOCAL lock_timeout = '200ms'")
+    await queued
+    # The timeout does catch a wait on the row while it is share-locked.
+    async with permit.transaction():
+        with pytest.raises(Exception, match="lock timeout"):
+            async with db.transaction() as other:
+                await other.execute("SET LOCAL lock_timeout = '200ms'")
+                await other.execute(exclusive, TEAM)

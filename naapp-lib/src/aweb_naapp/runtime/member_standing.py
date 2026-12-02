@@ -8,6 +8,12 @@ team's certificate is checked at, and admitted by that registry's applied
 feed, which one background follower keeps fresh. Admission makes no registry
 call.
 
+Admission at ingress is preliminary for a write that then waits on a lock:
+:meth:`MemberStanding.admit` returns the request's :class:`AdmittedStanding`,
+and the write re-decides it with :meth:`MemberStanding.recheck` after its last
+wait and before it commits: in aweb's docs/awid-sot.md, already admitted
+work may finish only once its effect is admitted.
+
 The refusals are the aweb server's, in the existing error shape:
 - 401 standing_required: the payload carries no statement;
 - 401 standing_invalid: the statement does not prove standing; fetch a new one;
@@ -21,13 +27,16 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 
 from awid.did import public_key_from_did
 from awid.member_standing import (
     FeedFollower,
+    FeedView,
     RegistryFeedReader,
     StandingRefusal,
     StandingRefusalReason,
+    Statement,
     verify_statement,
 )
 from awid.registry import RegistryClient
@@ -48,6 +57,16 @@ _UNAVAILABLE = frozenset(
         StandingRefusalReason.BAD_RANGE,
     }
 )
+
+
+@dataclass(frozen=True)
+class AdmittedStanding:
+    """The statement that admitted a request at ingress, the view that admitted
+    it and the registry key generation it was verified under. In-process only."""
+
+    statement: Statement
+    view: FeedView
+    generation: int
 
 
 def standing_required() -> HTTPException:
@@ -144,7 +163,9 @@ class MemberStanding:
         self._task = None
         self._follower = None
 
-    def admit(self, *, payload: Mapping, cert_header: str, did_key: str, team_did_key: str) -> None:
+    def admit(
+        self, *, payload: Mapping, cert_header: str, did_key: str, team_did_key: str
+    ) -> AdmittedStanding:
         """Admit the request's member, whose certificate the caller has checked
         under ``team_did_key``, or raise its refusal."""
         try:
@@ -183,4 +204,16 @@ class MemberStanding:
                 # re-reads it at its bounded rate. This request reads nothing.
                 follower.request_key_refresh()
                 raise _unavailable("the registry key is being re-read") from None
+            raise _statement_refusal(refusal) from None
+        return AdmittedStanding(statement=statement, view=view, generation=generation)
+
+    def recheck(self, admitted: AdmittedStanding) -> None:
+        """Re-decide an admitted request at fresh qualified time against the
+        view's applied feed, e.g. after a lock wait, or raise its refusal.
+        It reads nothing, so it is safe under a lock."""
+        try:
+            admitted.view.admit(
+                admitted.statement, now=self.clock(), generation=admitted.generation
+            )
+        except StandingRefusal as refusal:
             raise _statement_refusal(refusal) from None

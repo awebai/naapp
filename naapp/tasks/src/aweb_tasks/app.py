@@ -181,6 +181,7 @@ def create_app(
             events=runtime.app_events,
             app_id=resolved.app_id,
             clock=clock,
+            standing_guard=runtime.standing_guard(request),
         )
 
     Store = Annotated[TaskStore, Depends(store)]

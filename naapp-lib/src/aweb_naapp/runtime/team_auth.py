@@ -863,7 +863,9 @@ async def authenticate_request(
     except TeamCertificateError as exc:
         raise _certificate_refusal(exc) from exc
     if standing is not None:
-        standing.admit(
+        # The receipt a write re-decides after its lock waits
+        # (NaappRuntime.standing_guard).
+        request.state.admitted_standing = standing.admit(
             payload=payload,
             cert_header=cert_header,
             did_key=did_key,

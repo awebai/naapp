@@ -12,6 +12,7 @@ standing_unavailable.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import json
@@ -20,6 +21,7 @@ from typing import Any
 
 import httpx
 import pytest
+from aweb_naapp.runtime.event_emit import AppEvents
 from aweb_naapp_testing import Member, did_key
 from aweb_naapp_testing.redis_database import KeyRecordingRedis, redis_test_url
 from awid.id_tree_requests import CONTROLLER_REQUEST_TYPE
@@ -29,6 +31,7 @@ from nacl.signing import SigningKey
 
 from .test_app import ORIGIN, World, code
 from .test_app import world_fixture as world_fixture
+from .test_store import waiting_on_locks
 
 STANDING_KEY = SigningKey.generate()
 
@@ -184,6 +187,58 @@ async def test_a_revoked_member_is_denied_once_the_feed_shows_it(world: World) -
 
     assert (response.status_code, code(response)) == (403, "standing_denied")
     assert await task_count(world) == 1
+
+
+
+async def effects(world: World) -> dict[str, int]:
+    """Every row a create writes: its task, claim and history, the installation's
+    next number and the emitted event's outbox row."""
+    db = world.db
+    return {
+        "tasks": await db.fetch_value("SELECT count(*) FROM {{tables.tasks}}"),
+        "claims": await db.fetch_value("SELECT count(*) FROM {{tables.claims}}"),
+        "history": await db.fetch_value("SELECT count(*) FROM {{tables.events}}"),
+        "next_number": await db.fetch_value("SELECT max(next_number) FROM {{tables.installations}}"),
+        "outbox": await db.fetch_value("SELECT count(*) FROM {{tables.outbox_events}}"),
+    }
+
+
+async def test_standing_lost_while_a_write_waits_on_its_lock_refuses_the_write(
+    world: World, monkeypatch,
+) -> None:
+    """Ingress admission is preliminary: a write re-decides standing after its
+    lock waits and before it commits (aweb docs/awid-sot.md:1444-1451: already
+    admitted work may finish only once its effect is admitted)."""
+    # The deployment's emits, with an events origin and no drain, so a create's
+    # event stays in the outbox to be counted.
+    monkeypatch.setattr(world.runtime, "_app_events", AppEvents.from_settings(
+        world.settings.model_copy(update={"app_events_origin": "https://aweb.example.test"}),
+        world.runtime.manifest,
+    ))
+    alice, bob = world.teams["ours"]
+    await admitted_once(world, alice)
+    alices, bobs = await statement(world, alice), await statement(world, bob)
+    before = await effects(world)
+
+    async with world.db.transaction() as tx:
+        await tx.execute("SELECT 1 FROM {{tables.installations}} FOR UPDATE")
+        revoked = asyncio.ensure_future(create(world, alice, [alices]))
+        neighbour = asyncio.ensure_future(create(world, bob, [bobs]))
+        # Both requests passed ingress and wait on the installation row.
+        await waiting_on_locks(world.db, 2)
+        await world.coordination.registry.revoke(alice.certificate_id, team_id=alice.team_id)
+        await world.runtime.member_standing().sync_once()
+    refused, admitted = await revoked, await neighbour
+
+    assert refused.status_code == 403, refused.text
+    assert code(refused) == "standing_denied"
+    assert admitted.status_code == 200, admitted.text
+    # Only the neighbour's create took effect.
+    assert await effects(world) == {
+        "tasks": before["tasks"] + 1, "claims": before["claims"] + 1,
+        "history": before["history"] + 1, "next_number": before["next_number"] + 1,
+        "outbox": before["outbox"] + 1,
+    }
 
 
 async def test_a_feed_not_observed_within_its_freshness_is_unavailable(world: World) -> None:

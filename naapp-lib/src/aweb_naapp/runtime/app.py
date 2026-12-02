@@ -112,7 +112,7 @@ from aweb_naapp.runtime.installation import (
     InstallationRefused,
 )
 from aweb_naapp.runtime.manifest_hooks import ManifestEvidence, bounded_body, prepare
-from aweb_naapp.runtime.member_standing import MemberStanding
+from aweb_naapp.runtime.member_standing import MemberStanding, standing_required
 from aweb_naapp.runtime.operator_egress import OperatorEgress
 from aweb_naapp.runtime.principal_status import (
     PrincipalStatusReason,
@@ -738,6 +738,23 @@ class NaappRuntime:
     def member_standing(self) -> MemberStanding | None:
         """Member standing past the cutover; None before it."""
         return self._member_standing
+
+    def standing_guard(self, request: Request) -> Callable[[], None]:
+        """Re-decides ``request``'s ingress standing; a write calls it after its
+        last lock wait and before it commits, and its refusal rolls the write
+        back. Before the cutover it does nothing. Past it, a request with no
+        admitted standing is refused."""
+        standing = self._member_standing
+        if standing is None:
+            return lambda: None
+        admitted = getattr(request.state, "admitted_standing", None)
+
+        def guard() -> None:
+            if admitted is None:
+                raise standing_required()
+            standing.recheck(admitted)
+
+        return guard
 
     def authorized(
         self, *, grants: GrantSource, policy: ActionPolicy, action_kind: ActionKind | None = None

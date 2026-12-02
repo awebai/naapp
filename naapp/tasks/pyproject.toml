@@ -1,6 +1,6 @@
 [project]
 name = "aweb-tasks"
-version = "0.1.0"
+version = "0.1.1"
 description = "A team's tasks, the claims on them and its locks, as an aweb app"
 readme = "README.md"
 license = { text = "MIT" }

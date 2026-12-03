@@ -44,6 +44,7 @@ from aweb_naapp_testing.owner_acts import AUDIENCE, TeamOwner
 from aweb_naapp_testing.smtp import SmtpServer
 from aweb_naapp_testing.team_server_site import TeamServerSite
 from aweb_naapp_testing.webauthn import SoftAuthenticator
+from awid.standing_clock import TimeInterval
 from awid_service.testing import REGISTRY_URL, SERVICE_TOKEN
 
 from aweb_logs.app import create_app
@@ -101,6 +102,15 @@ class Elements(HTMLParser):
         )
 
 
+class StandingClock:
+    """The qualified time member standing is decided at, past the cutover:
+    real time, exactly."""
+
+    def __call__(self) -> TimeInterval:
+        now = datetime.now(UTC)
+        return TimeInterval(now, now, "test clock")
+
+
 class Clock:
     """The monotonic clock logs reads its answers' freshness from. It moves
     only when a test advances it, so a slow answer never expires on arrival."""
@@ -135,6 +145,10 @@ class Deployment:
     db: Any
     humans: HumanNamespace
     clock: Clock
+    # The composed runtime and what composed it.
+    runtime: Any
+    settings: LogsSettings
+    email: EmailSettings
     devices: dict[str, SoftAuthenticator] = field(default_factory=dict)
 
 
@@ -225,13 +239,15 @@ async def deployment(
             # logs reads AWID with the namespace's authority, where production
             # checks it in DNS.
             clock = Clock()
+            email = email_settings(smtp, tmp_path)
             service = create_app(
                 settings,
-                email=email_settings(smtp, tmp_path),
+                email=email,
                 monotonic=clock,
                 awid_transport=coordination.registry.transport,
                 resolver=Unresolved(coordination.site),
                 awid_domain_verifier=humans.authority,
+                standing_clock=StandingClock(),
             )
             # Installed at the version 3 logs publishes, as an owner who
             # designates readers pins it.
@@ -270,6 +286,9 @@ async def deployment(
                         db=db,
                         humans=humans,
                         clock=clock,
+                        runtime=service.api_app.state.runtime,
+                        settings=settings,
+                        email=email,
                     )
 
 

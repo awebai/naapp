@@ -29,6 +29,7 @@ from aweb_naapp.console import (
 from aweb_naapp.hooks.envelope import verify
 from aweb_naapp.runtime.origins import split_origins
 from aweb_naapp_testing.owner_acts import TEAM_ID
+from aweb_naapp_testing.standing import no_standing_guard
 from fastapi import APIRouter, FastAPI
 
 from aweb_logs.ledger import append
@@ -124,6 +125,7 @@ def viewer_service(world: World, *, login_limit: int = 12) -> ReaderService:
         principal=no_handoff,
         human_member=world.human_member,
         limiter=limiter,
+        standing_guard=no_standing_guard,
     )
     return ReaderService(
         db=world.db,

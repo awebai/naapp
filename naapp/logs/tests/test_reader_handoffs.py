@@ -27,6 +27,7 @@ from aweb_naapp.runtime.origins import split_origins
 from aweb_naapp.runtime.team_auth import authenticate_request
 from aweb_naapp_testing import Member, did_key
 from aweb_naapp_testing.owner_acts import INSTALLATION_ID, TEAM_ID
+from aweb_naapp_testing.standing import no_standing_guard
 from aweb_naapp_testing.webauthn import SoftAuthenticator
 from awid.signing import canonical_json_bytes
 from fastapi import APIRouter, FastAPI, Request
@@ -197,6 +198,7 @@ async def aw(world: World) -> AsyncIterator[Aw]:
         principal=signer,
         human_member=world.human_member,
         limiter=limiter,
+        standing_guard=no_standing_guard,
     )
     service = ReaderService(
         db=world.db,

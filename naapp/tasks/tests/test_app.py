@@ -8,17 +8,23 @@ clock is injected only so expiry can be reached without waiting a day.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from time import monotonic_ns
 from typing import Any
 from uuid import uuid4
 
 import httpx
 import pytest
 from aweb.app_manifests import FetchedManifest
-from aweb.installations import install_verified_manifest_on
+from aweb.installations import (
+    get_installation_on,
+    install_verified_manifest_on,
+    uninstall_installation_on,
+)
 from aweb_naapp.manifest import load_manifest
 from aweb_naapp.runtime.event_emit import AppEvents
 from aweb_naapp.runtime.installation import InstallationRefused
@@ -91,14 +97,18 @@ def team_members(label: str, aliases: list[str]) -> list[Member]:
     return [first, *rest]
 
 
-async def install(server_db: Any, team_id: str, data: bytes, scopes: list[str]) -> None:
+async def install(
+    server_db: Any, team_id: str, data: bytes, scopes: list[str], *, expected_generation: int | None = None
+) -> None:
     manifest = load_manifest(data)
     fetched = FetchedManifest(
         origin=ORIGIN, url=ORIGIN + "/.well-known/aweb-app.json",
         digest="sha256:" + hashlib.sha256(data).hexdigest(), data=data, manifest=manifest,
     )
     async with server_db.transaction() as tx:
-        await install_verified_manifest_on(tx, team_id=team_id, fetched=fetched, granted_scopes=scopes)
+        await install_verified_manifest_on(
+            tx, team_id=team_id, fetched=fetched, granted_scopes=scopes, expected_generation=expected_generation
+        )
 
 
 @pytest.fixture(name="world")
@@ -166,6 +176,15 @@ async def test_a_member_creates_shows_and_lists_numbered_tasks(world: World) -> 
     assert (shown["title"], shown["status"], shown["claim"], shown["labels"]) == ("Ship it", "open", None, ["release"])
     bugs = await world.ok(alice, "GET", "/v1/tasks?type=bug")
     assert [t["number"] for t in bugs] == [2]
+    # Every list filter (spec §5): status, label, assignee, parent, type and priority.
+    await world.ok(alice, "POST", "/v1/tasks", {"title": "Child", "parent": 1, "assignee": bob.did_key})
+    await world.ok(bob, "PATCH", "/v1/tasks/2", {"status": "blocked"})
+    for query, numbers in [
+        ("status=blocked", [2]), ("status=open", [1, 3]), ("label=release", [1]),
+        (f"assignee={bob.did_key}", [3]), ("parent=1", [3]), ("priority=1", [2]),
+    ]:
+        listed = await world.ok(alice, "GET", f"/v1/tasks?{query}")
+        assert [t["number"] for t in listed] == numbers, query
 
 
 async def test_a_refusal_answers_the_shared_shape_with_its_status(world: World) -> None:
@@ -186,9 +205,16 @@ async def test_claim_close_and_history(world: World) -> None:
     claimed = await world.ok(alice, "POST", "/v1/tasks/1/claim", {})
     assert claimed["claim"]["holder"] == alice.did_key and claimed["claim"]["holder_alias"] == "alice"
     assert [t["number"] for t in await world.ok(bob, "GET", "/v1/active")] == [1]
+    # The holder filter lists one holder's claims (spec §3, §5).
+    assert [t["number"] for t in await world.ok(bob, "GET", f"/v1/active?holder={alice.did_key}")] == [1]
+    assert await world.ok(bob, "GET", f"/v1/active?holder={bob.did_key}") == []
     assert await world.ok(bob, "GET", "/v1/ready") == []
-    # Only closing is protected: another member may still edit and comment.
-    await world.ok(bob, "PATCH", "/v1/tasks/1", {"title": "Work, renamed", "status": "blocked"})
+    # Only closing is protected: another member may still edit and comment,
+    # and reassigning the task does not move its claim (spec §4).
+    edited = await world.ok(
+        bob, "PATCH", "/v1/tasks/1", {"title": "Work, renamed", "status": "blocked", "assignee": bob.did_key}
+    )
+    assert (edited["assignee"], edited["claim"]["holder"]) == (bob.did_key, alice.did_key)
     await world.ok(bob, "POST", "/v1/tasks/1/comments", {"body": "found a snag"})
     refused = await world.call(bob, "POST", "/v1/tasks/1/close", {})
     assert (refused.status_code, code(refused)) == (409, "claimed_by_other")
@@ -202,6 +228,11 @@ async def test_claim_close_and_history(world: World) -> None:
     ]
     assert history[-2]["detail"]["previous_holder"] == alice.did_key
     assert [c["author"]["alias"] for c in await world.ok(alice, "GET", "/v1/tasks/1/comments")] == ["bob"]
+    # A closed task reopens (spec §5).
+    reopened = await world.ok(bob, "POST", "/v1/tasks/1/reopen", {})
+    assert (reopened["status"], reopened["claim"]) == ("open", None)
+    last = (await world.ok(bob, "GET", "/v1/tasks/1/history"))[-1]
+    assert (last["kind"], last["cause"], last["detail"]) == ("status", "reopen", {"status": "open"})
 
 
 async def test_expiry_frees_a_claim_and_a_late_renewal_is_refused(world: World) -> None:
@@ -304,6 +335,43 @@ async def test_each_installation_holds_its_own_tasks(world: World) -> None:
     await world.ok(carol, "POST", "/v1/locks", {"resource": "shared-name"})
 
 
+async def test_an_uninstalled_installations_tasks_are_unreachable_and_a_new_one_starts_empty(
+    world: World, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Spec §2: an uninstalled installation's data is unreachable, and a new
+    installation starts empty, numbered from 1. The app observes the uninstall
+    within the grant's max age, as naapp-lib's owner-act tests observe it
+    (tests/runtime/test_owner_act_router.py: the same window, crossed once)."""
+    monkeypatch.setenv("AWEB_APP_GRANT_MAX_AGE_SECONDS", "2")
+    alice, _ = world.teams["ours"]
+    await world.ok(alice, "POST", "/v1/tasks", {"title": "Before"})
+    observed = await world.runtime.installation_grants().status_for(alice.team_id)
+    assert observed is not None and observed.state == "active" and observed.max_age_seconds == 2
+    server_db = world.coordination.server.db.get_manager("aweb")
+    async with server_db.transaction() as tx:
+        current = await get_installation_on(tx, team_id=alice.team_id, app_id=TEST_APP_ID)
+        await uninstall_installation_on(
+            tx, team_id=alice.team_id, app_id=TEST_APP_ID, expected_generation=current["generation"]
+        )
+    # Cross the observed grant's deadline once; do not clear the cache or force a read.
+    await asyncio.sleep(max(0, (observed.fresh_until - monotonic_ns()) / 1e9) + 0.01)
+    refused = await world.call(alice, "GET", "/v1/tasks/1")
+    assert (refused.status_code, code(refused)) == (403, "scope_denied")
+
+    async with server_db.transaction() as tx:
+        retired = await get_installation_on(tx, team_id=alice.team_id, app_id=TEST_APP_ID)
+    await install(
+        server_db, alice.team_id, served_manifest(dict(world.settings.app_key_files), origin=ORIGIN),
+        ALL_SCOPES, expected_generation=retired["generation"],
+    )
+    # The app's last observation (no scopes) is fresh until its own deadline;
+    # cross it once, as above, before the new installation is read.
+    stale = await world.runtime.installation_grants().status_for(alice.team_id)
+    await asyncio.sleep(max(0, (stale.fresh_until - monotonic_ns()) / 1e9) + 0.01)
+    assert await world.ok(alice, "GET", "/v1/tasks") == []
+    assert (await world.ok(alice, "POST", "/v1/tasks", {"title": "After"}))["number"] == 1
+
+
 @pytest.mark.parametrize(
     ("team", "method", "path", "body"),
     [
@@ -320,6 +388,31 @@ async def test_the_installation_grant_admits_each_tool(world: World, team: str, 
     (member,) = world.teams[team]
     response = await world.call(member, method, path, body)
     assert (response.status_code, code(response)) == (403, "scope_denied")
+
+
+@pytest.mark.parametrize("override", ["takeover", "break", "close-claimed"])
+async def test_a_neighbouring_installation_cannot_override_ours(world: World, override: str) -> None:
+    """Spec §4: a member of a neighbouring team, with every scope on its own
+    installation, cannot take over, break or close-claimed what ours holds."""
+    alice, _ = world.teams["ours"]
+    (carol,) = world.teams["neighbour"]
+    await world.ok(alice, "POST", "/v1/tasks", {"title": "Ours"})
+    claimed = await world.ok(alice, "POST", "/v1/tasks/1/claim", {})
+    locked = await world.ok(alice, "POST", "/v1/locks", {"resource": "ours"})
+    path, body = {
+        "takeover": ("/v1/tasks/1/takeover", {"revision": claimed["claim"]["revision"]}),
+        "break": ("/v1/locks/break", {"resource": "ours", "revision": locked["revision"]}),
+        "close-claimed": ("/v1/tasks/1/close-claimed", {}),
+    }[override]
+    refused = await world.call(carol, "POST", path, body)
+    # The neighbour's request is admitted against its own installation, which
+    # has no task 1 and no lock on "ours".
+    assert (refused.status_code, code(refused)) == {
+        "takeover": (404, "not_found"), "break": (409, "lease_changed"), "close-claimed": (404, "not_found"),
+    }[override]
+    shown = await world.ok(alice, "GET", "/v1/tasks/1")
+    assert (shown["status"], shown["claim"]["holder"]) == ("open", alice.did_key)
+    assert [lock["holder"] for lock in await world.ok(alice, "GET", "/v1/locks")] == [alice.did_key]
 
 
 async def test_an_installation_without_override_still_has_the_ordinary_tools(world: World) -> None:

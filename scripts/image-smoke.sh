@@ -33,7 +33,8 @@ keys=$(mktemp -d)
 
 cleanup() {
   status=$?
-  if [ "$status" -ne 0 ]; then
+  # A failure before the image started leaves no container to show.
+  if [ "$status" -ne 0 ] && docker container inspect "$container" >/dev/null 2>&1; then
     docker logs "$container" 2>&1 | tail -n 60 || true
   fi
   docker rm -f "$container" >/dev/null 2>&1 || true

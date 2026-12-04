@@ -6,7 +6,19 @@ the image, and imports nothing the image does not install.
 
     /app/.venv/bin/python witness/witness.py --registry-url URL --pilot-origin ORIGIN \\
         --team-domain DOMAIN --team-name NAME \\
-        --member-certificate FILE --member-key FILE
+        (--member-home DIR | --member-certificate FILE --member-key FILE)
+
+``--member-home`` is the member's standing home, mounted read-only, with
+naapp-lib/testing/src on the path for its reader (aweb_member_home, a copy of
+aw's standing-home read path). It is read before any remote work, through the
+reader's shared lock: the named team's exact membership, its certificate, the
+home's signing key and its installed creator chain. Its registry pin must be
+``--registry-url`` and its service binding's origin ``--pilot-origin``. A home
+that is refused, or holds no chain, is refused as the certificate check,
+``refused certificate <code>``. The chain is verified in that check, after the
+certificate, for the home's own identity under ``--team-domain``. The team
+server check then requires the team's published server to be the home's
+exact service base.
 
 It uses no registry credential: the Tasks service token must be unset. Tasks'
 other settings (app id, public origin, app key files, egress) come from its
@@ -190,9 +202,46 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--pilot-origin", required=True)
     p.add_argument("--team-domain", required=True)
     p.add_argument("--team-name", required=True)
-    p.add_argument("--member-certificate", required=True, type=Path)
-    p.add_argument("--member-key", required=True, type=Path)
+    p.add_argument("--member-home", type=Path)
+    p.add_argument("--member-certificate", type=Path)
+    p.add_argument("--member-key", type=Path)
     return p
+
+
+def read_member_home(args: argparse.Namespace, team_id: str) -> Any:
+    """The member's signed service binding for ``team_id``, read from its home
+    and pinned to the witness's registry and pilot; refused as the
+    certificate check."""
+    from aweb_member_home import StandingHomeRefused, load_signed_service, resolve
+
+    try:
+        signed = load_signed_service(resolve(args.member_home), team_id)
+    except StandingHomeRefused as refused:
+        raise Refused("certificate", refused.code) from None
+    if signed.service.registry != canonical_registry_origin(args.registry_url):
+        raise Refused("certificate", "registry_pin_mismatch")
+    if signed.service.audience != canonical_server_origin(args.pilot_origin):
+        raise Refused("certificate", "service_binding_mismatch")
+    if signed.chain is None:
+        raise Refused("certificate", "chain_required")
+    return signed
+
+
+async def verify_home_chain(
+    signed: Any,
+    *,
+    domain: str,
+    registry_url: str,
+    transport: httpx.AsyncBaseTransport | None,
+    resolver: TXTOutcomeResolver | None,
+) -> None:
+    from aweb_member_home import StandingHomeRefused, verify_member_chain
+
+    async with aclosing(RegistryClient(registry_url, transport=transport)) as registry:
+        try:
+            await verify_member_chain(signed, domain=domain, registry=registry, resolver=resolver)
+        except StandingHomeRefused as refused:
+            raise Refused("certificate", refused.code) from None
 
 
 async def run(
@@ -206,16 +255,29 @@ async def run(
     standing_clock: Callable[[], TimeInterval | None] | None = None,
 ) -> int:
     args = parser().parse_args(argv)
+    files = {args.member_certificate is not None, args.member_key is not None}
+    if files != ({False} if args.member_home is not None else {True}):
+        print("error: give --member-home, or both --member-certificate and --member-key", file=out)
+        return 2
     if settings.awid_service_token is not None:
         print("error: the Tasks AWID service token must be unset", file=out)
         return 2
-    try:
-        certificate = json.loads(args.member_certificate.read_text(encoding="utf-8"))
-        member_key = load_signing_key_pem(args.member_key.read_bytes())
-    except (OSError, ValueError) as exc:
-        print(f"error: the member certificate or key cannot be read: {exc}", file=out)
-        return 2
     team_id = build_team_id(args.team_domain, args.team_name)
+    home = None
+    if args.member_home is not None:
+        try:
+            home = read_member_home(args, team_id)
+        except Refused as refused:
+            print(f"refused {refused.check} {refused.code}", file=out)
+            return 1
+        certificate, member_key = home.certificate, home.signing_key
+    else:
+        try:
+            certificate = json.loads(args.member_certificate.read_text(encoding="utf-8"))
+            member_key = load_signing_key_pem(args.member_key.read_bytes())
+        except (OSError, ValueError) as exc:
+            print(f"error: the member certificate or key cannot be read: {exc}", file=out)
+            return 2
     certificate_id = str(certificate.get("certificate_id") or "")
     member_did_key = did_key_from_signing_key(member_key)
     cert_header = base64.b64encode(json.dumps(certificate).encode()).decode("ascii")
@@ -263,6 +325,11 @@ async def run(
             raise Refused("certificate", _code(exc)) from None
         except TeamCertificateError as exc:
             raise Refused("certificate", exc.reason) from None
+        if home is not None:
+            await verify_home_chain(
+                home, domain=team_id.split(":", 1)[1], registry_url=args.registry_url,
+                transport=awid_transport, resolver=awid_txt_resolver,
+            )
         print(f"ok certificate id={certificate_id} member={member_did_key}", file=out)
 
         try:
@@ -273,6 +340,8 @@ async def run(
         # path the server is mounted under, as the pilot's /api is.
         if server.audience != canonical_server_origin(args.pilot_origin):
             raise Refused("team_server", "other_server")
+        if home is not None and server.server_url != home.service.base:
+            raise Refused("team_server", "home_other_server")
         print(f"ok team_server server={server.server_url}", file=out)
 
         try:

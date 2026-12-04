@@ -492,6 +492,203 @@ def test_resolve_refuses_an_oversized_marker(temp: Path) -> None:
     assert caught.value.reason == "unrecognized"
 
 
+# -- What Go's decoders refuse --------------------------------------------------
+#
+# The records decode as awconfig decodes them at 81d110e4: YAML with yaml.v3
+# v3.0.1, the credential manifest and marker with encoding/json into their
+# typed structs. Each refused case was checked against Go
+# (yaml.v3 decode.go mapping(); a json.Unmarshal probe of every case here).
+
+
+@pytest.mark.parametrize(
+    "spelling",
+    [
+        pytest.param("{parent}/./{name}", id="dot component"),
+        pytest.param("{parent}/../{parent_name}/{name}", id="dot-dot component"),
+        pytest.param("{parent}//{name}", id="repeated separator"),
+        pytest.param("/{parent}/{name}", id="leading double separator"),
+    ],
+)
+def test_resolve_refuses_a_path_that_is_not_clean(temp: Path, spelling: str) -> None:
+    root = make_standing_home(temp / "home")
+    raw = spelling.format(parent=root.parent, parent_name=root.parent.name, name=root.name)
+    assert refusal(resolve, raw).code == "home_selection_invalid"
+
+
+def test_resolve_drops_only_trailing_separators(temp: Path) -> None:
+    root = make_standing_home(temp / "home")
+    assert resolve(f"{root}//") == Home(root=root, state=STATE_STANDING)
+
+
+@pytest.mark.parametrize(
+    ("record", "edit", "code"),
+    [
+        pytest.param("workspace.yaml", lambda text: "aweb_url: https://other.example/api\n" + text,
+                     "credentials_unreadable", id="workspace key"),
+        pytest.param("workspace.yaml", lambda text: '"aweb_url": https://other.example/api\n' + text,
+                     "credentials_unreadable", id="workspace key quoted"),
+        pytest.param("teams.yaml", lambda text: text.replace("  alias: seat\n", "  alias: seat\n  alias: seat\n"),
+                     "credentials_unreadable", id="membership key"),
+        pytest.param("identity.yaml", lambda text: "did: did:key:z6Mkother\n" + text,
+                     "identity_unreadable", id="identity key"),
+    ],
+)
+def test_load_service_refuses_a_record_with_a_repeated_key(temp: Path, record: str, edit: Any, code: str) -> None:
+    home = bound_home(temp, PILOT_BASE, PILOT_REGISTRY, PILOT_BASE, PILOT_REGISTRY)
+    write_file(home.root / record, edit((home.root / record).read_text()))
+    assert refusal(load_service, home, PILOT_TEAM).code == code
+
+
+@pytest.mark.parametrize(
+    ("record", "edit", "code"),
+    [
+        pytest.param("teams.yaml", lambda text: text.replace("memberships:\n", "memberships: [\n", 1),
+                     "credentials_unreadable", id="teams"),
+        pytest.param("workspace.yaml", lambda text: text + "aweb_url: [\n", "credentials_unreadable", id="workspace"),
+        pytest.param("identity.yaml", lambda text: text + "did: {\n", "identity_unreadable", id="identity"),
+    ],
+)
+def test_load_service_refuses_a_record_that_does_not_parse(temp: Path, record: str, edit: Any, code: str) -> None:
+    home = bound_home(temp, PILOT_BASE, PILOT_REGISTRY, PILOT_BASE, PILOT_REGISTRY)
+    write_file(home.root / record, edit((home.root / record).read_text()))
+    refused = refusal(load_service, home, PILOT_TEAM)
+    assert refused.code == code
+    assert "[" not in str(refused) and "{" not in str(refused)
+
+
+def current_projection(home: Home) -> str:
+    """The projection of the home's credentials now (awconfig CaptureCredentials)."""
+    return member_home._capture_credentials(home.root).current
+
+
+def save_credential_records(home: Home, manifest: str, marker: str | None = None) -> None:
+    projection = current_projection(home)
+    write_file(home.root / "credential-generation.json", manifest.replace('"P"', f'"{projection}"'))
+    if marker is not None:
+        write_file(home.root / "credential-update.json", marker.replace('"P"', f'"{projection}"'))
+
+
+@pytest.mark.parametrize(
+    "manifest",
+    [
+        '{"generation":1.5,"projection":"P"}',
+        '{"generation":1.0,"projection":"P"}',
+        '{"generation":1e0,"projection":"P"}',
+        '{"generation":9223372036854775808,"projection":"P"}',
+        '{"generation":"1","projection":"P"}',
+        '{"generation":true,"projection":"P"}',
+        '{"generation":NaN,"projection":"P"}',
+        '{"generation":1,"projection":null}',
+        '{"generation":1,"projection":7}',
+        '{"generation":0,"projection":"P"}',
+        "[]",
+        '"x"',
+        "null",
+        '﻿{"generation":1,"projection":"P"}',
+        '{"generation":1,"projection":"P"} x',
+    ],
+)
+def test_load_service_refuses_a_manifest_go_does_not_decode(temp: Path, manifest: str) -> None:
+    home = bound_home(temp, PILOT_BASE, PILOT_REGISTRY, PILOT_BASE, PILOT_REGISTRY)
+    save_credential_records(home, manifest)
+    assert refusal(load_service, home, PILOT_TEAM).code == "credentials_unreadable"
+
+
+@pytest.mark.parametrize(
+    "manifest",
+    [
+        '{"generation":1,"projection":"P"}',
+        '{"generation":9223372036854775807,"projection":"P"}',
+        '{"GENERATION":1,"Projection":"P"}',
+        '{"generatİon":1,"projection":"P"}',
+        '{"generation":2,"projection":"P","generation":1}',
+        '{"generation":1,"projection":"P","projection":null}',
+        '{"generation":1,"projection":"P","extra":[1,{"a":2}]}',
+    ],
+)
+def test_load_service_reads_a_manifest_as_go_decodes_it(temp: Path, manifest: str) -> None:
+    home = bound_home(temp, PILOT_BASE, PILOT_REGISTRY, PILOT_BASE, PILOT_REGISTRY)
+    save_credential_records(home, manifest, '{"txid":"t","target_generation":1}')
+    assert load_service(home, PILOT_TEAM).base == PILOT_BASE
+
+
+@pytest.mark.parametrize(
+    "marker",
+    [
+        '{"txid":"t","target_generation":1.5}',
+        '{"txid":"t","target_generation":0.5}',
+        '{"txid":"t","target_generation":"1"}',
+        '{"txid":1,"target_generation":1}',
+        '{"txid":"t","target_generation":1,"operation":"x"}',
+        '{"txid":"t","target_generation":1,"operation":{"command":1}}',
+        '{"txid":"t","target_generation":1,"base":[]}',
+        '{"txid":"t","target_generation":1,"base":{"generation":"1"}}',
+        '{"txid":"t","target_generation":1,"baſe":{"generation":"1"}}',
+        '{"txid":"","target_generation":1}',
+        '{"txid":null,"target_generation":1}',
+    ],
+)
+def test_load_service_refuses_a_marker_go_does_not_decode(temp: Path, marker: str) -> None:
+    home = bound_home(temp, PILOT_BASE, PILOT_REGISTRY, PILOT_BASE, PILOT_REGISTRY)
+    save_credential_records(home, '{"generation":1,"projection":"P"}', marker)
+    assert refusal(load_service, home, PILOT_TEAM).code == "credentials_unreadable"
+
+
+@pytest.mark.parametrize(
+    ("marker", "readable"),
+    [
+        ('{"txid":"t","target_generation":1}', True),
+        ('{"TXID":"t","target_generation":1}', True),
+        ('{"txid":"t","target_generation":null}', True),
+        ('{"txid":"t","target_generation":1,"operation":null,"base":{"generation":1,"projection":"P"}}', True),
+        ('{"txid":"t","target_generation":1,"operation":{"command":"c","intent":"i"}}', True),
+        ('{"txid":"t","target_generation":2}', False),
+    ],
+)
+def test_load_service_reads_a_marker_as_go_decodes_it(temp: Path, marker: str, readable: bool) -> None:
+    home = bound_home(temp, PILOT_BASE, PILOT_REGISTRY, PILOT_BASE, PILOT_REGISTRY)
+    save_credential_records(home, '{"generation":1,"projection":"P"}', marker)
+    if readable:
+        assert load_service(home, PILOT_TEAM).base == PILOT_BASE
+    else:
+        assert refusal(load_service, home, PILOT_TEAM).code == "binding_mid_update"
+
+
+@pytest.mark.parametrize(
+    ("marker", "standing"),
+    [
+        ('{"TYPE":"aweb-standing-home","Version":1}', True),
+        ('{"type":"aweb-standing-home","version":1.0}', False),
+        ('{"type":"aweb-standing-home","version":"1"}', False),
+        ('﻿{"type":"aweb-standing-home","version":1}', False),
+    ],
+)
+def test_resolve_reads_the_marker_as_go_decodes_it(temp: Path, marker: str, standing: bool) -> None:
+    root = temp / "home"
+    write_file(root / MARKER_FILE, marker)
+    if standing:
+        assert resolve(root).state == STATE_STANDING
+    else:
+        with pytest.raises(NotStandingError):
+            resolve(root)
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        pytest.param(lambda text: "﻿" + text, id="byte order mark"),
+        pytest.param(lambda text: text.replace('"version": 1', '"version": "1"'), id="text version"),
+        pytest.param(lambda text: text.replace('"version": 1', '"version": 1.0'), id="fractional version"),
+        pytest.param(lambda text: text.replace('"alias": "seat"', '"alias": 7'), id="numeric alias"),
+    ],
+)
+def test_load_signed_service_refuses_a_certificate_go_does_not_decode(temp: Path, edit: Any) -> None:
+    home, _ = signed_home(temp, PILOT_TEAM)
+    path = home.root / certificate_path(PILOT_TEAM)
+    write_file(path, edit(path.read_text()))
+    assert refusal(load_signed_service, home, "").code == "certificate_unreadable"
+
+
 # -- The Tasks image ------------------------------------------------------------
 
 

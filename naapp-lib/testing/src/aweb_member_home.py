@@ -266,7 +266,17 @@ def _stored_path(root: Path, stored: str) -> Path:
 
 class _TextLoader(yaml.SafeLoader):
     """Plain scalars stay text, as aw's records hold them; only null is
-    resolved."""
+    resolved. A mapping that repeats a key is refused, as yaml.v3 refuses it
+    (decode.go mapping(): two keys of the same node kind and value)."""
+
+    def construct_mapping(self, node: yaml.MappingNode, deep: bool = False) -> dict[Any, Any]:
+        keys = set()
+        for key, _ in node.value:
+            spelled = (key.id, key.value if isinstance(key, yaml.ScalarNode) else "")
+            if spelled in keys:
+                raise yaml.constructor.ConstructorError(None, None, "a mapping key is repeated", key.start_mark)
+            keys.add(spelled)
+        return super().construct_mapping(node, deep)
 
 
 _TextLoader.yaml_implicit_resolvers = {
@@ -277,8 +287,13 @@ _TextLoader.yaml_implicit_resolvers = {
 
 def _yaml_document(data: bytes, name: str) -> dict[str, Any] | None:
     """The record's mapping, or None for an empty or null document, which
-    aw's decoder leaves at its zero value without checking it."""
-    value = yaml.load(data, Loader=_TextLoader)
+    aw's decoder leaves at its zero value without checking it. A record
+    yaml.v3 does not decode is refused here, without the parser's excerpt of
+    its contents."""
+    try:
+        value = yaml.load(data, Loader=_TextLoader)
+    except yaml.YAMLError:
+        raise ValueError(f"{name}: not a record aw decodes") from None
     if value is None:
         return None
     if not isinstance(value, dict):
@@ -289,6 +304,76 @@ def _yaml_document(data: bytes, name: str) -> dict[str, Any] | None:
 def _yaml(data: bytes, name: str) -> dict[str, Any]:
     value = _yaml_document(data, name)
     return {} if value is None else value
+
+
+class _Members(list[tuple[str, Any]]):
+    """A JSON object's members, in order."""
+
+
+class _Fraction(str):
+    """A JSON number written with a fraction or an exponent."""
+
+
+def _not_json(name: str) -> Any:
+    raise ValueError(f"{name} is not JSON")
+
+
+def _json_as_go_reads(data: bytes) -> Any:
+    """``data`` as encoding/json reads it: objects as their members in order,
+    numbers that are not integer literals as written. Invalid UTF-8 is
+    replaced; a byte order mark, NaN or Infinity, or trailing data refuses."""
+    return json.loads(
+        data.decode("utf-8", errors="replace"),
+        object_pairs_hook=_Members, parse_float=_Fraction, parse_constant=_not_json,
+    )
+
+
+# The non-ASCII runes Go's json key folding (fold.go foldName) maps to ASCII.
+_GO_FOLD = {"\u0130": "I", "\u0131": "I", "\u017f": "S", "\u212a": "K"}
+
+
+def _go_fold(key: str) -> str:
+    return "".join(c.upper() if c.isascii() else _GO_FOLD.get(c, c) for c in key)
+
+
+def _go_struct(value: Any, fields: dict[str, Any]) -> dict[str, Any]:
+    """encoding/json's decoding of ``value`` into a struct of ``fields``, each
+    ``int`` (int64), ``str`` or a nested struct's fields: a member sets the
+    field its name folds to, the last one wins, null sets nothing, other
+    members are ignored, and a value of another type refuses (ValueError)."""
+    decoded: dict[str, Any] = {
+        name: 0 if kind is int else "" if kind is str else _go_struct(None, kind)
+        for name, kind in fields.items()
+    }
+    if value is None:
+        return decoded
+    if not isinstance(value, _Members):
+        raise ValueError("not an object")
+    names = {name.upper(): name for name in fields}
+    for key, member in value:
+        name = names.get(_go_fold(key))
+        if name is None or member is None:
+            continue
+        kind = fields[name]
+        if kind is int:
+            if type(member) is not int or not -(2**63) <= member < 2**63:
+                raise ValueError(f"{name} is not an int64")
+        elif kind is str:
+            if type(member) is not str:
+                raise ValueError(f"{name} is not a string")
+        else:
+            member = _go_struct(member, kind)
+        decoded[name] = member
+    return decoded
+
+
+def _go_record(data: bytes, fields: dict[str, Any]) -> dict[str, Any]:
+    """The record json.Unmarshal decodes from ``data`` into a struct of
+    ``fields``; ValueError where it refuses."""
+    try:
+        return _go_struct(_json_as_go_reads(data), fields)
+    except RecursionError:
+        raise ValueError("nested too deeply") from None
 
 
 def _text(record: dict[str, Any], key: str, name: str) -> str:
@@ -602,11 +687,11 @@ def _capture_credentials(root: Path) -> _CredentialState:
     data = _read_private_regular(root / "credential-generation.json")
     if data is not None:
         try:
-            manifest = json.loads(data)
-            generation, published = int(manifest["generation"]), str(manifest["projection"])
+            manifest = _go_record(data, {"generation": int, "projection": str})
+            generation, published = manifest["generation"], manifest["projection"]
             if generation < 1 or not published:
                 raise ValueError
-        except (ValueError, TypeError, KeyError):
+        except ValueError:
             raise ValueError(
                 f"{(root / 'credential-generation.json').as_posix()} is not a credential manifest"
             ) from None
@@ -614,11 +699,15 @@ def _capture_credentials(root: Path) -> _CredentialState:
     data = _read_private_regular(root / "credential-update.json")
     if data is not None:
         try:
-            marker = json.loads(data)
-            if not isinstance(marker, dict) or not marker.get("txid"):
+            marker = _go_record(data, {
+                "txid": str,
+                "operation": {"command": str, "intent": str},
+                "base": {"generation": int, "projection": str},
+                "target_generation": int,
+            })
+            if not marker["txid"]:
                 raise ValueError
-            marker["target_generation"] = int(marker.get("target_generation") or 0)
-        except (ValueError, TypeError):
+        except ValueError:
             raise ValueError(
                 f"{(root / 'credential-update.json').as_posix()} is not a credential update marker"
             ) from None
@@ -684,15 +773,10 @@ def _lock_home_shared(home: Home) -> _SharedLock:
 
 def _has_valid_marker(root: Path) -> bool:
     try:
-        marker = json.loads(read_record(root / MARKER_FILE, _MAX_MARKER_BYTES))
+        marker = _go_record(read_record(root / MARKER_FILE, _MAX_MARKER_BYTES), {"type": str, "version": int})
     except (OSError, ValueError):
         return False
-    return (
-        isinstance(marker, dict)
-        and marker.get("type") == _MARKER_TYPE
-        and type(marker.get("version")) is int
-        and marker["version"] == _MARKER_VERSION
-    )
+    return marker["type"] == _MARKER_TYPE and marker["version"] == _MARKER_VERSION
 
 
 def _is_staging_file(path: Path) -> bool:
@@ -729,10 +813,11 @@ def _classify(root: Path) -> str:
     return STATE_STANDING
 
 
-def resolve(root: Path) -> Home:
+def resolve(root: str | Path) -> Home:
     """standinghome.Resolve for an explicit home: an absolute, clean path whose
     existing parents are not links, classified fresh or standing; anything
-    else is refused."""
+    else is refused. A caller passes the path as given, a str: a Path has
+    already normalized away what Go refuses."""
     raw = str(root)
     if not raw.strip():
         raise StandingHomeRefused("home_selection_invalid", "--identity-home is empty")
@@ -740,7 +825,11 @@ def resolve(root: Path) -> Home:
         raise StandingHomeRefused("home_selection_invalid", "--identity-home must be an absolute path")
     if raw.rstrip(os.sep):
         raw = raw.rstrip(os.sep)
-    if raw != os.path.normpath(raw):
+    clean = os.path.normpath(raw)
+    # POSIX normpath keeps an initial "//"; Go's filepath.Clean does not.
+    if clean.startswith("//"):
+        clean = clean[1:]
+    if raw != clean:
         raise StandingHomeRefused(
             "home_selection_invalid",
             f"--identity-home {raw!r} must be a clean path, without . or .. components",
@@ -847,8 +936,18 @@ def _stored_aweb_url(path: Path) -> str:
     """service.go storedAwebURL: workspace.yaml's aweb_url scalar as stored."""
     try:
         return _text(_yaml(read_record(path, _MAX_WORKSPACE_BYTES), "workspace.yaml"), "aweb_url", "workspace.yaml")
-    except (OSError, ValueError, yaml.YAMLError) as exc:
+    except (OSError, ValueError) as exc:
         raise StandingHomeRefused("binding_unreadable", f"read {path.as_posix()}: {exc}") from None
+
+
+# awid certificate.go TeamCertificate.UnmarshalJSON's wire record.
+_CERTIFICATE_WIRE = {
+    name: str
+    for name in (
+        "certificate_id", "team_id", "team_did_key", "member_did_key", "member_did_aw",
+        "member_address", "alias", "identity_scope", "lifetime", "issued_at", "signature",
+    )
+} | {"version": int}
 
 
 def _member_credentials(
@@ -862,7 +961,9 @@ def _member_credentials(
     except OSError as exc:
         raise StandingHomeRefused("certificate_unreadable", str(exc)) from None
     try:
-        certificate = json.loads(cert_file.read_bytes())
+        data = cert_file.read_bytes()
+        _go_record(data, _CERTIFICATE_WIRE)
+        certificate = json.loads(data)
         if not isinstance(certificate, dict):
             raise ValueError("not a certificate object")
         cert_team = certificate.get("team_id") or ""
@@ -927,7 +1028,7 @@ def _read_service(home: Home, team: str, signed: bool) -> SignedService:
         workspace_path = home.root / "workspace.yaml"
         try:
             workspace = _load_workspace(workspace_path)
-        except (OSError, ValueError, yaml.YAMLError) as exc:
+        except (OSError, ValueError) as exc:
             raise StandingHomeRefused(
                 "binding_unreadable", f"read the service binding of {root}: {exc}"
             ) from None
@@ -947,7 +1048,7 @@ def _read_service(home: Home, team: str, signed: bool) -> SignedService:
             )
         try:
             teams = _load_team_state(home.root)
-        except (OSError, ValueError, yaml.YAMLError) as exc:
+        except (OSError, ValueError) as exc:
             raise StandingHomeRefused("teams_unreadable", f"read the teams of {root}: {exc}") from None
         team = team.strip() or teams["active_team"].strip()
         selected = _selected_membership(teams, team)
@@ -962,7 +1063,7 @@ def _read_service(home: Home, team: str, signed: bool) -> SignedService:
         registry = team_registry(home, team)
         try:
             identity = _load_identity(home.root / "identity.yaml")
-        except (OSError, ValueError, yaml.YAMLError) as exc:
+        except (OSError, ValueError) as exc:
             raise StandingHomeRefused("identity_unreadable", f"read the identity of {root}: {exc}") from None
         certificate = signing_key = chain = None
         mismatch = None
@@ -1042,7 +1143,10 @@ async def verify_member_chain(
     assert signed.identity is not None
     if signed.chain is None:
         raise StandingHomeRefused("chain_required", "the home has no installed creator chain")
-    subject = {"id": signed.identity["stable_id"], "did_key": signed.identity["did"]}
+    # The native subject (aweb 99217bb4 cmd/aweb/id_exchange.go
+    # loadStandingIdentity): the stable ID, or the did:key of a home that has
+    # none.
+    subject = {"id": signed.identity["stable_id"] or signed.identity["did"], "did_key": signed.identity["did"]}
     started = time.monotonic()
     try:
         request = status_request(signed.chain, subject, domain=domain)

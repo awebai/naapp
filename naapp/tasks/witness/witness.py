@@ -202,7 +202,8 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--pilot-origin", required=True)
     p.add_argument("--team-domain", required=True)
     p.add_argument("--team-name", required=True)
-    p.add_argument("--member-home", type=Path)
+    # Kept as typed: the reader refuses a spelling that Path would normalize.
+    p.add_argument("--member-home")
     p.add_argument("--member-certificate", type=Path)
     p.add_argument("--member-key", type=Path)
     return p

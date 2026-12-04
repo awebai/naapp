@@ -29,6 +29,7 @@ from aweb_member_home import INSTALLED_CHAIN_FILE
 from aweb_naapp_testing import Member
 from aweb_naapp_testing.human_members import human_namespace
 from aweb_naapp_testing.server import coordination_server
+from awid.did import did_key_from_signing_key
 from awid.id_certificates import id_certificate_signing_bytes
 from awid.signing import canonical_json_bytes
 from awid.standing_clock import TimeInterval
@@ -152,12 +153,8 @@ async def agent_with_chain(coordination, holder: Member, agent: Member) -> dict[
             "issuer_key": holder.did_key,
             "issued_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         }
-        signature = holder.member_key.sign(id_certificate_signing_bytes(fields)).signature
-        signed = {
-            "certificate": fields,
-            "signature": base64.urlsafe_b64encode(signature).rstrip(b"=").decode(),
-        }
-        bundle = {"v": 1, "type": "aweb.id-chain", "certificates": [human.identity, signed]}
+        bundle = {"v": 1, "type": "aweb.id-chain",
+                  "certificates": [human.identity, signed_id_certificate(fields, holder.member_key)]}
         await human.client.register_id_certificate(
             bundle, signer=lambda payload: (agent.did_key, agent.member_key.sign(payload).signature),
             expected_head=None, invitation_id=None,
@@ -166,15 +163,36 @@ async def agent_with_chain(coordination, holder: Member, agent: Member) -> dict[
     return bundle
 
 
+def signed_id_certificate(fields: dict[str, Any], key: SigningKey) -> dict[str, Any]:
+    signature = key.sign(id_certificate_signing_bytes(fields)).signature
+    return {"certificate": fields, "signature": base64.urlsafe_b64encode(signature).rstrip(b"=").decode()}
+
+
+def root_agent_chain(member: Member) -> dict[str, Any]:
+    """``member``'s chain as a local identity: one agent certificate for its
+    did:key, issued by the team's namespace controller, as the public
+    humanless-root-agent vector (aweb 81d110e4
+    docs/vectors/id-certificates-v1.json) is."""
+    fields = {
+        "v": 1, "type": "aweb.id-certificate", "id": member.did_key, "domain": DOMAIN,
+        "parent": {"kind": "namespace", "id": DOMAIN}, "kind": "agent",
+        "issuer_key": did_key_from_signing_key(bytes(NAMESPACE_KEY)),
+        "issued_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+    return {"v": 1, "type": "aweb.id-chain", "certificates": [signed_id_certificate(fields, NAMESPACE_KEY)]}
+
+
 def write_member_home(root: Path, member: Member, chain: dict[str, Any] | None, *, base: str) -> Path:
     """A standing home holding ``member``'s connected membership, as the
     reader's ported Go tests write one: the marker, the signing key, the
-    identity, the one membership and its certificate, the workspace binding
-    and the installed chain in canonical JSON, as aw installs it."""
+    identity (with a stable ID only when the member registered one), the one
+    membership and its certificate, the workspace binding and the installed
+    chain in canonical JSON, as aw installs it."""
     make_standing_home(root)
     save_signing_key(root / "signing.key", bytes(member.member_key))
+    stable_id = member.extra_cert_fields.get("member_did_aw")
     write_file(root / "identity.yaml", yaml.safe_dump({
-        "did": member.did_key, "stable_id": member.extra_cert_fields["member_did_aw"],
+        "did": member.did_key, **({"stable_id": stable_id} if stable_id else {}),
         "custody": "self", "identity_scope": "local", "registry_url": REGISTRY_URL,
     }, sort_keys=False))
     cert = certificate_path(member.team_id)
@@ -219,6 +237,28 @@ async def through_home(pilot, test_db_factory, tmp_path) -> dict[str, Any]:
         "team_id": member.team_id,
         "member": member,
         "holder_chain": {"v": 1, "type": "aweb.id-chain", "certificates": chain["certificates"][:1]},
+        "home": home,
+        "settings": settings,
+        "argv": [*team_argv(coordination, member), "--member-home", str(home)],
+    }
+    for path in [home, *home.rglob("*")]:
+        if path.is_dir():
+            path.chmod(0o700)
+
+
+@pytest.fixture
+async def through_local_home(pilot, test_db_factory, tmp_path) -> dict[str, Any]:
+    """The prepared team, its member a local identity with no stable ID,
+    given to the witness as its standing home."""
+    coordination = pilot
+    (member,) = team_members("witness", ["wendy"])
+    await private_team(coordination, member)
+    await coordination.registry.add_certificate(member.certificate(), team_key=member.team_key)
+    settings = await installed(coordination, test_db_factory, tmp_path, member)
+    home = write_member_home(tmp_path / "member-home", member, root_agent_chain(member), base=coordination.base)
+    yield {
+        "team_id": member.team_id,
+        "member": member,
         "home": home,
         "settings": settings,
         "argv": [*team_argv(coordination, member), "--member-home", str(home)],
@@ -306,21 +346,69 @@ def replaced(argv: list[str], flag: str, value: str) -> list[str]:
     return [*argv[: at + 1], value, *argv[at + 2 :]]
 
 
-async def test_the_witness_passes_through_a_read_only_member_home(pilot, through_home) -> None:
-    home = through_home["home"]
+async def passes_through_a_read_only_home(pilot, given: dict[str, Any]) -> None:
+    home = given["home"]
     before = contents(home)
     read_only(home)
 
-    status, lines = await run(pilot, through_home)
+    status, lines = await run(pilot, given)
 
     assert status == 0, lines
     assert [line.split()[:2] for line in lines] == [
         ["ok", "key_act"], ["ok", "certificate"], ["ok", "team_server"], ["ok", "grant"],
         ["ok", "standing"], ["ok", "egress"],
     ]
-    assert f"member={through_home['member'].did_key}" in lines[1]
-    assert await stored_events(pilot, through_home) == [f"{TEST_APP_ID}/task.status"]
+    assert f"member={given['member'].did_key}" in lines[1]
+    assert await stored_events(pilot, given) == [f"{TEST_APP_ID}/task.status"]
     assert contents(home) == before
+
+
+async def test_the_witness_passes_through_a_read_only_member_home(pilot, through_home) -> None:
+    await passes_through_a_read_only_home(pilot, through_home)
+
+
+async def test_the_witness_passes_through_a_read_only_local_member_home(pilot, through_local_home) -> None:
+    assert "stable_id" not in (through_local_home["home"] / "identity.yaml").read_text()
+    await passes_through_a_read_only_home(pilot, through_local_home)
+
+
+@pytest.mark.parametrize(
+    ("record", "edit"),
+    [
+        pytest.param("workspace.yaml", lambda text: "aweb_url: https://other.example/api\n" + text,
+                     id="repeated key"),
+        pytest.param("teams.yaml", lambda text: text.replace("memberships:\n", "memberships: [\n", 1),
+                     id="unterminated sequence"),
+    ],
+)
+async def test_the_witness_refuses_a_record_go_does_not_decode_before_any_remote_work(
+    pilot, through_home, record, edit
+) -> None:
+    home = through_home["home"]
+    write_file(home / record, edit((home / record).read_text()))
+
+    status, lines = await run(pilot, through_home)
+
+    assert (status, lines) == (1, ["refused certificate credentials_unreadable"])
+
+
+@pytest.mark.parametrize(
+    "spelling",
+    [
+        pytest.param("{parent}/./{name}", id="dot component"),
+        pytest.param("{parent}//{name}", id="repeated separator"),
+        pytest.param("/{parent}/{name}", id="leading double separator"),
+    ],
+)
+async def test_the_witness_refuses_a_home_path_that_is_not_clean_before_any_remote_work(
+    pilot, through_home, spelling
+) -> None:
+    home = through_home["home"]
+    argv = replaced(through_home["argv"], "--member-home", spelling.format(parent=home.parent, name=home.name))
+
+    status, lines = await run(pilot, through_home, argv=argv)
+
+    assert (status, lines) == (1, ["refused certificate home_selection_invalid"])
 
 
 @pytest.mark.parametrize(

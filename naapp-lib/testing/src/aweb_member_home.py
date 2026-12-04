@@ -328,8 +328,10 @@ def _json_as_go_reads(data: bytes) -> Any:
     )
 
 
-# The non-ASCII runes Go's json key folding (fold.go foldName) maps to ASCII.
-_GO_FOLD = {"\u0130": "I", "\u0131": "I", "\u017f": "S", "\u212a": "K"}
+# The non-ASCII runes that encoding/json matches to an ASCII field name, found
+# by unmarshalling every non-ASCII rune as a key (Go 1.26.11): long s and the
+# Kelvin sign.
+_GO_FOLD = {"\u017f": "S", "\u212a": "K"}
 
 
 def _go_fold(key: str) -> str:

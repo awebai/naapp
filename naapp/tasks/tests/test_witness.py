@@ -393,6 +393,23 @@ async def test_the_witness_refuses_a_record_go_does_not_decode_before_any_remote
 
 
 @pytest.mark.parametrize(
+    "marker",
+    [
+        pytest.param('{"type":"aweb-standing-home","vers\u0130on":1}', id="dotted I"),
+        pytest.param('{"type":"aweb-standing-home","vers\u0131on":1}', id="dotless I"),
+    ],
+)
+async def test_the_witness_refuses_a_marker_go_does_not_recognize_before_any_remote_work(
+    pilot, through_home, marker
+) -> None:
+    write_file(through_home["home"] / member_home.MARKER_FILE, marker + "\n")
+
+    status, lines = await run(pilot, through_home)
+
+    assert (status, lines) == (1, ["refused certificate home_unrecognized"])
+
+
+@pytest.mark.parametrize(
     "spelling",
     [
         pytest.param("{parent}/./{name}", id="dot component"),

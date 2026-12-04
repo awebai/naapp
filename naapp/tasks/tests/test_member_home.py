@@ -496,8 +496,9 @@ def test_resolve_refuses_an_oversized_marker(temp: Path) -> None:
 #
 # The records decode as awconfig decodes them at 81d110e4: YAML with yaml.v3
 # v3.0.1, the credential manifest and marker with encoding/json into their
-# typed structs. Each refused case was checked against Go
-# (yaml.v3 decode.go mapping(); a json.Unmarshal probe of every case here).
+# typed structs. Each case was checked against Go 1.26.11 (yaml.v3 decode.go
+# mapping(); json.Unmarshal of every JSON case here, and of every non-ASCII
+# rune as a key, which only U+017F and U+212A match to an ASCII field).
 
 
 @pytest.mark.parametrize(
@@ -586,6 +587,8 @@ def save_credential_records(home: Home, manifest: str, marker: str | None = None
         "null",
         '﻿{"generation":1,"projection":"P"}',
         '{"generation":1,"projection":"P"} x',
+        '{"generat\u0130on":1,"projection":"P"}',
+        '{"generat\u0131on":1,"projection":"P"}',
     ],
 )
 def test_load_service_refuses_a_manifest_go_does_not_decode(temp: Path, manifest: str) -> None:
@@ -600,7 +603,6 @@ def test_load_service_refuses_a_manifest_go_does_not_decode(temp: Path, manifest
         '{"generation":1,"projection":"P"}',
         '{"generation":9223372036854775807,"projection":"P"}',
         '{"GENERATION":1,"Projection":"P"}',
-        '{"generatİon":1,"projection":"P"}',
         '{"generation":2,"projection":"P","generation":1}',
         '{"generation":1,"projection":"P","projection":null}',
         '{"generation":1,"projection":"P","extra":[1,{"a":2}]}',
@@ -642,6 +644,7 @@ def test_load_service_refuses_a_marker_go_does_not_decode(temp: Path, marker: st
         ('{"txid":"t","target_generation":null}', True),
         ('{"txid":"t","target_generation":1,"operation":null,"base":{"generation":1,"projection":"P"}}', True),
         ('{"txid":"t","target_generation":1,"operation":{"command":"c","intent":"i"}}', True),
+        ('{"txid":"t","target_generation":1,"ba\u017fe":{"generation":1,"projection":"P"}}', True),
         ('{"txid":"t","target_generation":2}', False),
     ],
 )
@@ -657,7 +660,10 @@ def test_load_service_reads_a_marker_as_go_decodes_it(temp: Path, marker: str, r
 @pytest.mark.parametrize(
     ("marker", "standing"),
     [
+        ('{"type":"aweb-standing-home","version":1}', True),
         ('{"TYPE":"aweb-standing-home","Version":1}', True),
+        ('{"type":"aweb-standing-home","vers\u0130on":1}', False),
+        ('{"type":"aweb-standing-home","vers\u0131on":1}', False),
         ('{"type":"aweb-standing-home","version":1.0}', False),
         ('{"type":"aweb-standing-home","version":"1"}', False),
         ('﻿{"type":"aweb-standing-home","version":1}', False),
@@ -680,6 +686,8 @@ def test_resolve_reads_the_marker_as_go_decodes_it(temp: Path, marker: str, stan
         pytest.param(lambda text: text.replace('"version": 1', '"version": "1"'), id="text version"),
         pytest.param(lambda text: text.replace('"version": 1', '"version": 1.0'), id="fractional version"),
         pytest.param(lambda text: text.replace('"alias": "seat"', '"alias": 7'), id="numeric alias"),
+        pytest.param(lambda text: text.replace('"team_did_key": ', '"team_did_\u212aey": 7, "team_did_key": '),
+                     id="numeric key under the Kelvin sign"),
     ],
 )
 def test_load_signed_service_refuses_a_certificate_go_does_not_decode(temp: Path, edit: Any) -> None:

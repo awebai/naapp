@@ -69,14 +69,19 @@ async def test_direct_child_handoff_distinguishes_unusable_status_from_failed_re
         store = HandoffStore(handoff_db)
 
         async def principal(request: Request):
-            return await authenticate_request(request, public_origin=API, team_cache=team_cache)
+            return await authenticate_request(
+                request, public_origin=API, team_cache=team_cache, identity_registry=human.client
+            )
 
         async def start_session(start, signer, request, *, requester):
             requester.require_fresh()
             return await store.create(start, team_id=signer.team_id)
 
         def status_fault(request, response):
-            if request.url.path != "/v1/id-certificates/status":
+            if (
+                request.url.path != "/v1/id-certificates/status"
+                or json.loads(request.content)["ids"] == [agent_id]
+            ):
                 return None
             assert response.status_code == 200
             return status_response

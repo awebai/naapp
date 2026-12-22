@@ -361,6 +361,45 @@ async def test_a_refusal_without_a_catalogued_code_is_answered_and_not_recorded(
         assert upstream.paths == []
 
 
+def refusal_lines(caplog, code):
+    return [
+        r.getMessage()
+        for r in caplog.records
+        if r.name.startswith("aweb_secrets") and code in r.getMessage()
+    ]
+
+
+async def test_a_fence_refusal_leaves_one_value_free_log_line(db, fence, tmp_path, caplog):
+    async with running_upstream(tmp_path) as upstream:
+        service = await setup(db, fence, tmp_path, upstream)
+        async with db.transaction() as tx:
+            await fence.admit(tx, _grant_source_grant(INSTALLATION, GENERATION + 1))
+
+        with caplog.at_level("WARNING"):
+            result = await service.submit(secret=SECRET["ref"], submission=submission(upstream))
+
+        assert result.body["code"] == "generation_superseded"
+        [line] = refusal_lines(caplog, "generation_superseded")
+        assert "first-use" not in line and SECRET["ref"] not in line
+        assert await envelopes(db) == []
+
+
+async def test_a_context_refusal_leaves_one_value_free_log_line(db, fence, tmp_path, caplog):
+    async with running_upstream(tmp_path) as upstream:
+        service = await setup(db, fence, tmp_path, upstream)
+        await service.submit(secret=SECRET["ref"], submission=submission(upstream))
+        await db.execute(
+            "UPDATE {{tables.idempotency_keys}} SET expires_at=now()-interval '1 second'"
+        )
+
+        with caplog.at_level("WARNING"):
+            result = await service.submit(secret=SECRET["ref"], submission=submission(upstream))
+
+        assert result.body["code"] == "idempotency_expired"
+        [line] = refusal_lines(caplog, "idempotency_expired")
+        assert "first-use" not in line and SECRET["ref"] not in line
+
+
 async def test_revoked_use_grant_prevents_replay_and_other_principal_cannot_read_receipt(
     db, fence, tmp_path
 ):

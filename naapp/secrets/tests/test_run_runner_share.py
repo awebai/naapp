@@ -243,3 +243,40 @@ async def test_a_runner_held_by_an_older_generations_run_refuses_the_claim(
     assert refused.value.code == code
     assert len(opens) <= 1
     assert await dispatching_on_runner(context) == dispatching
+
+
+def refusal_lines(caplog, code):
+    return [
+        r.getMessage()
+        for r in caplog.records
+        if r.name.startswith("aweb_secrets") and code in r.getMessage()
+    ]
+
+
+async def test_a_run_fence_refusal_leaves_one_value_free_log_line(uses, caplog):
+    context = await setup(uses)
+    newer = replace(context.uses.grant, generation=context.uses.grant.generation + 1)
+    async with uses.world.db.transaction() as tx:
+        await context.arguments["fence"].admit(tx, newer)
+
+    with caplog.at_level("WARNING"):
+        refused = await submit(context, REQUESTER, "mine-stale")
+
+    assert refused.body["code"] == "generation_superseded"
+    [line] = refusal_lines(caplog, "generation_superseded")
+    assert "mine-stale" not in line and context.job.job_id not in line
+
+
+async def test_a_run_context_refusal_leaves_one_value_free_log_line(uses, caplog):
+    context = await setup(uses)
+    assert (await submit(context, REQUESTER, "mine-0")).body["state"] == "admitted"
+    await uses.world.db.execute(
+        "UPDATE {{tables.idempotency_keys}} SET expires_at=now()-interval '1 second'"
+    )
+
+    with caplog.at_level("WARNING"):
+        refused = await submit(context, REQUESTER, "mine-0")
+
+    assert refused.body["code"] == "idempotency_expired"
+    [line] = refusal_lines(caplog, "idempotency_expired")
+    assert "mine-0" not in line and context.job.job_id not in line

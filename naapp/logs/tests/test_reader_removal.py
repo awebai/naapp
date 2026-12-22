@@ -23,6 +23,7 @@ from aweb_naapp.roles import read_holding_of_scope
 from aweb_naapp.runtime.human_roles import HumanRoleHoldings
 from aweb_naapp.runtime.team_auth import Principal
 from aweb_naapp_testing.owner_acts import INSTALLATION_ID, TEAM_ID
+from aweb_naapp_testing.standing import no_standing_decision
 from awid.did import did_from_public_key, stable_id_from_public_key
 from awid.signing import canonical_json_bytes
 from fastapi import HTTPException
@@ -70,7 +71,9 @@ async def test_a_member_removes_a_reader_on_logs_own_chain(world: World):
     kept, _ = await held_reader(world)
     removed, reader = await held_reader(world, OTHER_READER)
     remover = member()
-    await world.removals.remove(principal=remover, grant=world.grant, scope=removed)
+    await world.removals.remove(
+        principal=remover, grant=world.grant, scope=removed, standing=no_standing_decision
+    )
     assert await holder(world, removed) is None
     assert await world.directory.reader(removed) is None
     assert await current(world) == [kept]
@@ -89,7 +92,9 @@ async def test_a_member_removes_a_reader_on_logs_own_chain(world: World):
 async def test_a_removed_readers_holding_continues_until_the_owner_acts(world: World):
     await held_reader(world)
     removed, _ = await held_reader(world, OTHER_READER)
-    await world.removals.remove(principal=member(), grant=world.grant, scope=removed)
+    await world.removals.remove(
+        principal=member(), grant=world.grant, scope=removed, standing=no_standing_decision
+    )
     assert not await world.directory.is_current_reader(removed)
     assert await world.directory.record(removed) is not None
     # Still held: the owner replaces its credential, or revokes it.
@@ -101,7 +106,9 @@ async def test_a_member_cannot_remove_the_last_reader(world: World):
     scope, reader = await held_reader(world)
     before = await chained(world)
     with pytest.raises(RemovalRefused) as refused:
-        await world.removals.remove(principal=member(), grant=world.grant, scope=scope)
+        await world.removals.remove(
+            principal=member(), grant=world.grant, scope=scope, standing=no_standing_decision
+        )
     assert refused.value.code == "last_reader_protected"
     assert await holder(world, scope) == reader
     assert await chained(world) == before
@@ -117,11 +124,15 @@ async def test_a_reader_who_cannot_sign_in_does_not_protect_the_last_one_who_can
     await replaced_reader(world, OTHER_READER)
     scope, reader = await held_reader(world)
     with pytest.raises(RemovalRefused) as refused:
-        await world.removals.remove(principal=member(), grant=world.grant, scope=scope)
+        await world.removals.remove(
+            principal=member(), grant=world.grant, scope=scope, standing=no_standing_decision
+        )
     assert refused.value.code == "last_reader_protected"
     assert await holder(world, scope) == reader
     # The holding that cannot read yet is removable while one who can remains.
-    await world.removals.remove(principal=member(), grant=world.grant, scope=replacing)
+    await world.removals.remove(
+        principal=member(), grant=world.grant, scope=replacing, standing=no_standing_decision
+    )
     assert await world.directory.reader(replacing) is None
     assert await current(world) == [scope]
 
@@ -131,7 +142,9 @@ async def test_a_reader_the_owner_revoked_no_longer_counts(world: World):
     remaining, reader = await held_reader(world, OTHER_READER)
     await revoked_reader(world)
     with pytest.raises(RemovalRefused) as refused:
-        await world.removals.remove(principal=member(), grant=world.grant, scope=remaining)
+        await world.removals.remove(
+            principal=member(), grant=world.grant, scope=remaining, standing=no_standing_decision
+        )
     assert refused.value.code == "last_reader_protected"
     assert await holder(world, remaining) == reader
 
@@ -144,7 +157,9 @@ async def test_a_reader_removed_from_the_team_does_not_protect_the_last_member(w
     await world.registry.revoke("cert-other-reader", team_id=TEAM_ID)
     before = await chained(world)
     with pytest.raises(RemovalRefused) as refused:
-        await world.removals.remove(principal=member(), grant=world.grant, scope=scope)
+        await world.removals.remove(
+            principal=member(), grant=world.grant, scope=scope, standing=no_standing_decision
+        )
     assert refused.value.code == "last_reader_protected"
     assert await holder(world, scope) == reader
     assert await chained(world) == before
@@ -156,7 +171,9 @@ async def test_a_removal_that_cannot_check_membership_changes_nothing(world: Wor
     before = await chained(world)
     world.registry.transport.down = True
     with pytest.raises(HTTPException) as refused:
-        await world.removals.remove(principal=member(), grant=world.grant, scope=scope)
+        await world.removals.remove(
+            principal=member(), grant=world.grant, scope=scope, standing=no_standing_decision
+        )
     assert (refused.value.status_code, refused.value.detail) == (
         503,
         "principal_status_unavailable",
@@ -183,7 +200,9 @@ async def test_membership_observed_before_a_lock_wait_must_still_be_fresh_after_
             scope,
         )
         removal = asyncio.create_task(
-            world.removals.remove(principal=member(), grant=world.grant, scope=scope)
+            world.removals.remove(
+                principal=member(), grant=world.grant, scope=scope, standing=no_standing_decision
+            )
         )
         try:
             async with asyncio.timeout(10):
@@ -226,7 +245,9 @@ async def test_a_certificate_retained_after_the_observation_is_not_proved_by_it(
 
     world.removals.member = paused
     removal = asyncio.create_task(
-        world.removals.remove(principal=member(), grant=world.grant, scope=scope)
+        world.removals.remove(
+            principal=member(), grant=world.grant, scope=scope, standing=no_standing_decision
+        )
     )
     try:
         await asyncio.wait_for(observed.wait(), 10)
@@ -293,7 +314,9 @@ async def test_a_scope_that_is_no_current_reader_is_removed_by_nobody(world: Wor
         scope = "logs.reader." + "0" * 32
     before = await chained(world)
     with pytest.raises(RemovalRefused) as refused:
-        await world.removals.remove(principal=member(), grant=world.grant, scope=scope)
+        await world.removals.remove(
+            principal=member(), grant=world.grant, scope=scope, standing=no_standing_decision
+        )
     assert refused.value.code == "reader_unknown"
     assert await chained(world) == before
 
@@ -343,7 +366,10 @@ async def test_a_member_of_another_team_removes_nobody(world: World):
     scope, reader = await held_reader(world, OTHER_READER)
     with pytest.raises(RemovalRefused) as refused:
         await world.removals.remove(
-            principal=member("another-team"), grant=world.grant, scope=scope
+            principal=member("another-team"),
+            grant=world.grant,
+            scope=scope,
+            standing=no_standing_decision,
         )
     assert (refused.value.code, refused.value.status) == ("reader_unknown", 404)
     assert await holder(world, scope) == reader
@@ -354,8 +380,12 @@ async def test_concurrent_member_removals_leave_a_reader(world: World):
     second, _ = await held_reader(world, OTHER_READER)
     results = await race(
         world,
-        lambda: world.removals.remove(principal=member(), grant=world.grant, scope=first),
-        lambda: world.removals.remove(principal=member(), grant=world.grant, scope=second),
+        lambda: world.removals.remove(
+            principal=member(), grant=world.grant, scope=first, standing=no_standing_decision
+        ),
+        lambda: world.removals.remove(
+            principal=member(), grant=world.grant, scope=second, standing=no_standing_decision
+        ),
     )
     assert results[0] is None
     assert isinstance(results[1], RemovalRefused)
@@ -369,7 +399,9 @@ async def test_a_member_removal_racing_the_owners_revocation_leaves_a_reader(wor
     results = await race(
         world,
         lambda: revoked_reader(world),
-        lambda: world.removals.remove(principal=member(), grant=world.grant, scope=remaining),
+        lambda: world.removals.remove(
+            principal=member(), grant=world.grant, scope=remaining, standing=no_standing_decision
+        ),
     )
     assert results[0] is None
     assert isinstance(results[1], RemovalRefused)

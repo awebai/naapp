@@ -254,8 +254,6 @@ def test_no_tool_handles_a_secret_value() -> None:
         "status",
         "cancel",
         "contain",
-        "propose-change",
-        "activity",
     }
 
 
@@ -298,12 +296,8 @@ async def test_a_tool_admits_a_signed_installed_member_and_refuses_an_unsigned_r
         unsigned = await app.api.request(tool["method"], _path(tool))
         assert unsigned.status_code == 401
         admitted = await app.api.request(**_signed(member, tool))
-        if tool["invocation_contexts"] == ["surface"]:
-            assert admitted.status_code == 403
-            assert admitted.json()["detail"]["code"] == "tool_context_denied"
-        else:
-            assert admitted.status_code == 501, admitted.text
-            assert admitted.json()["detail"]["code"] == "not_implemented"
+        assert admitted.status_code == 501, admitted.text
+        assert admitted.json()["detail"]["code"] == "not_implemented"
 
 
 async def test_a_member_whose_team_has_not_installed_secrets_is_refused(
@@ -478,9 +472,7 @@ def test_the_template_declares_only_signed_tools_and_the_two_hook_productions() 
     assert all("did_key" not in key for key in MANIFEST["app_keys"])
     for tool in TOOLS:
         assert tool.get("auth", "") == ""
-        assert tool["invocation_contexts"] == (
-            ["surface"] if tool["name"] in {"propose-change", "activity"} else ["agent", "surface"]
-        )
+        assert tool["invocation_contexts"] == ["agent", "surface"]
     hooks = MANIFEST["hooks"]
     assert hooks["registration_version"] == 1
     assert hooks.get("registrations", []) == []

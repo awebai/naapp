@@ -20,9 +20,6 @@ FIXTURE = json.loads((Path(__file__).parent / "vectors" / "aweb-vector-pin.json"
 # ways). This list may only shrink: a file leaves it when it is classified.
 UNRULED = frozenset(
     {
-        "egress-address-v1.json",
-        "egress-url-v2.json",
-        "human-role-holding-v1.json",
         "page-format-v1.json",
         "secrets-runner-http-v1.json",
     }

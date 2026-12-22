@@ -60,7 +60,12 @@ from pgdbm.core import TransactionManager
 
 from aweb_secrets import jobs, records, run_pin_store, runners, tool_results
 from aweb_secrets.admission import IDEMPOTENCY_RETENTION, AdmissionRefused, _charges, mint_intent_id
-from aweb_secrets.broker_audit import catalogued_refusal, mint_refusal_ref, record_use_refusal
+from aweb_secrets.broker_audit import (
+    catalogued_refusal,
+    log_unrecorded_refusal,
+    mint_refusal_ref,
+    record_use_refusal,
+)
 from aweb_secrets.containment_state import ContainmentRefused, require_enabled
 from aweb_secrets.custody import (
     CustodyUnavailable,
@@ -511,9 +516,20 @@ class RunDispatch:
                     )
                     await self._fence.check(tx, scope)
             except InstallationRefused as refused:
+                log_unrecorded_refusal(
+                    submission.authorization.tool.name,
+                    submission.authorization.principal.team_id,
+                    refused.code,
+                )
                 return ToolReply(
                     refused.status, tool_results.refused(refused.code, request_id=request_id)
                 )
+        else:
+            log_unrecorded_refusal(
+                submission.authorization.tool.name,
+                submission.authorization.principal.team_id,
+                code,
+            )
         return ToolReply(
             status,
             tool_results.refused(code, request_id=request_id, use_ref=refusal_ref),

@@ -63,6 +63,7 @@ from aweb_secrets.broker_audit import (
     BrokerAudit,
     catalogued_refusal,
     freeze_broker_audit,
+    log_unrecorded_refusal,
     mint_refusal_ref,
     record_broker_refusal,
 )
@@ -379,6 +380,10 @@ class BrokerRequests:
                     return prepared
                 return await self._dispatch(prepared, submission, view)
         except (AdmissionRefused, InstallationRefused) as refused:
+            # Raised out of admission or dispatch: answered, never recorded.
+            log_unrecorded_refusal(
+                authorization.tool.name, authorization.principal.team_id, refused.code
+            )
             headers = {}
             if isinstance(refused, AdmissionRefused) and refused.retry_after_s:
                 headers["Retry-After"] = str(refused.retry_after_s)
@@ -735,6 +740,8 @@ class BrokerRequests:
                     )
                 await self._fence.check(tx, scope)
         if refused is not None:
+            if not catalogued_refusal(refused.code):
+                log_unrecorded_refusal(auth.tool.name, auth.principal.team_id, refused.code)
             # No reference escapes before the outer audit transaction commits.
             headers = {"Retry-After": str(refused.retry_after_s)} if refused.retry_after_s else {}
             return ToolReply(
@@ -844,6 +851,11 @@ class BrokerRequests:
         except ResponseCapacityUnavailable:
             # Preparation rolled back: no B2 consumption or dispatching commit.
             # This transient availability response never closes the original use.
+            log_unrecorded_refusal(
+                submission.authorization.tool.name,
+                submission.authorization.principal.team_id,
+                "capacity_unavailable",
+            )
             return ToolReply(
                 503,
                 tool_results.refused(

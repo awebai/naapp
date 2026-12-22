@@ -94,6 +94,8 @@ async def setup(
     sweep_margin=timedelta(seconds=5),
     response_budget_bytes=None,
     policy_body=None,
+    membership=None,
+    repeat_ceiling=timedelta(minutes=5),
 ):
     await _install(db, installation_id=INSTALLATION, active_version=None, policy_body=policy_body)
     for migration in (
@@ -147,6 +149,8 @@ async def setup(
         sweep_margin=sweep_margin,
         response_budget_bytes=response_budget_bytes,
         integrity_key=integrity_key,
+        membership=membership,
+        repeat_ceiling=repeat_ceiling,
     )
 
 
@@ -162,7 +166,14 @@ def broker_for(
     sweep_margin=timedelta(seconds=5),
     response_budget_bytes=None,
     integrity_key=None,
+    membership=None,
+    repeat_ceiling=timedelta(minutes=5),
 ):
+    async def recorded_member(team_id, *, certificate_id, team_did_key):
+        # No AWID registry here: the recorded requester is current. Removal
+        # is tested through the production root's registry.
+        assert team_id == TEAM
+
     def producer(*, installation_id, generation):
         original = source(installation_id, generation)
         return original if clock is None else HookProducer(original.producer, clock=clock)
@@ -197,6 +208,9 @@ def broker_for(
         internal_destinations=InternalDestinations.ALLOWED,
         clock=clock or (lambda: NOW),
         integrity_key=integrity_key,
+        repeat_requests=custody.repeat_requests,
+        membership=membership or recorded_member,
+        repeat_ceiling=repeat_ceiling,
         **(
             {}
             if response_budget_bytes is None

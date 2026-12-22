@@ -342,7 +342,10 @@ surfaces this refusal to its operator, and the console activity view labels the
 original item "runner blocked until you reconcile". A still-`dispatching`
 assignment whose executable lifetime expired refuses its claim with
 `409 runner_dispatch_state_conflict` while awaiting result or the normal timeout;
-expiry alone must not sweep a job before its original execution deadline. Only
+expiry alone must not sweep a job before its original execution deadline. Once an
+assignment's expiry has passed, the service's recovery stops holding its sealed
+bytes and keeps only their SHA-256 as delivery evidence; the run's result is
+accepted as before. Only
 a genuinely idle runner with no eligible assignment returns `204`. Before
 returning stored credential-bearing
 bytes, recheck current registration/key, installation generation and containment

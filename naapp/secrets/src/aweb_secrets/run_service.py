@@ -978,7 +978,8 @@ class RunDispatch:
             raise RunnerRefused("runner_reconciliation_required")
         if row["state"] == State.ADMITTED and row["assignment"] is None:
             return None
-        if row["state"] != State.DISPATCHING or row["assignment"] is None:
+        if row["state"] != State.DISPATCHING or not row["assignment"]:
+            # An expired assignment's sealed bytes were erased: nothing to re-send.
             raise RunnerRefused("runner_dispatch_state_conflict")
         await require_enabled(
             tx, original.installation.installation_id, original.installation.team_id
@@ -1711,6 +1712,16 @@ class RunDispatch:
     async def sweep(self, *, limit: int = 50) -> int:
         if type(limit) is not int or not 1 <= limit <= 100:
             raise ValueError("run recovery limit must be between 1 and 100")
+        # A released assignment holds credentials sealed to the runner. Past its
+        # expiry it can't be re-sent: keep only its digest as delivery evidence.
+        await self._db.execute(
+            "UPDATE {{tables.run_deliveries}} SET assignment_sha256=sha256(assignment),"
+            " assignment=''::bytea WHERE dispatch_id IN (SELECT dispatch_id FROM"
+            " {{tables.run_deliveries}} WHERE assignment IS NOT NULL AND assignment_sha256 IS NULL"
+            " AND expires_at<=$1 ORDER BY expires_at LIMIT $2 FOR UPDATE SKIP LOCKED)",
+            self._clock(),
+            limit,
+        )
         rows = await self._db.fetch_all(
             "SELECT c.dispatch_id FROM {{tables.run_contexts}} c JOIN {{tables.dispatches}} d USING(dispatch_id) WHERE d.state='dispatching' AND d.sweep_after<=clock_timestamp() ORDER BY d.sweep_after,d.dispatch_id LIMIT $1",
             limit,

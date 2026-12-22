@@ -75,3 +75,14 @@ def test_output_check_runtime_imports_are_standalone():
         check=False,
     )
     assert result.returncode == 0, result.stderr.decode()
+
+
+def test_the_discarded_tail_does_not_reveal_a_value_length_within_its_bucket():
+    # Values whose longest forms differ in length, both under 64 bytes, leave
+    # a cut body the same length: the tail is rounded up to a multiple of 64.
+    short, long = KnownValues(), KnownValues()
+    short.add("fixture", "a" * 5)
+    long.add("fixture", "b" * 25)
+    body = b"." * 300
+    assert len(short.redact_tail(body)[0]) == len(long.redact_tail(body)[0])
+    assert (len(body) - len(long.redact_tail(body)[0])) % 64 == 0

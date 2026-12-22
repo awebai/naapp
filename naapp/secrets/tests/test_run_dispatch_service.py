@@ -119,16 +119,18 @@ async def test_one_admitted_run_replays_the_same_signed_sealed_assignment(uses):
 
 
 async def test_a_runner_cannot_obtain_certificate_material_through_client_id_binding(uses):
-    record = SecretRecord.from_after({
-        **SECRET,
-        "kind": OAUTH2_CERTIFICATE,
-        "kind_params": {
-            "token_endpoint": "https://auth.example.com/oauth/token",
-            "audience": "https://auth.example.com",
-            "signing_alg": "PS256",
-            "scope": "service:read",
-        },
-    })
+    record = SecretRecord.from_after(
+        {
+            **SECRET,
+            "kind": OAUTH2_CERTIFICATE,
+            "kind_params": {
+                "token_endpoint": "https://auth.example.com/oauth/token",
+                "audience": "https://auth.example.com",
+                "signing_alg": "PS256",
+                "scope": "service:read",
+            },
+        }
+    )
     _, value = oauth_certificate(str(uuid4()))
     # The client_id binding overlaps with shared-secret OAuth. A run grant and
     # that valid binding must never release the entire certificate bundle.
@@ -140,7 +142,12 @@ async def test_a_runner_cannot_obtain_certificate_material_through_client_id_bin
     assert refused.value.code == "runner_unavailable"
     db = uses.world.db
     assert await db.fetch_value("SELECT state FROM {{tables.dispatches}}") == "refused"
-    assert await db.fetch_value("SELECT count(*) FROM {{tables.run_deliveries}} WHERE assignment IS NOT NULL") == 0
+    assert (
+        await db.fetch_value(
+            "SELECT count(*) FROM {{tables.run_deliveries}} WHERE assignment IS NOT NULL"
+        )
+        == 0
+    )
 
 
 def report(stdout="safe"):
@@ -909,3 +916,38 @@ async def test_ordinary_child_selector_stays_guarded_before_admission_or_release
     ):
         assert await uses.world.db.fetch_value("SELECT count(*) FROM {{tables." + table + "}}") == 0
     assert (await context.service.claim(context.signed("/runner/v1/claim"))).status == 204
+
+
+async def test_released_credentials_are_not_kept_after_their_assignment_expires(uses):
+    """The stored sealed assignment is kept only while it can still be re-sent.
+    Afterwards recovery keeps its digest as evidence, and the runner's result
+    is still accepted."""
+    import hashlib
+
+    db = uses.world.db
+    context = await setup(uses)
+    _, _, wire = await context.assigned()
+    stored = bytes(await db.fetch_value("SELECT assignment FROM {{tables.run_deliveries}}"))
+    held = "SELECT count(*) FROM {{tables.run_deliveries}} WHERE assignment=$1"
+
+    await context.service.sweep()
+    assert await db.fetch_value(held, stored) == 1
+
+    uses.clock.now += context.arguments["assignment_ttl"] + timedelta(seconds=1)
+    await context.service.sweep()
+    assert await db.fetch_value(held, stored) == 0
+    assert (
+        bytes(await db.fetch_value("SELECT assignment_sha256 FROM {{tables.run_deliveries}}"))
+        == hashlib.sha256(stored).digest()
+    )
+
+    dispatch_ref = wire["assignment"]["dispatch_id"]
+    target = f"/runner/v1/dispatches/{dispatch_ref}"
+    started = await context.service.started(dispatch_ref, context.signed(target + "/started"))
+    assert started.status == 204
+    result = await context.service.result(
+        dispatch_ref, context.signed(target + "/result", report(context.credential))
+    )
+    assert result.status == 204
+    receipt = await context.service.submit(job=context.job.job_id, submission=context.submission)
+    assert receipt.body["state"] == "completed"

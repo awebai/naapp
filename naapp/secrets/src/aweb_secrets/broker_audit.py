@@ -148,6 +148,7 @@ async def freeze_broker_audit(
         "op_kind": "broker",
         "use_ref": admission.intent_id,
         "secret_id": record.secret_id,
+        "secret_ref": record.ref,
         "secret_version": call.secret.version,
         "secret_kind": record.kind,
         "secret_backend": record.backend,

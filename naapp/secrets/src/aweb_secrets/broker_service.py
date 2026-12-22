@@ -383,6 +383,80 @@ class BrokerRequests:
                 refused.status, tool_results.refused(refused.code, request_id=request_id), headers
             )
 
+    async def cancel(self, *, request_id: str, submission: MemberSubmission) -> ToolReply | None:
+        """Withdraw the caller's own use while it awaits approval.
+
+        None when the caller has no use with this request id. A use that was
+        admitted or has ended is not touched: the reply is 409 with its state.
+        """
+        auth = submission.authorization
+        if auth.tool.name != "cancel" or auth.principal.team_id != auth.grant.team_id:
+            return ToolReply(403, tool_results.refused("grant_missing", request_id=None))
+        view = await self._registration_view(auth.grant.team_id)
+        try:
+            with (
+                self._use_audit.prepared_view(view)
+                if self._use_audit is not None
+                else nullcontext()
+            ):
+                async with self._db.transaction() as tx:
+                    scope = await self._fence.admit(tx, auth.grant)
+                    use = await self._own_use(tx, scope, auth.principal, request_id)
+                    if use is None:
+                        return None
+                    dispatch_id, intent_id = use["dispatch_id"], use["intent_id"]
+                    if State(use["state"]) is State.AWAITING_APPROVAL:
+                        waiting = await self._status._reply(tx, use, intent_id, own=True)
+                        code = waiting.body.get("code")
+                        try:
+                            async with tx.transaction() as narrowing:
+                                await self._close_waiting(
+                                    narrowing,
+                                    dispatch_id,
+                                    # A decision already taken closes as itself.
+                                    code
+                                    if code in {"approval_denied", "approval_expired"}
+                                    else "approval_revoked",
+                                    view,
+                                )
+                        except InvalidTransition:
+                            # A concurrent admission won; its state is the answer.
+                            pass
+                        use = await self._own_use(tx, scope, auth.principal, request_id)
+                        if use is None:
+                            raise UseAuditUnavailable()
+                    reply = await self._status._reply(tx, use, intent_id, own=True)
+                    await self._fence.check(tx, scope)
+                    cancelled = State(use["state"]) is State.CANCELLED
+                    return ToolReply(200 if cancelled else 409, reply.body)
+        except (AdmissionRefused, InstallationRefused) as refused:
+            return ToolReply(
+                refused.status, tool_results.refused(refused.code, request_id=request_id)
+            )
+        except (UseAuditUnavailable, HookRefused) as refused:
+            return ToolReply(503, tool_results.refused(refused.code, request_id=request_id))
+
+    async def _own_use(
+        self,
+        tx: TransactionManager,
+        scope: AdmittedInstallation,
+        principal: Principal,
+        request_id: str,
+    ) -> Mapping[str, Any] | None:
+        return await tx.fetch_one(
+            "SELECT i.*,c.dispatch_id,d.state,d.result FROM {{tables.intents}} i"
+            " JOIN {{tables.use_contexts}} c USING(intent_id,installation_id,team_id,install_generation)"
+            " JOIN {{tables.dispatches}} d USING(dispatch_id)"
+            " WHERE i.installation_id=$1 AND i.team_id=$2 AND i.install_generation=$3"
+            " AND c.app_id=$4 AND c.tool='request' AND i.principal_did=$5 AND i.request_id=$6",
+            scope.installation_id,
+            scope.team_id,
+            scope.generation,
+            scope.app_id,
+            principal_key(principal).principal_did,
+            request_id,
+        )
+
     async def _inputs(
         self,
         tx: TransactionManager,

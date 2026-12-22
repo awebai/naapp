@@ -11,6 +11,7 @@ from aweb_naapp.runtime.team_auth import raw_request_target, signed_payload_byte
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 
+from aweb_secrets import tool_results
 from aweb_secrets.broker_service import BrokerRequests
 from aweb_secrets.member_types import JobRunRequests, MemberSubmission, ToolReply
 from aweb_secrets.status_service import UseStatus
@@ -71,6 +72,21 @@ def use_router(services: UseServices, *, authorized: Any) -> APIRouter:
                 submission=await _submission(request, authorization),
             )
         )
+
+    @router.post("/v1/requests/{request_id}/cancel", name="cancel")
+    async def cancel(
+        request_id: str,
+        request: Request,
+        authorization: Annotated[Authorization, Depends(authorized)],
+    ):
+        # A request id belongs to one of the caller's uses or runs, or to neither.
+        submission = await _submission(request, authorization)
+        reply = await services.broker().cancel(request_id=request_id, submission=submission)
+        if reply is None:
+            reply = await services.runs().cancel(request_id=request_id, submission=submission)
+        if reply is None:
+            reply = ToolReply(404, tool_results.refused("not_found", request_id=request_id))
+        return _reply(reply)
 
     @router.get("/v1/status/{ref}", name="status")
     async def status(ref: str, authorization: Annotated[Authorization, Depends(authorized)]):

@@ -19,7 +19,14 @@ from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4
 
 from aweb_naapp import ratelimit
-from aweb_naapp.dispatch import Dispatch, Dispatches, DispatchInFlight, ReconciliationPending, State
+from aweb_naapp.dispatch import (
+    Dispatch,
+    Dispatches,
+    DispatchInFlight,
+    InvalidTransition,
+    ReconciliationPending,
+    State,
+)
 from aweb_naapp.egress import InternalDestinations
 from aweb_naapp.hooks.catalog import packaged_catalog
 from aweb_naapp.hooks.commitment import CommitmentContext
@@ -366,6 +373,60 @@ class RunDispatch:
                 code,
                 503 if code == "release_context_unavailable" else 403,
             )
+
+    async def cancel(self, *, request_id: str, submission: MemberSubmission) -> ToolReply | None:
+        """Withdraw the caller's own run while it awaits approval.
+
+        None when the caller has no run with this request id. A run that was
+        admitted or has ended is not touched: the reply is 409 with its state.
+        """
+        auth = submission.authorization
+        if auth.tool.name != "cancel" or auth.principal.team_id != auth.grant.team_id:
+            return ToolReply(403, tool_results.refused("grant_missing", request_id=None))
+        view = await self._registration_view(auth.grant.team_id)
+        try:
+            with self._use_audit.prepared_view(view):
+                async with self._db.transaction() as tx:
+                    scope = await self._fence.admit(tx, auth.grant)
+                    row = await tx.fetch_one(
+                        "SELECT dispatch_id FROM {{tables.run_contexts}} WHERE installation_id=$1"
+                        " AND team_id=$2 AND principal_did=$3 AND request_id=$4",
+                        scope.installation_id,
+                        scope.team_id,
+                        principal_key(auth.principal).principal_did,
+                        request_id,
+                    )
+                    if row is None:
+                        return None
+                    original = await original_run(tx, row["dispatch_id"])
+                    if original is None or original.installation != scope:
+                        raise AdmissionRefused("generation_superseded", 409)
+                    machine = self._machine(original, view)
+                    current = await machine.get(tx, original.dispatch_id)
+                    if current.state is State.AWAITING_APPROVAL:
+                        code = (await self._receipt(tx, original, current)).body.get("code")
+                        try:
+                            async with tx.transaction() as narrowing:
+                                await self._close_waiting(
+                                    narrowing,
+                                    original,
+                                    # A decision already taken closes as itself.
+                                    code if code in _CLOSING else "approval_revoked",
+                                )
+                        except InvalidTransition:
+                            # A concurrent admission won; its state is the answer.
+                            pass
+                        current = await machine.get(tx, original.dispatch_id)
+                    reply = await self._receipt(tx, original, current)
+                    await self._fence.check(tx, scope)
+                    cancelled = current.state is State.CANCELLED
+                    return ToolReply(200 if cancelled else 409, reply.body)
+        except (AdmissionRefused, InstallationRefused, ContainmentRefused) as refused:
+            return ToolReply(
+                refused.status, tool_results.refused(refused.code, request_id=request_id)
+            )
+        except (UseAuditUnavailable, HookRefused) as refused:
+            return ToolReply(503, tool_results.refused(refused.code, request_id=request_id))
 
     async def _refusal(
         self,

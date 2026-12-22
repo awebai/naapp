@@ -187,6 +187,29 @@ async def test_a_member_creates_shows_and_lists_numbered_tasks(world: World) -> 
         assert [t["number"] for t in listed] == numbers, query
 
 
+async def test_comment_add_accepts_text_files_and_legacy_json(world: World) -> None:
+    alice, bob = world.teams["ours"]
+    await world.ok(alice, "POST", "/v1/tasks", {"title": "Comment on this"})
+    path = "/v1/tasks/1/comments"
+    text = "First line\nCafé and \"quotes\"\n"
+
+    async def post_text(data: bytes) -> httpx.Response:
+        headers = alice.headers(aud=ORIGIN, method="POST", path=path, body=data)
+        headers["Content-Type"] = "text/plain; charset=utf-8"
+        return await world.client.post(path, content=data, headers=headers)
+
+    response = await post_text(text.encode())
+    assert response.status_code == 200, response.text
+    await world.ok(bob, "POST", path, {"body": "Legacy JSON"})
+    assert (await post_text(b"\xff")).status_code == 400
+    assert (await post_text(b"")).status_code == 422
+    assert (await world.call(bob, "POST", path, "JSON scalar")).status_code == 422
+    comments = await world.ok(bob, "GET", path)
+    assert [(comment["author"]["alias"], comment["body"]) for comment in comments] == [
+        ("alice", text), ("bob", "Legacy JSON"),
+    ]
+
+
 async def test_a_refusal_answers_the_shared_shape_with_its_status(world: World) -> None:
     alice, bob = world.teams["ours"]
     await world.ok(alice, "POST", "/v1/tasks", {"title": "Mine"})

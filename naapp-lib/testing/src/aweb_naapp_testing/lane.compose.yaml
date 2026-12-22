@@ -31,7 +31,7 @@ services:
   awid:
     # The registry the naapp projects pin (their awid-service rev): built from
     # that aweb commit with its own release Dockerfile, so it moves with the pin.
-    build: {context: "https://github.com/awebai/aweb.git#81d110e41c55ff99d786be57201927ee86ae072b", dockerfile: awid/Dockerfile.release}
+    build: {context: "https://github.com/awebai/aweb.git#0e13bc98ea1c61670fa1e7da45feceaaf1f851a3", dockerfile: awid/Dockerfile.release}
     dns: ["${NAAPP_E2E_DNS_IP:-127.0.0.11}"]
     environment:
       AWID_DATABASE_URL: "${NAAPP_E2E_DATABASE_URL:?}"

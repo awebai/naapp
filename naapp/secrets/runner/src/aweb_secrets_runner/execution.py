@@ -15,7 +15,7 @@ from aweb_secrets_values.credential_shapes import (
     has_credential_shape,
 )
 
-from .errors import Refused
+from .errors import Refused, RefusedBeforeStart
 from .jobs import CredentialInput, PreparedJob, RunnerConfig
 from .oci_prepare import RuncPreparation
 
@@ -175,14 +175,17 @@ async def execute(
     """
     if runtime is not None:
         if any(not isinstance(item, CredentialInput) for item in credentials):
-            raise Refused("credential_invalid")
-        selected = config.inputs(
-            job_id=job_id,
-            digest=digest,
-            runner_id=runner_id,
-            params=params,
-            credential_refs=tuple(item.secret_ref for item in credentials),
-        )
+            raise RefusedBeforeStart("credential_invalid")
+        try:
+            selected = config.inputs(
+                job_id=job_id,
+                digest=digest,
+                runner_id=runner_id,
+                params=params,
+                credential_refs=tuple(item.secret_ref for item in credentials),
+            )
+        except Refused as refused:
+            raise RefusedBeforeStart(refused.code) from None
         if selected.definition["kind"] == "oci":
             from .oci_execution import execute_oci
 
@@ -197,9 +200,17 @@ async def execute(
                 expires_at=expires_at,
                 started=started,
             )
-    job = config.prepare(
-        job_id=job_id, digest=digest, runner_id=runner_id, params=params, credentials=credentials
-    )
+    try:
+        # Local pins, parameters, files and credential opening: no process yet.
+        job = config.prepare(
+            job_id=job_id,
+            digest=digest,
+            runner_id=runner_id,
+            params=params,
+            credentials=credentials,
+        )
+    except Refused as refused:
+        raise RefusedBeforeStart(refused.code) from None
     return await _execute_prepared(job, expires_at=expires_at, started=started)
 
 
@@ -213,7 +224,7 @@ async def _execute_prepared(
     """Shared bounded capture/report path after local runtime checks and opening."""
     # Preparation includes disk reads/hash checks. Sample after that last wait.
     if time.time() >= expires_at:
-        raise Refused("assignment_expired")
+        raise RefusedBeforeStart("assignment_expired")
     capture = _Capture(job.output_max_bytes)
     child = _Child(capture)
     creation = asyncio.create_task(
@@ -236,6 +247,7 @@ async def _execute_prepared(
         await _stop(process, child)
         raise
     except (OSError, ValueError):
+        # Not provably before start: the loop can fail after it exec'd the job.
         raise Refused("job_start_failed") from None
     observer = asyncio.create_task(_started(started, process.get_pid())) if started else None
     timed_out = False

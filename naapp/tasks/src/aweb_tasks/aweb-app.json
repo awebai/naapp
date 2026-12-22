@@ -415,7 +415,7 @@
     },
     {
       "name": "comment-add",
-      "description": "Add a comment to a task. Comments are append-only.",
+      "description": "Add a plain-text comment to a task. Comments are append-only.",
       "method": "POST",
       "path": "/v1/tasks/{number}/comments",
       "input_schema": {
@@ -449,7 +449,9 @@
       ],
       "mutation": true,
       "body": {
-        "mode": "json"
+        "mode": "raw",
+        "raw_param": "body",
+        "content_type": "text/plain; charset=utf-8"
       },
       "invocation_contexts": [
         "agent"

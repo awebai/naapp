@@ -123,6 +123,10 @@ _CLOSING = {
 }
 
 
+class _RunnerBusy(Exception):
+    """A claim's selected run lost the runner to another released run."""
+
+
 @dataclass(frozen=True, repr=False)
 class _Opened:
     values: tuple[Plaintext, ...]
@@ -938,6 +942,10 @@ class RunDispatch:
                     )
                 try:
                     return await self._publish(submission, grant, original, opened, view)
+                except _RunnerBusy:
+                    # Another run was released on this runner meanwhile: select
+                    # again, which replays it or refuses for reconciliation.
+                    continue
                 except (
                     RunPlanRefused,
                     AdmissionRefused,
@@ -1106,6 +1114,17 @@ class RunDispatch:
                 replay = await self._published(tx, submission, grant, original)
                 if replay is not None:
                     return replay
+            # Admission is per member, so the runner's one unresolved
+            # assignment is enforced here, under the installation fence.
+            if await tx.fetch_value(
+                "SELECT 1 FROM {{tables.run_contexts}} c JOIN {{tables.dispatches}} d"
+                " USING(dispatch_id) WHERE c.installation_id=$1 AND c.runner_id=$2"
+                " AND d.dispatch_id<>$3 AND d.state IN ('dispatching','outcome_unknown')",
+                scope.installation_id,
+                original.runner_id,
+                original.dispatch_id,
+            ):
+                raise _RunnerBusy
             fence = _RunFence(self, original, grant, view, opened=opened)
             await fence.prepare(tx)
             await self._verify(tx, submission, grant)

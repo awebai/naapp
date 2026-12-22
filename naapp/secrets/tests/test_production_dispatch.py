@@ -13,18 +13,19 @@ from tests.test_production_bootstrap import root as root
 
 
 async def member_replay(root, pending):
-    _, client, _, member, *_ = root
+    _, client, configured, member, *_ = root
+    origin = configured.public_origin
     return await client.post(
-        AUDIENCE + pending.path,
+        origin + pending.path,
         content=pending.raw,
-        headers=member.headers(aud=AUDIENCE, method="POST", path=pending.path, body=pending.raw)
+        headers=member.headers(aud=origin, method="POST", path=pending.path, body=pending.raw)
         | {"Content-Type": "application/json"},
     )
 
 
-async def decide_run(root, *, decision, backend_item=None):
+async def decide_run(root, *, decision, backend_item=None, job_body=None):
     service, client, configured, member, *_ = root
-    pending = await approval_request(root, "run", backend_item=backend_item)
+    pending = await approval_request(root, "run", backend_item=backend_item, job_body=job_body)
     human = configured.console_origin
     db = service.runtime.db()
     before = await db.fetch_all("SELECT payload,signature FROM outbox_events ORDER BY position")
@@ -96,8 +97,10 @@ async def decide_run(root, *, decision, backend_item=None):
     return pending
 
 
-async def admitted_run(root, *, backend_item=None) -> ProductionRequest:
-    pending = await decide_run(root, decision="approve", backend_item=backend_item)
+async def admitted_run(root, *, backend_item=None, job_body=None) -> ProductionRequest:
+    pending = await decide_run(
+        root, decision="approve", backend_item=backend_item, job_body=job_body
+    )
     service, *_ = root
     admitted = await member_replay(root, pending)
     assert admitted.status_code == 202 and admitted.json()["state"] == "admitted", (

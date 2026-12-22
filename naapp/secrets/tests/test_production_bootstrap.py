@@ -490,7 +490,7 @@ class ProductionRequest:
     credential: str
 
 
-async def approval_request(root, kind, *, backend_item=None):
+async def approval_request(root, kind, *, backend_item=None, job_body=None):
     """Seed confirmed metadata, then mint through the actual signed root tool.
 
     Configuration is fixture state; B1, admission, B2 association/audit and TLS
@@ -505,9 +505,10 @@ async def approval_request(root, kind, *, backend_item=None):
     )
     db = service.runtime.db()
     custody = Custody(LocalKeyFileProvider(configured.custody_key_file), db)
-    job_body = job_after()
-    job_body["credentials"][0]["secret_ref"] = SECRET["ref"]
-    job_body["env"] = {"DB_ADMIN": {"$credential": SECRET["ref"], "field": "value"}}
+    if job_body is None:
+        job_body = job_after()
+        job_body["credentials"][0]["secret_ref"] = SECRET["ref"]
+        job_body["env"] = {"DB_ADMIN": {"$credential": SECRET["ref"], "field": "value"}}
     job = jobs.JobDefinition.from_after(job_body)
     runner_id = job.after["runner_ids"][0]
     runner_signing_key = SigningKey.generate()
@@ -625,10 +626,11 @@ async def approval_request(root, kind, *, backend_item=None):
         else {"runner": runner_id, "params": {"database": "orders"}}
     )
     raw = json.dumps(request).encode()
+    origin = configured.public_origin
     reply = await client.post(
-        AUDIENCE + path,
+        origin + path,
         content=raw,
-        headers=member.headers(aud=AUDIENCE, method="POST", path=path, body=raw)
+        headers=member.headers(aud=origin, method="POST", path=path, body=raw)
         | {"Content-Type": "application/json"},
     )
     assert reply.status_code == 202 and reply.json()["state"] == "awaiting_approval", reply.text

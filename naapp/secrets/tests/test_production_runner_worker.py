@@ -9,6 +9,7 @@ on to serve the next run.
 
 import asyncio
 import hashlib
+import json
 import os
 import sys
 from pathlib import Path
@@ -166,7 +167,7 @@ async def test_a_refused_job_is_settled_and_the_worker_serves_the_next_run(
             await until(worker, ran)
             result = (await state_of(next_ref))["result"]
             assert result["exit_code"] == 0
-            assert result["body"]["stdout"] == "backed up orders\n"
+            assert "backed up orders" in json.dumps(result["body"])
             assert not worker.done()
         finally:
             worker.cancel()

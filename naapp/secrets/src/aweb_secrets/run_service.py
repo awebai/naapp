@@ -94,7 +94,11 @@ from aweb_secrets.runner_protocol import (
     verify_request,
     verify_request_signature,
 )
-from aweb_secrets.runner_results import RunnerResultInvalid, process_runner_result
+from aweb_secrets.runner_results import (
+    RunnerResultInvalid,
+    process_runner_result,
+    refusal_before_start,
+)
 from aweb_secrets.runner_types import RunnerReply, RunnerSubmission
 from aweb_secrets.use_audit import UseApprovalAudit, UseAuditUnavailable
 from aweb_secrets.use_context import UseCommitter
@@ -1184,6 +1188,7 @@ class RunDispatch:
         machine = self._machine(original, completed=audit)
         record = {
             State.COMPLETED: machine.complete,
+            State.NOT_SENT: machine.not_sent,
             State.OUTCOME_UNKNOWN: machine.outcome_unknown,
         }[state]
         # S3 is held after the complete B2 union, so its winner cannot change
@@ -1349,8 +1354,15 @@ class RunDispatch:
     async def result(self, dispatch_ref: str, submission: RunnerSubmission) -> RunnerReply:
         parsed = parse_request(submission.header)
         grant = await self._runner_grant(parsed)
-        original_known = await self._original_redaction(
-            dispatch_ref, submission, grant, parsed.runner_id
+        try:
+            refusal = refusal_before_start(submission.body)
+        except RunnerResultInvalid:
+            raise RunnerRefused("runner_result_invalid") from None
+        # Nothing ran, so there is no output and no original value to open.
+        original_known = (
+            None
+            if refusal is not None
+            else await self._original_redaction(dispatch_ref, submission, grant, parsed.runner_id)
         )
         async with self._db.transaction() as tx:
             scope = await self._fence.admit(tx, grant)
@@ -1367,7 +1379,11 @@ class RunDispatch:
             digest = hashlib.sha256(submission.body).digest()
             if previous is not None and bytes(previous) != digest:
                 raise RunnerRefused("runner_result_conflict")
-            if previous is None:
+            if previous is None and refusal is not None:
+                await self._refuse_before_start(tx, original, refusal, approvals, digest)
+                await self._verify(tx, submission, grant)
+                await self._fence.check(tx, scope)
+            elif previous is None:
                 known = None
                 if original_known is not None and await self._redaction_is_current(
                     tx, original, original_known
@@ -1421,6 +1437,31 @@ class RunDispatch:
                 await self._verify(tx, submission, grant)
                 await self._fence.check(tx, scope)
         return RunnerReply(204)
+
+    async def _refuse_before_start(
+        self,
+        tx: TransactionManager,
+        original: OriginalRun,
+        code: str,
+        approvals: tuple[Approval, ...],
+        digest: bytes,
+    ) -> None:
+        """The assigned runner started nothing: not sent, then refused, in one transaction.
+
+        A dispatch already swept or settled keeps its state and takes the
+        report as late evidence. The released credential's pins go either way.
+        """
+        receipt = {
+            **tool_results.refused(code, request_id=original.request_id),
+            "request_ref": original.intent_id,
+        }
+        if await self._record(tx, original, State.NOT_SENT, ToolReply(200, receipt), None, approvals):
+            await self._machine(original, refusal_code=code).refuse(tx, original.dispatch_id)
+        await tx.execute(
+            "UPDATE {{tables.run_deliveries}} SET report_sha256=$2 WHERE dispatch_id=$1",
+            original.dispatch_id,
+            digest,
+        )
 
     async def _persist_result(
         self,

@@ -227,39 +227,39 @@ def test_replayed_accepted_assignment_never_executes_again(service, tmp_path):  
     assert len(state["reports"]) == 1
 
 
-@pytest.mark.parametrize(
-    "defect,code",
-    [
-        ("signature", "assignment_invalid"),
-        ("pin", "job_not_allowed"),
-        ("params", "params_invalid"),
-        ("slot", "credential_invalid"),
-        ("expired", "assignment_expired"),
-    ],
-)
-def test_refusal_never_spawns_or_fabricates_a_result(service, tmp_path, defect, code):  # noqa: F811
-    identity, config, journal, marker, state, doc, signed, _ = configured(service, tmp_path)
+def refused_assignment(state, doc, signed, defect):
     if defect == "signature":
         broken = json.loads(state["raw"])
         broken["signature"] = encode64(os.urandom(64))
         state["raw"] = canonical(broken)
+        return
+    if defect == "pin":
+        doc["assignment"]["job_digest"] = "0" * 64
+    elif defect == "params":
+        doc["params"]["arg"] = "-unsafe"
+        doc["assignment"]["params_sha256"] = hashlib.sha256(canonical(doc["params"])).hexdigest()
+    elif defect == "slot":
+        doc["credentials"][0]["secret_ref"] = "other"
+        doc["assignment"]["credentials_sha256"] = hashlib.sha256(
+            canonical(doc["credentials"])
+        ).hexdigest()
     else:
-        if defect == "pin":
-            doc["assignment"]["job_digest"] = "0" * 64
-        elif defect == "params":
-            doc["params"]["arg"] = "-unsafe"
-            doc["assignment"]["params_sha256"] = hashlib.sha256(
-                canonical(doc["params"])
-            ).hexdigest()
-        elif defect == "slot":
-            doc["credentials"][0]["secret_ref"] = "other"
-            doc["assignment"]["credentials_sha256"] = hashlib.sha256(
-                canonical(doc["credentials"])
-            ).hexdigest()
-        else:
-            doc["assignment"]["issued_at"] = "2000-01-01T00:00:00Z"
-            doc["assignment"]["expires_at"] = "2000-01-01T00:05:00Z"
-        state["raw"] = signed()
+        doc["assignment"]["issued_at"] = "2000-01-01T00:00:00Z"
+        doc["assignment"]["expires_at"] = "2000-01-01T00:05:00Z"
+    state["raw"] = signed()
+
+
+@pytest.mark.parametrize(
+    "defect,code", [("signature", "assignment_invalid"), ("expired", "assignment_expired")]
+)
+def test_an_assignment_refused_before_acceptance_is_never_journaled_or_reported(
+    service,  # noqa: F811
+    tmp_path,
+    defect,
+    code,
+):
+    identity, config, journal, marker, state, doc, signed, _ = configured(service, tmp_path)
+    refused_assignment(state, doc, signed, defect)
 
     async def scenario():
         async with RunnerHTTP(identity, ca_file=service["ca_file"]) as client:
@@ -270,9 +270,34 @@ def test_refusal_never_spawns_or_fabricates_a_result(service, tmp_path, defect, 
     assert not marker.exists() and state["reports"] == []
     assert journal.pending_results() == ()
     with sqlite3.connect(journal.path) as db:
-        assert db.execute("SELECT count(*) FROM dispatches").fetchone()[0] == (
-            0 if defect in {"signature", "expired"} else 1
-        )
+        assert db.execute("SELECT count(*) FROM dispatches").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize(
+    "defect,reported",
+    [("pin", "job_not_allowed"), ("params", "params_invalid"), ("slot", "runner_unavailable")],
+)
+def test_an_accepted_assignment_refused_before_start_is_reported_and_the_worker_goes_on(
+    service,  # noqa: F811
+    tmp_path,
+    defect,
+    reported,
+):
+    identity, config, journal, marker, state, doc, signed, _ = configured(service, tmp_path)
+    refused_assignment(state, doc, signed, defect)
+
+    async def scenario():
+        async with RunnerHTTP(identity, ca_file=service["ca_file"]) as client:
+            worker = Worker(identity, config, journal, client)
+            assert await worker.step() is True
+            assert await worker.step() is False
+
+    asyncio.run(scenario())
+    assert not marker.exists()
+    assert [json.loads(report) for report in state["reports"]] == [
+        {"refused_before_start": reported}
+    ]
+    assert journal.pending_results() == ()
 
 
 @pytest.mark.parametrize("retry", [False, True])

@@ -224,7 +224,7 @@ exact received bytes, not a re-encoding. Claim and started bodies are at most
 | --- | --- | --- |
 | `/runner/v1/claim` | `{}` | `200` with the exact §2 assignment body, or `204` with no body when no assignment is available |
 | `/runner/v1/dispatches/{dispatch_id}/started` | `{}` | `204`, no body |
-| `/runner/v1/dispatches/{dispatch_id}/result` | the six fields below | `204`, no body |
+| `/runner/v1/dispatches/{dispatch_id}/result` | the six fields below, or the one-field refusal below | `204`, no body |
 
 All responses carry `Cache-Control: no-store`. A claim waits at most 30 seconds;
 there is no database transaction or row lock held during the wait. The final
@@ -243,6 +243,24 @@ The result body has exactly:
 | `truncated` | boolean; the runner cut either stream to its output bound |
 | `result_withheld` | boolean; local output checks withheld the streams |
 | `redaction_count` | integer from 0 through 2^53 − 1, never a boolean; local redaction count |
+
+A runner that accepted an assignment and then refused it before creating any
+process reports instead a body with exactly one field:
+
+| Field | Type and meaning |
+| --- | --- |
+| `refused_before_start` | `job_not_allowed`, `params_invalid` or `runner_unavailable`; no process was created for this dispatch |
+
+It carries none of the six fields: there is no exit status and no output. The
+runner sends it only when it can prove no process was created: the refusal came
+from its local pin, parameter, file or credential checks, from an assignment
+that expired before start, or from a failed process creation. A failure once a
+process may exist is never reported this way; it stays an accepted assignment
+without a report, and §11's timeout and reconciliation resolve it. The runner
+keeps its finer local cause for its operator and reports `runner_unavailable`
+for any cause the list does not name. A body that mixes this field with result
+fields, or names another code, is `400 runner_result_invalid`. A runner that
+never sends this body is served as before.
 
 The combined UTF-8 byte length of the decoded `stdout` and `stderr` is at most
 the pinned job's `output.max_bytes`, not that bound per stream. Before JSON
@@ -341,7 +359,7 @@ reseal or authorize any other dispatch.
 
 | Existing dispatch/report condition | Started | Result |
 | --- | --- | --- |
-| Assignment released, state `dispatching` | `204`; record started once | `204`; sanitize and CAS to `completed` |
+| Assignment released, state `dispatching` | `204`; record started once | `204`; sanitize and CAS to `completed`. A `refused_before_start` report instead settles `not_sent` then `refused` in one transaction, records the refusal with its code, and disposes of the released credential's result-time context; the pair is not blocked |
 | Released attempt already `completed` or reconciled, or `outcome_unknown` | `204`; no state change | `204`; retain sanitized late evidence, without overwriting terminal/unknown state |
 | Same accepted report retried with fresh nonce and identical raw body hash | `204`; no additional effect | `204`; no duplicate result, evidence or event |
 | Different raw result body after a result was accepted | n/a | `409 runner_result_conflict`; preserve the first report |

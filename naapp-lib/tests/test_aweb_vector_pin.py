@@ -16,16 +16,6 @@ ROOT = Path(__file__).resolve().parents[2]
 VECTORS = ROOT / "docs" / "vectors"
 FIXTURE = json.loads((Path(__file__).parent / "vectors" / "aweb-vector-pin.json").read_text())
 
-# Files whose authority is not yet ruled (aweb and naapp copies drifted both
-# ways). This list may only shrink: a file leaves it when it is classified.
-UNRULED = frozenset(
-    {
-        "page-format-v1.json",
-        "secrets-runner-http-v1.json",
-    }
-)
-
-
 def _script():
     spec = importlib.util.spec_from_file_location(
         "aweb_vector_pin", ROOT / "scripts" / "aweb_vector_pin.py"
@@ -41,10 +31,10 @@ def test_the_fixture_is_for_the_pinned_aweb_rev():
 
 
 def test_every_vector_file_has_exactly_one_class():
-    aweb, naapp, unruled = set(FIXTURE["aweb"]), set(FIXTURE["naapp"]), set(FIXTURE["unruled"])
-    assert not (aweb & naapp or aweb & unruled or naapp & unruled)
-    assert {path.name for path in VECTORS.iterdir()} == aweb | naapp | unruled
-    assert unruled <= UNRULED
+    aweb, naapp = set(FIXTURE["aweb"]), set(FIXTURE["naapp"])
+    assert set(FIXTURE) == {"rev", "aweb", "naapp"}
+    assert not aweb & naapp
+    assert {path.name for path in VECTORS.iterdir()} == aweb | naapp
 
 
 def test_naapp_copies_of_aweb_vectors_equal_aweb_at_the_pin():

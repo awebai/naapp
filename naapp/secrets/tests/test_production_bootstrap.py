@@ -98,6 +98,7 @@ async def root(
                     "public_origin": AUDIENCE,
                     "awid_service_token": SERVICE_TOKEN,
                     **site.settings(),
+                    **options.get("settings", {}),
                 }
             )
             if root_broker_network is not None:

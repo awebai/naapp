@@ -12,6 +12,11 @@ from typing import Any
 
 OAUTH2_CERTIFICATE = "oauth2-certificate-credentials"
 
+# After a job's timeout the runner may take this long to stop and clean up
+# before it reports. The service's run deadline covers it. One number shared
+# by the runner and the service, which both depend on this package.
+RUNNER_CONTROL_ALLOWANCE_S = 125
+
 # The structured value fields of each kind, which a derived secret captures (§6.2).
 CAPTURE_FIELDS: Mapping[str, tuple[frozenset[str], frozenset[str]]] = {
     "bearer": (frozenset({"value"}), frozenset()),

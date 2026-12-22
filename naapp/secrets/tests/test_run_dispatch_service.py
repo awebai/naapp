@@ -951,3 +951,65 @@ async def test_released_credentials_are_not_kept_after_their_assignment_expires(
     assert result.status == 204
     receipt = await context.service.submit(job=context.job.job_id, submission=context.submission)
     assert receipt.body["state"] == "completed"
+
+
+async def test_an_admitted_run_that_no_runner_claims_expires(uses):
+    context = await setup(uses)
+    admitted = await context.service.submit(job=context.job.job_id, submission=context.submission)
+    assert admitted.status == 202 and admitted.body["state"] == "admitted"
+    await context.service.sweep()
+    assert await uses.world.db.fetch_value("SELECT state FROM {{tables.dispatches}}") == "admitted"
+
+    # The production default claim lifetime, 900 seconds.
+    uses.clock.now += timedelta(seconds=901)
+    await context.service.sweep()
+
+    assert await uses.world.db.fetch_value("SELECT state FROM {{tables.dispatches}}") == "cancelled"
+    assert (
+        await uses.world.db.fetch_value("SELECT assignment FROM {{tables.run_deliveries}}") is None
+    )
+    used = [
+        event["payload"]
+        for event in await envelopes(uses.world.db)
+        if event["hook"] == "post-secret-use-hook"
+    ]
+    assert [(item["action"], item.get("refusal_code")) for item in used] == [
+        ("admitted", None),
+        ("refused", "run_expired"),
+    ]
+    receipt = await context.service.submit(job=context.job.job_id, submission=context.submission)
+    assert receipt.body["state"] == "cancelled"
+
+
+async def test_a_result_reported_within_the_runners_control_allowance_is_accepted(uses):
+    """A job may start just before its assignment expires, run to its timeout,
+    and the runner may then take its control allowance before reporting."""
+    from aweb_secrets_values import RUNNER_CONTROL_ALLOWANCE_S
+
+    context = await setup(uses)
+    _, _, wire = await context.assigned()
+    dispatch_ref = wire["assignment"]["dispatch_id"]
+    target = f"/runner/v1/dispatches/{dispatch_ref}"
+    started = await context.service.started(dispatch_ref, context.signed(target + "/started"))
+    assert started.status == 204
+    # The report arrives this long after publication: move the persisted
+    # deadline back by that much, as test_late_result does.
+    elapsed = (
+        context.arguments["assignment_ttl"].total_seconds()
+        - 1
+        + context.job.after["timeout_s"]
+        + RUNNER_CONTROL_ALLOWANCE_S
+    )
+    async with uses.world.db.transaction() as tx:
+        await tx.execute(
+            "UPDATE {{tables.dispatches}} SET sweep_after=sweep_after-make_interval(secs=>$1)",
+            elapsed,
+        )
+    assert await context.service.sweep() == 0
+    result = await context.service.result(
+        dispatch_ref, context.signed(target + "/result", report(context.credential))
+    )
+    assert result.status == 204
+    receipt = await context.service.submit(job=context.job.job_id, submission=context.submission)
+    assert receipt.body["state"] == "completed"
+    assert receipt.body["result"]["body"] is not None

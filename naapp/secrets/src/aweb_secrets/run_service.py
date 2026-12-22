@@ -60,7 +60,7 @@ from pgdbm.core import TransactionManager
 
 from aweb_secrets import jobs, records, run_pin_store, runners, tool_results
 from aweb_secrets.admission import IDEMPOTENCY_RETENTION, AdmissionRefused, _charges, mint_intent_id
-from aweb_secrets.broker_audit import mint_refusal_ref, record_use_refusal
+from aweb_secrets.broker_audit import catalogued_refusal, mint_refusal_ref, record_use_refusal
 from aweb_secrets.containment_state import ContainmentRefused, require_enabled
 from aweb_secrets.custody import (
     CustodyUnavailable,
@@ -463,13 +463,7 @@ class RunDispatch:
         # The failed admission transaction has ended: no claim, plan, approval
         # or rate charge survives it. Record only an attributed catalog refusal.
         refusal_ref = None
-        if code not in {
-            "release_context_unavailable",
-            "authority_unavailable",
-            "installation_identity_required",
-            "idempotency_expired",
-            "not_found",
-        }:
+        if catalogued_refusal(code):
             try:
                 async with self._db.transaction() as tx:
                     auth = submission.authorization
@@ -508,7 +502,7 @@ class RunDispatch:
                         ),
                         principal=auth.principal,
                         commitments=commitments,
-                        code="installation_disabled" if code == "installation_inactive" else code,
+                        code=code,
                         occurred_at=self._clock(),
                         signed_trace_id=submission.signed_trace_id,
                         request_id=request_id,

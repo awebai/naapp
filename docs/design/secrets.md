@@ -2105,6 +2105,21 @@ SOT §2), reached through the hook.
   ordinary catalog-classified `enqueue`. `refused` keeps `enqueue_refusal`:
   a refused event is recorded durably, exempt only from the availability gate,
   and owed to the targets active at `occurred_at` (decision 94).
+- **Which refusals are audited.** Every refusal of a use that reached an
+  admitted installation is recorded as `refused`, with a code from the
+  catalogue's `refusal_code` enum. A refusal whose code is not in that enum is
+  answered and never handed to the recorder. Three classes are not recorded in
+  the team's ledger:
+  - Refusals before a principal exists (signature, certificate, standing).
+    Recording them would let anyone write into a team's ledger.
+  - Installation fence refusals. The refusal says that this grant may not
+    write under that installation, and recording it would be such a write.
+  - Configuration and context failures. These are a service fault, not a
+    decision about a member's use.
+
+  This narrows the secrets SOT's rule that every refusal fires
+  `post-secret-use-hook`. Seat secrets put the narrowing to Juan as its
+  recommendation (aweb-aeir item 9).
   All retain catalog/envelope/key checks and local transaction atomicity.
   The actor stays the original requester, with the frozen use scope/trace.
   Recording never authorizes child/grant creation (including

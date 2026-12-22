@@ -21,6 +21,7 @@ from fastapi import Request, Response
 
 from aweb_secrets import broker as broker_module
 from aweb_secrets import records
+from aweb_secrets.authority_integrity import AuthorityIntegrityKey
 from aweb_secrets.broker_service import BrokerRequests
 from aweb_secrets.custody import (
     Custody,
@@ -88,6 +89,7 @@ async def setup(
     *,
     max_dispatch=timedelta(seconds=30),
     registration_view=None,
+    integrity_key=None,
     clock=None,
     sweep_margin=timedelta(seconds=5),
     response_budget_bytes=None,
@@ -135,16 +137,31 @@ async def setup(
         await records.create_destination(tx, INSTALLATION, TEAM, destination)
 
     return broker_for(
-        db, fence, custody, upstream, max_dispatch=max_dispatch,
-        registration_view=registration_view, clock=clock, sweep_margin=sweep_margin,
+        db,
+        fence,
+        custody,
+        upstream,
+        max_dispatch=max_dispatch,
+        registration_view=registration_view,
+        clock=clock,
+        sweep_margin=sweep_margin,
         response_budget_bytes=response_budget_bytes,
+        integrity_key=integrity_key,
     )
 
 
 def broker_for(
-    db, fence, custody, upstream, *, max_dispatch=timedelta(seconds=30),
-    registration_view=None, clock=None, sweep_margin=timedelta(seconds=5),
+    db,
+    fence,
+    custody,
+    upstream,
+    *,
+    max_dispatch=timedelta(seconds=30),
+    registration_view=None,
+    clock=None,
+    sweep_margin=timedelta(seconds=5),
     response_budget_bytes=None,
+    integrity_key=None,
 ):
     def producer(*, installation_id, generation):
         original = source(installation_id, generation)
@@ -179,6 +196,7 @@ def broker_for(
         derived_max_ttl_s=3600,
         internal_destinations=InternalDestinations.ALLOWED,
         clock=clock or (lambda: NOW),
+        integrity_key=integrity_key,
         **(
             {}
             if response_budget_bytes is None
@@ -324,6 +342,23 @@ async def test_an_expired_request_id_is_refused_without_a_refusal_event(db, fenc
         assert result.status == 410 and result.body["code"] == "idempotency_expired"
         assert await envelopes(db) == recorded
         assert upstream.paths == ["/bearer/echo"]
+
+
+async def test_a_refusal_without_a_catalogued_code_is_answered_and_not_recorded(
+    db, fence, tmp_path
+):
+    # Authority integrity is checked, and nothing was published: admission
+    # refuses with a code the hook catalogue has no refusal code for.
+    async with running_upstream(tmp_path) as upstream:
+        service = await setup(
+            db, fence, tmp_path, upstream, integrity_key=AuthorityIntegrityKey(b"\x01" * 32)
+        )
+
+        result = await service.submit(secret=SECRET["ref"], submission=submission(upstream))
+
+        assert result.status == 503 and result.body["code"] == "authority_integrity_invalid"
+        assert await envelopes(db) == []
+        assert upstream.paths == []
 
 
 async def test_revoked_use_grant_prevents_replay_and_other_principal_cannot_read_receipt(

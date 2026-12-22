@@ -61,6 +61,7 @@ from aweb_secrets.authority_integrity import AuthorityIntegrityKey
 from aweb_secrets.broker import BrokerInspectionCancelled, broker_operation
 from aweb_secrets.broker_audit import (
     BrokerAudit,
+    catalogued_refusal,
     freeze_broker_audit,
     mint_refusal_ref,
     record_broker_refusal,
@@ -697,9 +698,9 @@ class BrokerRequests:
                     )
                 )
             if refused is not None:
-                # Configuration/context failures and an expired request id
-                # have no catalog refusal code: answered, never recorded.
-                if refused.code not in {"release_context_unavailable", "idempotency_expired"}:
+                # Only a catalogued refusal code is recorded; any other is
+                # answered, never handed to the recorder.
+                if catalogued_refusal(refused.code):
                     # Resolve only the authenticated original association after
                     # the failed savepoint has unwound. Never hash/echo the
                     # caller's request ID into the public signed reference.

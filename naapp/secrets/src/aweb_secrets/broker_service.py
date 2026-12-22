@@ -24,7 +24,9 @@ from aweb_naapp.dispatch import (
     DispatchInFlight,
     InvalidTransition,
     ReconciliationPending,
+    RepeatClaimed,
     State,
+    Transition,
 )
 from aweb_naapp.egress import (
     Egress,
@@ -52,6 +54,7 @@ from aweb_naapp.runtime.installation import (
     InstallationRefused,
 )
 from aweb_naapp.runtime.team_auth import Principal
+from fastapi import HTTPException
 from pgdbm import AsyncDatabaseManager
 from pgdbm.core import TransactionManager
 
@@ -70,8 +73,20 @@ from aweb_secrets.broker_audit import (
 from aweb_secrets.broker_fence import BrokerFence, PreparedBrokerCall
 from aweb_secrets.broker_input import BrokerInput
 from aweb_secrets.broker_outcomes import durable_broker_receipt
+from aweb_secrets.broker_repeat import (
+    MAX_REPEAT_REQUEST_BYTES,
+    erase,
+    erase_after,
+    erase_expired,
+    original_of,
+    retry_terms,
+    sealed_value,
+)
+from aweb_secrets.broker_repeat import store as store_repeat_request
 from aweb_secrets.custody import CustodyUnavailable, SealContext, ValueInvalid, decode_value
 from aweb_secrets.custody.opening import BackendObservation, UseSecretOpener
+from aweb_secrets.custody.repeat_requests import RepeatRequests
+from aweb_secrets.custody.sealing import SealedValue
 from aweb_secrets.member_types import MemberSubmission, ToolReply, broker_result_reply
 from aweb_secrets.onepassword_reconciliation import BackendReconciler
 from aweb_secrets.response_audit import ResponseKey
@@ -98,6 +113,20 @@ _LOG = logging.getLogger(__name__)
 _HOOK = "post-secret-use-hook"
 _PROGRESS = frozenset({State.RECEIVED, State.ADMITTED, State.DISPATCHING})
 _TERMINAL = frozenset(State) - _PROGRESS - {State.AWAITING_APPROVAL, State.NOT_SENT}
+
+
+class _RepeatImpossible(Exception):
+    """A final refusal before the repeat was claimed: its request is erased."""
+
+    def __init__(self, code: str) -> None:
+        self.code = code
+
+
+class _RepeatDeferred(Exception):
+    """The repeat cannot be checked now; its request is kept for a later run."""
+
+    def __init__(self, code: str) -> None:
+        self.code = code
 
 
 class _OutcomeMoved(Exception):
@@ -248,6 +277,85 @@ class _PublicationFence:
         return max(0.0, remaining)
 
 
+class _RepeatFence:
+    """The repeat's authority, re-read from stored rows in one transaction.
+
+    BrokerFence compares the original's exact intent: principal, generation,
+    grant, policy, the frozen operation digest and secret version. There is
+    no attestation evidence to replay, so a policy that requires one refuses.
+    """
+
+    def __init__(
+        self,
+        service: BrokerRequests,
+        broker: BrokerFence,
+        view: RegistrationView | None,
+    ) -> None:
+        self.service, self.broker, self.view = service, broker, view
+        self._tx: TransactionManager | None = None
+        self._approval: PreparedDispatch | None = None
+        admission = broker.admission
+        self.authority = (
+            service._approval_authority(broker.principal, admission)
+            if admission.approval_required and service._approval_authority is not None
+            else None
+        )
+
+    async def prepare(self, tx: TransactionManager) -> None:
+        if self._tx is tx:
+            return  # S3 repeats preparation; never take app locks after S3.
+        admission, original = self.broker.admission, self.broker.original_dispatch_id
+        await self.service._fence.for_installation(admission.installation).prepare(tx)
+        approvals = None
+        if admission.approval_required:
+            if self.authority is None or self.service._use_audit is None:
+                raise UseAuditUnavailable()
+            consumed = await self.service._use_audit.dispatch_approvals(tx, original)
+            if len(consumed) != 1:
+                raise UseAuditUnavailable()
+            await self.authority.prepare(tx, consumed)
+        await self.broker.prepare(tx)
+        if admission.approval_required:
+            approvals, _ = self.service._approval_services()
+            link = await tx.fetch_one(
+                "SELECT approval_id,request FROM {{tables.use_approvals}} WHERE intent_id=$1"
+                " AND dispatch_id=$2",
+                admission.intent_id,
+                original,
+            )
+            if link is None:
+                raise AdmissionRefused("release_context_unavailable", 503)
+            # The same consumed approval, checked exactly at outcome_unknown:
+            # the repeat obtains no fresh approval and rearms nothing (§11.4).
+            self._approval = await approvals.prepare_continuation(
+                tx,
+                link["approval_id"],
+                json.loads(link["request"]),
+                str(original),
+                authority=self.authority,
+            )
+        self._tx = tx
+
+    async def check(self, tx: TransactionManager, dispatch: Dispatch) -> None:
+        if self._tx is not tx:
+            raise RuntimeError("repeat authority belongs to its original transaction")
+        scope = self.broker.admission.installation
+        await self.service._producer(
+            installation_id=scope.installation_id, generation=scope.generation
+        ).require_admission(
+            tx,
+            team_id=scope.team_id,
+            hook=_HOOK,
+            occurred_at=self.service._clock(),
+            view=self.view,
+            max_backlog_age=self.service._max_backlog_age,
+        )
+        if self._approval is not None:
+            approvals, _ = self.service._approval_services()
+            await approvals.check_dispatch(tx, self._approval)
+        await self.broker.check(tx, dispatch)
+
+
 class BrokerRequests:
     def __init__(
         self,
@@ -272,6 +380,9 @@ class BrokerRequests:
         approval_authority: Callable[[Principal, Admission], DispatchAuthority] | None = None,
         use_audit: UseApprovalAudit | None = None,
         reconciler: BackendReconciler | None = None,
+        repeat_requests: RepeatRequests,
+        membership: Callable[..., Awaitable[object]],
+        repeat_ceiling: timedelta,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         integrity_key: AuthorityIntegrityKey | None = None,
     ) -> None:
@@ -282,7 +393,7 @@ class BrokerRequests:
         if (approvals is None) != (use_audit is None):
             raise ValueError("approvals require their shared use lifecycle audit branch")
         if (
-            min(max_backlog_age, max_dispatch, sweep_margin) <= timedelta(0)
+            min(max_backlog_age, max_dispatch, sweep_margin, repeat_ceiling) <= timedelta(0)
             or type(derived_max_ttl_s) is not int
             or derived_max_ttl_s <= 0
         ):
@@ -313,6 +424,8 @@ class BrokerRequests:
         self._status = UseStatus(db, fence=fence, approvals=approvals)
         self._use_audit = use_audit
         self._integrity_key = integrity_key
+        self._repeat_requests, self._membership = repeat_requests, membership
+        self._repeat_ceiling = repeat_ceiling
 
     def _approval_services(
         self,
@@ -322,8 +435,14 @@ class BrokerRequests:
         return self._approvals, self._approval_authority
 
     def _machine(self, view: RegistrationView | None, **details: Any) -> Dispatches:
+        audit = BrokerAudit(producer=self._producer, view=view, **details)
+
+        async def transition(tx: TransactionManager, event: Transition) -> None:
+            await audit(tx, event)
+            await erase_after(tx, event)
+
         return Dispatches(
-            on_transition=BrokerAudit(producer=self._producer, view=view, **details),
+            on_transition=transition,
             max_dispatch=self._max_dispatch,
             sweep_margin=self._sweep_margin,
         )
@@ -606,6 +725,14 @@ class BrokerRequests:
                         None if fence.call.operation is None else fence.call.operation.digest
                     ) != inputs.operation_digest:
                         raise AdmissionRefused("operation_not_allowed")
+                    if (
+                        existing is None
+                        and fence.call.operation is not None
+                        and retry_terms(fence.call.operation.after) is not None
+                        and len(inputs.canonical) > MAX_REPEAT_REQUEST_BYTES
+                    ):
+                        # An opted-in request is sealed for its repeat, within a bound.
+                        raise AdmissionRefused("params_invalid", 400)
                     if existing is None:
                         await self._producer(
                             installation_id=scope.installation_id, generation=scope.generation
@@ -823,6 +950,14 @@ class BrokerRequests:
                         secret_id=secret_id,
                     )
                 raise AdmissionRefused("secret_version_changed")
+            terms = None if use.call.operation is None else retry_terms(use.call.operation.after)
+            sealed = None
+            if terms is not None:
+                # Provider work stays outside the publication transaction.
+                scope = use.admission.installation
+                sealed = await self._repeat_requests.seal(
+                    scope.installation_id, scope.team_id, use.dispatch_id, use.inputs.canonical
+                )
             final = _PublicationFence(self, use, submission, observation, view)
             async with self._db.transaction() as tx:
                 await final.prepare(tx)
@@ -843,6 +978,8 @@ class BrokerRequests:
                 reservation.charge(final.broker.call.rendered.max_bytes)
                 if current.state in {State.RECEIVED, State.AWAITING_APPROVAL}:
                     current = await self._machine(view).admit(tx, use.dispatch_id, fence=final)
+                if terms is not None and sealed is not None:
+                    await self._keep_for_repeat(tx, use, submission, terms, sealed)
                 send_until = asyncio.get_running_loop().time() + final.send_budget()
                 current = await self._machine(view).begin_dispatch(tx, use.dispatch_id, fence=final)
                 await final.check(tx, current)
@@ -914,6 +1051,32 @@ class BrokerRequests:
                 )
                 await self._fence.check(tx, scope)
                 return reply
+        state, reply, audit, interrupted = await self._send(use, call, send_until, reservation)
+        settlement = self._settle_dispatch(use, current.attempts, state, reply, audit)
+        if state is not State.COMPLETED:
+            return await settlement
+
+        # A definite response must reach settlement even if the caller
+        # disconnects. Join settlement before releasing the dispatch scope.
+        completing = asyncio.create_task(settlement)
+        while not completing.done():
+            try:
+                await asyncio.shield(completing)
+            except asyncio.CancelledError as exc:
+                interrupted = exc
+        settled = completing.result()
+        if interrupted is not None:
+            raise interrupted
+        return settled
+
+    async def _send(
+        self,
+        use: _PreparedUse,
+        call: PreparedBrokerCall,
+        send_until: float,
+        reservation: ResponseReservation,
+    ) -> tuple[State, ToolReply, Mapping[str, Any] | None, asyncio.CancelledError | None]:
+        """Open the committed version, send once, and map the outcome to its reply."""
         request_id, request_ref = use.inputs.request.request_id, use.admission.intent_id
         audit = None
         sending = False
@@ -966,22 +1129,7 @@ class BrokerRequests:
                     "next": "resubmit",
                 },
             )
-        settlement = self._settle_dispatch(use, current.attempts, state, reply, audit)
-        if state is not State.COMPLETED:
-            return await settlement
-
-        # A definite response must reach settlement even if the caller
-        # disconnects. Join settlement before releasing the dispatch scope.
-        completing = asyncio.create_task(settlement)
-        while not completing.done():
-            try:
-                await asyncio.shield(completing)
-            except asyncio.CancelledError as exc:
-                interrupted = exc
-        settled = completing.result()
-        if interrupted is not None:
-            raise interrupted
-        return settled
+        return state, reply, audit, interrupted
 
     async def _settle_dispatch(
         self,
@@ -1007,6 +1155,8 @@ class BrokerRequests:
         return reply
 
     async def _lock_outcome(self, tx: TransactionManager, dispatch_id: UUID) -> Approval | None:
+        # A repeat settles under its original's use and approval.
+        dispatch_id = await original_of(tx, dispatch_id) or dispatch_id
         row = await tx.fetch_one(
             "SELECT i.approval_required FROM {{tables.use_contexts}} c"
             " JOIN {{tables.intents}} i USING(intent_id,installation_id,team_id,install_generation)"
@@ -1081,6 +1231,279 @@ class BrokerRequests:
         return await record(
             tx, dispatch_id, durable_broker_receipt(reply, audit), expected_attempt=expected_attempt
         )
+
+    async def _keep_for_repeat(
+        self,
+        tx: TransactionManager,
+        use: _PreparedUse,
+        submission: MemberSubmission,
+        terms: Mapping[str, Any],
+        sealed: SealedValue,
+    ) -> None:
+        await store_repeat_request(
+            tx,
+            use.dispatch_id,
+            team_did_key=submission.authorization.principal.team_did_key,
+            delay_s=terms["delay_s"],
+            sealed=sealed,
+        )
+
+    async def repeat(self, *, limit: int = 20) -> int:
+        """Send the one automatic repeat of each due opted-in original (§11.4).
+
+        Root schedules this beside sweep(). Due means outcome_unknown for at
+        least its frozen delay, with a sealed request and no continuation.
+        Returns how many repeats were sent. A repeat that has become
+        impossible erases its request; one that cannot be checked now (the
+        registry or custody is unavailable) is kept for a later run.
+        """
+        if type(limit) is not int or not 1 <= limit <= 100:
+            raise ValueError("broker repeat limit must be between 1 and 100")
+        async with self._db.transaction() as tx:
+            await erase_expired(tx, ceiling=self._repeat_ceiling)
+        due = await self._db.fetch_all(
+            "SELECT r.*,c.intent_id,c.app_id,c.installation_id,c.team_id,c.install_generation"
+            " FROM {{tables.broker_repeat_requests}} r"
+            " JOIN {{tables.use_contexts}} c USING(dispatch_id)"
+            " JOIN {{tables.dispatches}} d USING(dispatch_id)"
+            " WHERE d.state='outcome_unknown' AND NOT EXISTS (SELECT 1 FROM"
+            " {{tables.broker_continuations}} k WHERE k.original_dispatch_id=r.dispatch_id)"
+            " AND (SELECT max(o.occurred_at) FROM {{tables.dispatch_observations}} o"
+            " WHERE o.dispatch_id=r.dispatch_id AND o.kind='outcome' AND o.state='outcome_unknown')"
+            " + make_interval(secs => r.delay_s) <= clock_timestamp()"
+            " ORDER BY r.sealed_at,r.dispatch_id LIMIT $1",
+            limit,
+        )
+        sent = 0
+        for row in due:
+            team_id = row["team_id"]
+            try:
+                sent += await self._repeat_one(row)
+            except _RepeatImpossible as refused:
+                async with self._db.transaction() as tx:
+                    await erase(tx, row["dispatch_id"])
+                log_unrecorded_refusal("repeat", team_id, refused.code)
+            except _RepeatDeferred as deferred:
+                log_unrecorded_refusal("repeat", team_id, deferred.code)
+        return sent
+
+    async def _repeat_one(self, row: Mapping[str, Any]) -> int:
+        original = row["dispatch_id"]
+        scope = AdmittedInstallation(
+            team_id=row["team_id"],
+            app_id=row["app_id"],
+            installation_id=row["installation_id"],
+            generation=row["install_generation"],
+        )
+        intent = await self._db.fetch_one(
+            "SELECT * FROM {{tables.intents}} WHERE intent_id=$1", row["intent_id"]
+        )
+        actor = await self._db.fetch_value(
+            "SELECT actor FROM {{tables.broker_audit_contexts}} WHERE dispatch_id=$1", original
+        )
+        if intent is None or actor is None:
+            raise _RepeatImpossible("release_context_unavailable")
+        try:
+            # The recorded member's certificate and signing team key, never
+            # current state (§11.4: rotated, revoked or removed refuses).
+            await self._membership(
+                scope.team_id,
+                certificate_id=intent["certificate_id"],
+                team_did_key=row["team_did_key"],
+            )
+        except HTTPException as refused:
+            if refused.status_code == 403:
+                raise _RepeatImpossible("member_removed") from None
+            raise _RepeatDeferred("current_membership_unavailable") from None
+        did = intent["principal_did"]
+        principal = Principal(
+            team_id=scope.team_id,
+            did_key=intent["member_did_key"],
+            did_aw=did if did.startswith("did:aw:") else None,
+            address=None,
+            alias=json.loads(actor)["alias"],
+            certificate_id=intent["certificate_id"],
+            team_did_key=row["team_did_key"],
+        )
+        admission = Admission(
+            intent["intent_id"],
+            True,
+            intent["approval_required"],
+            intent["grant_id"],
+            intent["policy_digest"],
+            scope,
+        )
+        try:
+            opened = await self._repeat_requests.open(
+                scope.installation_id, scope.team_id, original, sealed_value(row)
+            )
+        except CustodyUnavailable:
+            raise _RepeatDeferred("custody_unavailable") from None
+        inputs = BrokerInput(opened.reveal())
+        del opened
+        continuation_id = uuid4()
+        view = await self._registration_view(scope.team_id)
+
+        def broker(check=None) -> BrokerFence:
+            return BrokerFence(
+                self._fence,
+                admission=admission,
+                principal=principal,
+                request=inputs.request,
+                dispatch_id=continuation_id,
+                headers=inputs.headers,
+                attestation=None,
+                clock=self._clock,
+                derived_max_ttl_s=self._derived_max_ttl_s,
+                internal_destinations=self._internal_destinations,
+                backend_version_check=check,
+                integrity_key=self._integrity_key,
+                original_dispatch_id=original,
+            )
+
+        use = None
+        try:
+            probe = broker()
+            async with self._db.transaction() as tx:
+                await probe.prepare(tx)
+            observation = await self._opener.observe(_context(probe.call))
+            if (
+                observation is not None
+                and observation.item_version != observation.binding.item_version
+            ):
+                raise AdmissionRefused("secret_version_changed")
+
+            async def backend(tx: TransactionManager, context: SealContext) -> None:
+                await self._opener.check_observation(tx, context, observation)
+
+            final = _RepeatFence(self, broker(backend), view)
+            machine = self._machine(view)
+            with self._response_budget.reservation(scope.team_id) as reservation:
+                async with self._db.transaction() as tx:
+                    await final.prepare(tx)
+                    # Under the installation fence every claim is serialised.
+                    if not await tx.fetch_value(
+                        "SELECT 1 FROM {{tables.broker_repeat_requests}} WHERE dispatch_id=$1",
+                        original,
+                    ) or await tx.fetch_value(
+                        "SELECT 1 FROM {{tables.broker_continuations}}"
+                        " WHERE original_dispatch_id=$1",
+                        original,
+                    ):
+                        return 0
+                    reservation.charge(final.broker.call.rendered.max_bytes)
+                    await tx.execute(
+                        "INSERT INTO {{tables.broker_continuations}}"
+                        " (dispatch_id,original_dispatch_id) VALUES ($1,$2)",
+                        continuation_id,
+                        original,
+                    )
+                    await machine.continue_dispatch(
+                        tx, original, dispatch_id=continuation_id, fence=final
+                    )
+                    await machine.admit(tx, continuation_id, fence=final)
+                    send_until = asyncio.get_running_loop().time() + min(
+                        self._max_dispatch.total_seconds(),
+                        final.broker.call.rendered.bounds.total_timeout,
+                    )
+                    current = await machine.begin_dispatch(tx, continuation_id, fence=final)
+                    await final.check(tx, current)
+                use = _PreparedUse(admission, inputs, continuation_id, final.broker.call)
+                state, reply, audit, interrupted = await self._send(
+                    use, final.broker.call, send_until, reservation
+                )
+        except (RepeatClaimed, InvalidTransition):
+            return 0
+        except ResponseCapacityUnavailable:
+            raise _RepeatDeferred("capacity_unavailable") from None
+        except (CustodyUnavailable, HookRefused, UseAuditUnavailable) as exc:
+            raise _RepeatDeferred(getattr(exc, "code", "custody_unavailable")) from None
+        except (AdmissionRefused, InstallationRefused) as refused:
+            if refused.status == 503:
+                raise _RepeatDeferred(refused.code) from None
+            raise _RepeatImpossible(refused.code) from None
+        except ApprovalRefused as refused:
+            # The original approval no longer covers the repeat; it never will.
+            raise _RepeatImpossible(f"approval_{refused.reason.value}") from None
+        settlement = self._settle_repeat(use, current.attempts, state, reply, audit)
+        if state is State.COMPLETED:
+            completing = asyncio.create_task(settlement)
+            while not completing.done():
+                try:
+                    await asyncio.shield(completing)
+                except asyncio.CancelledError as exc:
+                    interrupted = exc
+            if interrupted is not None:
+                raise interrupted
+        else:
+            await settlement
+        return 1
+
+    async def _settle_repeat(
+        self,
+        use: _PreparedUse,
+        attempt_no: int,
+        state: State,
+        reply: ToolReply,
+        audit: Mapping[str, Any] | None,
+    ) -> None:
+        """Record the repeat; a definite response settles its original too.
+
+        The upstream honours the original idempotency key, so the repeat's
+        response is the original call's result: 2xx settles it
+        reconciled_completed, any other definite status reconciled_failed.
+        Not sent, refused or uncertain leaves the original for the owner.
+        """
+        settled = None
+        if state is State.COMPLETED and audit is not None:
+            settled = (
+                State.RECONCILED_COMPLETED
+                if 200 <= int(audit["upstream_status_code"]) < 300
+                else State.RECONCILED_FAILED
+            )
+        async with self._db.transaction() as tx:
+            # The original's approval is locked first, as for any settlement.
+            approval = await self._lock_outcome(tx, use.dispatch_id)
+            original = await original_of(tx, use.dispatch_id)
+            try:
+                async with tx.transaction() as attempt:
+                    if approval is not None and settled is not None:
+                        # As owner settlement does: the consumed approval's
+                        # outcome is reconciled, never rearmed.
+                        approvals, _ = self._approval_services()
+                        await approvals.reconcile(
+                            approval.approval_id,
+                            str(original),
+                            DispatchOutcome(settled.value),
+                            reconciled_by="secrets",
+                            tx=attempt,
+                        )
+                    # The approval's own outcome stays the original's; the
+                    # continuation records only its S3 outcome.
+                    committed = await self._settle_locked(
+                        attempt,
+                        use.dispatch_id,
+                        state,
+                        reply,
+                        audit,
+                        None,
+                        expected_attempt=attempt_no,
+                    )
+                    if not committed:
+                        raise _OutcomeMoved()
+                    if settled is not None:
+                        # The original's settlement is the repeat's receipt,
+                        # under the original's reconciled state.
+                        receipt = {**durable_broker_receipt(reply, audit), "state": settled.value}
+                        await self._machine(None).resolve_original(
+                            attempt, use.dispatch_id, settled, receipt
+                        )
+            except (_OutcomeMoved, ApprovalRefused):
+                # The sweep or the owner got there first: keep this response as
+                # the continuation's evidence only.
+                await self._settle_locked(
+                    tx, use.dispatch_id, state, reply, audit, None, expected_attempt=attempt_no
+                )
 
     async def reconcile(
         self,

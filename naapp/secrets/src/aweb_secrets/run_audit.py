@@ -147,6 +147,14 @@ async def original_run_approval(tx: TransactionManager, approval: Approval):
     return dict(row, payload=json.dumps(payload), correlation=json.dumps(correlation))
 
 
+CancellationReason = Literal["runner_deregistered", "run_expired", "run_withdrawn"]
+_CANCELLATION_CODES: dict[str, str] = {
+    "runner_deregistered": "runner_unavailable",
+    "run_expired": "run_expired",
+    "run_withdrawn": "run_withdrawn",
+}
+
+
 class RunAudit:
     def __init__(
         self,
@@ -155,7 +163,7 @@ class RunAudit:
         view: RegistrationView | None,
         refusal_code: str | None = None,
         completed: Mapping[str, Any] | None = None,
-        cancellation_reason: Literal["runner_deregistered"] | None = None,
+        cancellation_reason: CancellationReason | None = None,
     ) -> None:
         if completed is not None and completed.keys() - _COMPLETED:
             raise ValueError("completed metadata cannot change frozen run authority")
@@ -169,9 +177,10 @@ class RunAudit:
             raise UseAuditUnavailable()
         if event.to_state is State.RECEIVED:
             return
-        runner_cancelled = (
-            event.to_state is State.CANCELLED and self._cancellation_reason == "runner_deregistered"
-        )
+        # An admitted run closed before any runner claimed it is a refusal
+        # with its reason's code, not an approval decision.
+        reason = self._cancellation_reason if event.to_state is State.CANCELLED else None
+        runner_cancelled = reason is not None
         if not runner_cancelled and event.to_state in {
             State.AWAITING_APPROVAL,
             State.APPROVAL_DENIED,
@@ -233,8 +242,8 @@ class RunAudit:
                 approval_evidence_sha256=proofs[0]["commitment"],
             )
         status = "success"
-        if runner_cancelled:
-            payload["refusal_code"], status = "runner_unavailable", "denied"
+        if reason is not None:
+            payload["refusal_code"], status = _CANCELLATION_CODES[reason], "denied"
         elif event.to_state is State.REFUSED:
             if self._refusal_code is None:
                 raise UseAuditUnavailable()

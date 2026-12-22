@@ -16,6 +16,7 @@ from aweb_naapp.nonces import apply_nonce_migrations
 from aweb_naapp.runtime.approvals import Approvals, PgApprovalStore
 from aweb_naapp.runtime.authorization import Authorization, DeclaredTool
 from aweb_naapp.runtime.installation import InstallationFence
+from aweb_secrets_values import RUNNER_CONTROL_ALLOWANCE_S
 from awid.did import did_from_public_key
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
 from nacl.signing import SigningKey
@@ -259,6 +260,11 @@ async def setup(
         clock=uses.clock,
     )
 
+    async def current_member(team_id, *, certificate_id, team_did_key):
+        # This world has no AWID registry, so every recorded requester is
+        # current. Removal is tested through the production root's registry.
+        assert team_id == TEAM
+
     available = [True]
 
     async def registration_view(team_id):
@@ -289,6 +295,9 @@ async def setup(
         assignment_ttl=timedelta(seconds=30),
         sweep_margin=timedelta(seconds=5),
         claim_wait=timedelta(0),
+        claim_ttl=timedelta(seconds=900),
+        control_allowance=timedelta(seconds=RUNNER_CONTROL_ALLOWANCE_S),
+        membership=current_member,
         derived_max_ttl_s=3600,
         internal_destinations=InternalDestinations.DISABLED,
         clock=uses.clock,

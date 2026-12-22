@@ -382,7 +382,9 @@ the runner retains its exact report bytes for retries. An `outcome_unknown` or
 already reconciled row is never silently turned into `completed` by a late
 report. Reconciliation alone resolves it under §11.4.
 
-The sweeper threshold exceeds the original job timeout plus a margin. Loss of
+The sweeper threshold exceeds the original job timeout, plus the runner's
+control allowance after that timeout (`RUNNER_CONTROL_ALLOWANCE_S` in
+`aweb_secrets_values`, 125 seconds), plus a margin. Loss of
 the runner after release is uncertain even without a started report. A report's
 `204` means its sanitized observation was durably accepted or already present;
 it does not imply that an earlier unknown outcome has been reconciled.
@@ -418,7 +420,8 @@ including every lock it takes, and before it retains any returned stream, it
 checks:
 
 - by the database clock, that the original persisted deadline (the job timeout
-  plus sweep margin, fixed at assignment) has not passed. The deadline is
+  plus the runner's control allowance plus sweep margin, fixed at assignment)
+  has not passed. The deadline is
   never rebased to the report's arrival or to the reopen;
 - that each slot's digest row still exists and is locked by this transaction,
   and that its pins are the ones the reopen used, so a disposal that committed

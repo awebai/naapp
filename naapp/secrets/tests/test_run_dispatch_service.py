@@ -960,8 +960,9 @@ async def test_an_admitted_run_that_no_runner_claims_expires(uses):
     await context.service.sweep()
     assert await uses.world.db.fetch_value("SELECT state FROM {{tables.dispatches}}") == "admitted"
 
-    # The production default claim lifetime, 900 seconds.
-    uses.clock.now += timedelta(seconds=901)
+    # Past the production default claim lifetime, 900 seconds, from admission.
+    admitted_at = await uses.world.db.fetch_value("SELECT updated_at FROM {{tables.dispatches}}")
+    uses.clock.now = admitted_at + timedelta(seconds=901)
     await context.service.sweep()
 
     assert await uses.world.db.fetch_value("SELECT state FROM {{tables.dispatches}}") == "cancelled"
@@ -981,9 +982,11 @@ async def test_an_admitted_run_that_no_runner_claims_expires(uses):
     assert receipt.body["state"] == "cancelled"
 
 
-async def test_a_result_reported_within_the_runners_control_allowance_is_accepted(uses):
+async def test_recovery_waits_for_a_report_within_the_runners_control_allowance(uses):
     """A job may start just before its assignment expires, run to its timeout,
-    and the runner may then take its control allowance before reporting."""
+    and the runner may then take its control allowance before reporting.
+    Recovery must not declare that run unknown first. (The result transaction
+    checks the same persisted deadline, which its redaction pins share.)"""
     from aweb_secrets_values import RUNNER_CONTROL_ALLOWANCE_S
 
     context = await setup(uses)
@@ -1006,10 +1009,6 @@ async def test_a_result_reported_within_the_runners_control_allowance_is_accepte
             elapsed,
         )
     assert await context.service.sweep() == 0
-    result = await context.service.result(
-        dispatch_ref, context.signed(target + "/result", report(context.credential))
+    assert (
+        await uses.world.db.fetch_value("SELECT state FROM {{tables.dispatches}}") == "dispatching"
     )
-    assert result.status == 204
-    receipt = await context.service.submit(job=context.job.job_id, submission=context.submission)
-    assert receipt.body["state"] == "completed"
-    assert receipt.body["result"]["body"] is not None

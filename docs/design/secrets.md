@@ -1865,7 +1865,13 @@ The transitions are `aweb_naapp.dispatch.TRANSITIONS`.
   durable intent. A runner preparation or final-fence failure may close it as
   `refused` before dispatching; it does not undo approval consumption or turn
   into a sent/unknown attempt. A revoked approval closes an admitted run as
-  `cancelled`. **Open (aweb-acgh.18.14):** cleanup of an intent that a crash
+  `cancelled`. An admitted run waits for a runner's claim for at most
+  `SECRETS_RUN_CLAIM_TTL_SECONDS` (default 900, from 60 to 86400); recovery then
+  closes it as `cancelled`, audited `refused` with `run_expired`. Until a runner
+  claims it, its requester may withdraw it (`cancelled`, audited `refused` with
+  `run_withdrawn`). At claim, a requester who is no longer a current team member
+  (team certificate) closes it as `refused` with `member_removed`, and nothing is
+  released. **Open (aweb-acgh.18.14):** cleanup of a broker intent that a crash
   leaves `admitted`.
 - **`dispatching`.** It is committed **before** the first byte is sent, or before
   the job assignment is released to the runner.
@@ -2448,7 +2454,7 @@ The manifest is v2 (D1 C3). Every tool is signed with team-auth. Nothing is
 | `secrets.request` | agent, surface | `secrets:use` | a grant | a brokered named operation or open request (§7). Returns the result, or `awaiting_approval` with an `approval_ref` |
 | `secrets.run` | agent, surface | `secrets:run` | a grant | a runner job (§9); optional `secret` selects an ordinary child for the unique durable slot (§9.5; after the first release, aweb-acgh.41.1, it is refused with `job_not_allowed`) |
 | `secrets.status` | agent, surface | `secrets:read` | the requester; owners | state of a `request_id`, `approval_ref` or `reconcile_ref`; never a link, admission or dispatch. Approved: re-submit the same `request_id` (§10.3) |
-| `secrets.cancel` | agent, surface | `secrets:use` | the requester | cancel the caller's own request while it is still before `admitted` |
+| `secrets.cancel` | agent, surface | `secrets:use` | the requester | cancel the caller's own request while it awaits approval, or a run until a runner claims it |
 | `secrets.contain` | agent, surface | `secrets:admin` | owner (approver for its own approvals) | `revoke-grant`, `revoke-approvals`, `disable-secret`, `disable-installation`, `deregister-runner`, `revoke-approver` with an optional `credential_id`, and `remove-role-member` with a `principal` (owner-only) (§12) |
 | `secrets.propose-change` | surface | `secrets:admin` | owner | draft a widening change: secret metadata, destination, operation, job, grant, role or approver. It is inert until passkey confirmation on the console (§6.3) |
 | `secrets.activity` | surface | `secrets:read` | owner | operational record view: requests, approvals, dispatch states, `outcome_unknown` queue |

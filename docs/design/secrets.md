@@ -918,7 +918,8 @@ of operations is (`aweb_secrets.responses`):
    forms; the Basic composite; and the OAuth access token. Matches are counted.
 3. **Bound.** The response is cut at its size and time limits. Truncation is
    reported, never silent. The tail of a cut body is redacted so it never ends
-   in part of a value.
+   in part of a value: a fixed number of bytes, rounded up to a multiple of 64
+   so the cut length does not reveal a value's length.
 4. **Filter headers.** Only `Content-Type`, `Content-Length`, `ETag`,
    `Last-Modified`, `Retry-After`, `X-RateLimit-*`, request-ID headers and
    `Location` pass, redacted. `Set-Cookie` and every other header are dropped.

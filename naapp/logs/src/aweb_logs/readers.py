@@ -332,7 +332,12 @@ class ReaderRemovals:
                     raise
         return members
 
-    async def remove(self, *, principal: Principal, grant: Grant, scope: str) -> None:
+    async def remove(
+        self, *, principal: Principal, grant: Grant, scope: str, standing: Callable[[], None]
+    ) -> None:
+        """Remove the reader of ``scope``. ``standing`` re-decides the member's
+        standing after the transaction's last lock wait and before it commits;
+        its refusal changes nothing."""
         if principal.team_id != grant.team_id:
             raise RemovalRefused("reader_unknown", 404)
         reader = await self.directory.record(scope)
@@ -402,4 +407,5 @@ class ReaderRemovals:
                     raise RemovalRefused(
                         code, 409 if code == "last_reader_protected" else 404
                     ) from None
+            standing()
             await self.fence.check(tx, admitted)

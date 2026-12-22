@@ -65,6 +65,7 @@ def reader_sessions(
     principal: Callable[[Request], Awaitable[Principal]],
     human_member: Callable[..., Awaitable[HumanMemberProof]],
     limiter: LoginLimiter,
+    standing_guard: Callable[[Request], Callable[[], None]],
 ) -> tuple[ConsoleSessions, ConsoleHandoffs]:
     """The console origin's sessions and the shared handoff that issues aw's.
 
@@ -94,6 +95,7 @@ def reader_sessions(
         principal=principal,
         human_member=human_member,
         limiter=limiter,
+        standing_guard=standing_guard,
     )
     sessions = ConsoleSessions(
         db,
@@ -153,10 +155,19 @@ class ReaderService:
         router.include_router(owner_acts)
         self.console_router = router
 
-    def agent_router(self, authorized: Callable[..., Awaitable[Authorization]]) -> APIRouter:
-        """The reader tools of the agent origin, admitted by ``authorized``."""
+    def agent_router(
+        self,
+        authorized: Callable[..., Awaitable[Authorization]],
+        standing_guard: Callable[[Request], Callable[[], None]],
+    ) -> APIRouter:
+        """The reader tools of the agent origin, admitted by ``authorized``,
+        each write re-deciding its member's standing by ``standing_guard``."""
         router = APIRouter()
-        router.include_router(reader_removal_router(self.removals, authorized=authorized))
+        router.include_router(
+            reader_removal_router(
+                self.removals, authorized=authorized, standing_guard=standing_guard
+            )
+        )
         return router
 
 
@@ -268,6 +279,7 @@ async def reader_service(
         principal=runtime.principal,
         human_member=runtime.check_human_member,
         limiter=limiter,
+        standing_guard=runtime.standing_guard,
     )
     return ReaderService(
         db=db,

@@ -36,6 +36,7 @@ from aweb_naapp.runtime.passkeys.email import PasskeyEmailDelivery
 from aweb_naapp.runtime.team_auth import Principal
 from awid.dns_verify import DomainVerifier
 from awid.external_authority import TXTOutcomeResolver
+from awid.standing_clock import TimeInterval
 from fastapi import FastAPI, HTTPException, Request
 from pgdbm import AsyncDatabaseManager, DatabaseConfig
 
@@ -112,6 +113,7 @@ def create_runtime(
     awid_txt_resolver: TXTOutcomeResolver | None = None,
     awid_domain_verifier: DomainVerifier | None = None,
     monotonic: MonotonicClock = monotonic_ns,
+    standing_clock: Callable[[], TimeInterval | None] | None = None,
 ) -> NaappRuntime:
     """logs' runtime: its schema, its manifest, with the reader role its owner
     designates on the console origin, its hook events and team-server reads
@@ -128,6 +130,7 @@ def create_runtime(
         awid_domain_verifier=awid_domain_verifier,
         egress=egress,
         monotonic=monotonic,
+        standing_clock=standing_clock,
     )
 
 
@@ -141,6 +144,7 @@ def create_app(
     awid_domain_verifier: DomainVerifier | None = None,
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
     monotonic: MonotonicClock = monotonic_ns,
+    standing_clock: Callable[[], TimeInterval | None] | None = None,
 ) -> OriginApps:
     """logs on its public origin and its console origin. ``email`` sends the
     enrolment links of designated readers. Hook events and team-server reads
@@ -149,7 +153,8 @@ def create_app(
     ``awid_domain_verifier`` the DNS check of an AWID domain's authority.
     ``awid_txt_resolver`` answers the ``_awid`` records that name who may move
     a pinned team key (system DNS by default). ``monotonic`` is the clock its
-    team-server answers are kept fresh by (see :class:`NaappRuntime`)."""
+    team-server answers are kept fresh by (see :class:`NaappRuntime`).
+    ``standing_clock`` is the qualified time member standing is decided at."""
     runtime = create_runtime(
         settings,
         OperatorEgress.from_settings(settings, resolver=resolver),
@@ -157,6 +162,7 @@ def create_app(
         awid_txt_resolver=awid_txt_resolver,
         awid_domain_verifier=awid_domain_verifier,
         monotonic=monotonic,
+        standing_clock=standing_clock,
     )
     signer = chain_signer(settings, runtime.manifest)
     authorized = runtime.authorized(grants=runtime.installation_grants(), policy=admit_members)
@@ -200,7 +206,7 @@ def create_app(
                     backlog_age=timedelta(seconds=settings.hook_events_stalled_after_seconds),
                     purges=purges,
                 )
-                api.include_router(readers.agent_router(authorized))
+                api.include_router(readers.agent_router(authorized, runtime.standing_guard))
                 api.include_router(readers.handoff_router)
                 console.include_router(readers.console_router)
                 runtime.check_authorized_routes(api)

@@ -244,9 +244,11 @@ class AWIDTeamCache:
         txt_resolver: TXTOutcomeResolver | None = None,
         enforce_team_key_pins: bool = False,
     ) -> None:
-        """Gated reads of a private team use the service token when there is
-        one (a hosted deployment), else that team's member credential; any
-        other read is a plain one.
+        """Every read carries the service token when there is one (a hosted
+        deployment) and is plain otherwise: the cache reads only a team's key
+        act, a certificate's status and a DID's key, which AWID answers to
+        anyone, a private team's too. Member credentials serve the startup
+        check alone.
 
         A team's key is held to its pin (``team_key_pins``; pins held for the
         process when none is given): the registry alone cannot change it, only
@@ -266,13 +268,7 @@ class AWIDTeamCache:
         for team_id, credential in self._member_credentials.items():
             if credential.team_id != team_id:
                 raise ValueError(f"the AWID member credential for {team_id} certifies another team")
-        self._request_auth = RegistryRequestAuth(
-            service_token=service_token,
-            member_signing_keys={
-                team_id: credential.signing_key
-                for team_id, credential in self._member_credentials.items()
-            },
-        )
+        self._request_auth = RegistryRequestAuth(service_token=service_token)
         self._cache: dict[str, CachedTeamFacts] = {}
         self._certificate_cache: dict[tuple[str, str], CachedTeamFacts] = {}
         self._did_keys: dict[tuple[str, str], CachedDidKey] = {}

@@ -126,9 +126,11 @@ def test_only_allowed_headers_without_credential_shapes_pass() -> None:
     assert result.redaction_count == 1
 
 
-def test_a_body_over_the_bound_is_cut_and_the_cut_is_reported() -> None:
-    result = _handle(b"x" * 100, headers=[("Content-Type", "text/plain")], max_bytes=10)
-    assert result.body == b"x" * 10
+@pytest.mark.parametrize("max_bytes", [10, 50])
+def test_a_body_over_the_bound_is_cut_and_the_cut_is_reported(max_bytes: int) -> None:
+    result = _handle(b"x" * 100, headers=[("Content-Type", "text/plain")], max_bytes=max_bytes)
+    tail_size = 2 * len(VALUE) - 1  # The hex form is the longest.
+    assert result.body == b"x" * max(0, max_bytes - tail_size)
     assert result.truncated is True
     assert result.upstream_bytes == 100
 

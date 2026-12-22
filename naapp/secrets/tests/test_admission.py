@@ -159,6 +159,7 @@ async def _install(
     subject: dict | None = None,
     installation_id: str = INSTALLATION,
     active_version: int | None = 4,
+    team: str = TEAM,
     **grant_changes,
 ) -> Policy:
     policy = Policy.from_body(policy_body or POLICY_BODY)
@@ -176,14 +177,14 @@ async def _install(
     }
     after.update(grant_changes)
     async with db.transaction() as tx:
-        if await records.secret_by_ref(tx, installation_id, TEAM, record.ref) is None:
-            await records.create_secret(tx, installation_id, TEAM, record)
+        if await records.secret_by_ref(tx, installation_id, team, record.ref) is None:
+            await records.create_secret(tx, installation_id, team, record)
             if active_version is not None:
                 await records.set_active_version(
-                    tx, installation_id, TEAM, record.secret_id, active_version
+                    tx, installation_id, team, record.secret_id, active_version
                 )
-        await records.create_policy(tx, installation_id, policy, team_id=TEAM)
-        await records.create_grant(tx, installation_id, TEAM, GrantRecord.from_after(after))
+        await records.create_policy(tx, installation_id, policy, team_id=team)
+        await records.create_grant(tx, installation_id, team, GrantRecord.from_after(after))
     return policy
 
 

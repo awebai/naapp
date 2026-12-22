@@ -37,6 +37,10 @@ class ToolReply:
 class JobRunRequests(Protocol):
     async def submit(self, *, job: str, submission: MemberSubmission) -> ToolReply: ...
 
+    async def cancel(
+        self, *, request_id: str, submission: MemberSubmission
+    ) -> ToolReply | None: ...
+
 
 def broker_result_reply(result: BrokeredResult, *, request_id: str, request_ref: str) -> ToolReply:
     """Project sanitized entity bytes losslessly, including an empty response.

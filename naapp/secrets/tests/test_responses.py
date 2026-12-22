@@ -126,9 +126,11 @@ def test_only_allowed_headers_without_credential_shapes_pass() -> None:
     assert result.redaction_count == 1
 
 
-def test_a_body_over_the_bound_is_cut_and_the_cut_is_reported() -> None:
-    result = _handle(b"x" * 100, headers=[("Content-Type", "text/plain")], max_bytes=10)
-    assert result.body == b"x" * 10
+@pytest.mark.parametrize("max_bytes", [10, 50])
+def test_a_body_over_the_bound_is_cut_and_the_cut_is_reported(max_bytes: int) -> None:
+    result = _handle(b"x" * 100, headers=[("Content-Type", "text/plain")], max_bytes=max_bytes)
+    tail_size = 2 * len(VALUE) - 1  # The hex form is the longest.
+    assert result.body == b"x" * max(0, max_bytes - tail_size)
     assert result.truncated is True
     assert result.upstream_bytes == 100
 
@@ -317,12 +319,13 @@ def test_a_value_straddling_the_bound_leaves_no_part_of_itself(cut: int, encodin
 @pytest.mark.parametrize("encoding", ["raw", "base64"])
 def test_a_body_the_egress_cut_inside_a_value_leaves_no_part_of_it(cut: int, encoding: str) -> None:
     encoded = STRADDLER if encoding == "raw" else base64.b64encode(STRADDLER.encode()).decode()
-    body = ("." * 20 + encoded[:cut]).encode()
+    tail_size = 2 * len(STRADDLER) - 1  # The hex form is the longest.
+    body = b"." * tail_size + encoded[:cut].encode()
     result = _handle(
         body, headers=[("Content-Type", "text/plain")], truncated=True, known=_known_straddler()
     )
-    assert result.body == b"." * 20 + b"[REDACTED:k]"
-    assert result.redaction_count == 1
+    assert result.body == b"." * cut
+    assert result.redaction_count == 0
 
 
 def test_a_json_body_with_an_escaped_known_value_is_redacted() -> None:

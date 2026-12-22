@@ -5,8 +5,8 @@ broker asks for identity and never decompresses, so it never returns bytes it
 could not redact or inspect. A named operation's response is also withheld
 when its media type is not one the operation declares. Otherwise, in order: every known value is
 redacted from the whole body as received; the body is cut at its bound, the
-cut reported, and the tail of a cut body redacted so it never ends in part of
-a value; only the allowed response headers pass, redacted; a named
+cut reported, and a fixed tail discarded from a cut body without counting
+it; only the allowed response headers pass, redacted; a named
 operation's projection keeps only the values its JSON pointers name, redacted
 again; and a body that still looks like it carries a credential is withheld.
 The upstream effect has already happened when a result is withheld: the agent
@@ -231,8 +231,7 @@ def handle_response(
             body = body[:max_bytes]
             truncated = True
         if truncated:
-            body, count = known.redact_tail(body)
-            redaction_count += count
+            body, _ = known.redact_tail(body)
         scan.check()
 
         # Projected values are keyed by pointer. See also the field-name check

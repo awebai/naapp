@@ -157,11 +157,11 @@ def test_owner_confirmation_covers_exact_limit_or_its_omission(kind, maximum):
 
 
 @pytest.mark.parametrize(
-    "maximum,size,cut",
+    "maximum,size,truncated",
     [(None, 5 * 1024 * 1024, False), (32 * 1024 * 1024, DEFAULT + 1, False), (1024, 1025, True)],
 )
 async def test_configured_operation_limit_controls_actual_upstream_bytes(
-    upstream, maximum, size, cut
+    upstream, maximum, size, truncated
 ):
     raw = b'{"data":"' + b"." * size + b'"}'
 
@@ -184,9 +184,15 @@ async def test_configured_operation_limit_controls_actual_upstream_bytes(
         idempotency_key="secrets-response-limit-real",
     )
     result = (await _send(upstream, request)).result
-    assert result.truncated is cut
-    assert result.upstream_bytes == (maximum if cut else len(raw))
-    assert result.body == (raw[:maximum] if cut else raw)
+    assert result.truncated is truncated
+    if truncated:
+        assert maximum is not None
+        assert result.upstream_bytes == maximum
+        tail_size = 2 * len(upstream.creds.bearer) - 1  # The hex form is the longest.
+        assert result.body == raw[: maximum - tail_size]
+    else:
+        assert result.upstream_bytes == len(raw)
+        assert result.body == raw
 
 
 async def test_small_broker_request_completes_while_maximum_response_is_processed(

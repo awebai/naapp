@@ -388,14 +388,14 @@ protocol's, without a second lifecycle in an adapter.
 
 ## Owner reconciliation control boundary (§11.4)
 
-**In flight (aweb-acgh.18.14):** the types, reader, policy, local audit
-branch, `ReconciliationControls` service and the console settlement page
-(`aweb_secrets.console_reconciliation`) are on main. Root does not compose
-them: its migration list omits `apply_reconciliation_migrations`,
-`SecretsAudit` routes only use and run approvals, the console change-set
-approval kind passes `enable_reconciliation=False`, and
-`console_reconciliation_router` is not among the console routers. Until root
-composes them, an owner cannot settle an `outcome_unknown` from the console.
+Root composes the types, reader, policy, local audit branch,
+`ReconciliationControls` service and the console settlement page
+(`aweb_secrets.console_reconciliation`): its migration list ends with
+`apply_reconciliation_migrations`, `SecretsAudit` routes settlement controls to
+their local branch, the console approval kind passes
+`enable_reconciliation=True`, and `console_reconciliation_router` is among the
+console routers. An owner settles a broker or a runner `outcome_unknown` from
+the console (`tests/test_production_settlement.py`).
 
 The frozen types live in `reconciliation_types.py`. `ReconciliationOriginal`
 names the original installation/team/generation, opaque `reconcile_ref`, caller

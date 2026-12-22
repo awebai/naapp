@@ -81,21 +81,23 @@ def root_broker_network(silent_upstream):
 
 
 async def member_post(root, path, body):
-    _, client, _, member, *_ = root
+    _, client, configured, member, *_ = root
+    origin = configured.public_origin
     raw = json.dumps(body).encode()
     return await client.post(
-        AUDIENCE + path,
+        origin + path,
         content=raw,
-        headers=member.headers(aud=AUDIENCE, method="POST", path=path, body=raw)
+        headers=member.headers(aud=origin, method="POST", path=path, body=raw)
         | {"Content-Type": "application/json"},
     )
 
 
 async def member_status(root, request_ref):
-    _, client, _, member, *_ = root
+    _, client, configured, member, *_ = root
+    origin = configured.public_origin
     path = "/v1/status/" + request_ref
     return await client.get(
-        AUDIENCE + path, headers=member.headers(aud=AUDIENCE, method="GET", path=path)
+        origin + path, headers=member.headers(aud=origin, method="GET", path=path)
     )
 
 

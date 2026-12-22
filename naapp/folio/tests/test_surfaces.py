@@ -44,17 +44,29 @@ def test_aweb_naapp_imports_from_this_checkouts_naapp_lib() -> None:
     )
 
 
-def test_awid_is_the_release_the_lock_pins() -> None:
+def test_awid_is_the_aweb_commit_naapp_lib_pins() -> None:
+    """awid comes from git at the one aweb one-organisation commit every naapp
+    project pins, the same as naapp-lib's lock, so no project mixes awid."""
     lock = tomllib.loads((Path(__file__).resolve().parents[1] / "uv.lock").read_text(encoding="utf-8"))
-    (locked,) = [package for package in lock["package"] if package["name"] == "awid-service"]
-    assert locked["source"] == {"registry": "https://pypi.org/simple"}
+    lib_lock = tomllib.loads(
+        (Path(__file__).resolve().parents[3] / "naapp-lib" / "uv.lock").read_text(encoding="utf-8")
+    )
+
+    def awid(locked_file: dict) -> dict:
+        (package,) = [p for p in locked_file["package"] if p["name"] == "awid-service"]
+        return package
+
+    locked = awid(lock)
+    assert set(locked["source"]) == {"git"}
+    assert locked["source"]["git"].startswith("https://github.com/awebai/aweb?subdirectory=awid&rev=")
+    assert locked["source"] == awid(lib_lock)["source"]
     assert version("awid-service") == locked["version"]
 
 
-def test_the_lock_fetches_no_dependency_from_git() -> None:
-    lock = (Path(__file__).resolve().parents[1] / "uv.lock").read_text(encoding="utf-8")
-    git_sources = [line.strip() for line in lock.splitlines() if "source = { git" in line]
-    assert not git_sources, "folio's lock fetches from git:\n  " + "\n  ".join(git_sources)
+def test_the_lock_fetches_nothing_but_awid_from_git() -> None:
+    lock = tomllib.loads((Path(__file__).resolve().parents[1] / "uv.lock").read_text(encoding="utf-8"))
+    from_git = sorted(p["name"] for p in lock["package"] if "git" in p.get("source", {}))
+    assert from_git == ["awid-service"], from_git
 
 
 def test_the_local_source_guard_can_detect_a_shadowing_import(tmp_path: Path) -> None:

@@ -1,5 +1,31 @@
 # syntax=docker/dockerfile:1
 # Build from the repository root: docker build -f naapp/secrets/Dockerfile .
+# The builder is the full Python image of the same release, which carries git
+# for the git-pinned awid source; the runtime stays slim and receives /app: the
+# venv and the sources it installs, at the same paths (as the pilot's
+# Dockerfile.release does).
+FROM python:3.12.12-bookworm@sha256:c0abd0758831ad99b7a29e0c1a875da9c4abb9a2e3f21e2eeb585dbcadfb6cd0 AS builder
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    UV_LINK_MODE=copy \
+    UV_PROJECT_ENVIRONMENT=/app/.venv \
+    UV_HTTP_TIMEOUT=300 \
+    UV_CONCURRENT_DOWNLOADS=4
+
+COPY --from=ghcr.io/astral-sh/uv:0.11.21@sha256:ff07b86af50d4d9391d9daf4ff89ce427bc544f9aae87057e69a1cc0aa369946 /uv /bin/uv
+
+COPY naapp-lib/pyproject.toml naapp-lib/README.md /app/naapp-lib/
+COPY naapp-lib/src /app/naapp-lib/src
+COPY naapp/secrets/values/pyproject.toml naapp/secrets/values/README.md /app/naapp/secrets/values/
+COPY naapp/secrets/values/src /app/naapp/secrets/values/src
+
+WORKDIR /app/naapp/secrets
+COPY naapp/secrets/pyproject.toml naapp/secrets/uv.lock naapp/secrets/README.md ./
+RUN uv sync --frozen --no-install-project --no-dev
+COPY naapp/secrets/src ./src
+RUN uv sync --frozen --no-dev
+
 FROM python:3.12-slim@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b
 
 ARG SOURCE_COMMIT
@@ -18,19 +44,11 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates \
     && rm -rf /var/lib/apt/lists/*
-COPY --from=ghcr.io/astral-sh/uv:0.11.21@sha256:ff07b86af50d4d9391d9daf4ff89ce427bc544f9aae87057e69a1cc0aa369946 /uv /bin/uv
 
-COPY naapp-lib/pyproject.toml naapp-lib/README.md /app/naapp-lib/
-COPY naapp-lib/src /app/naapp-lib/src
-COPY naapp/secrets/values/pyproject.toml naapp/secrets/values/README.md /app/naapp/secrets/values/
-COPY naapp/secrets/values/src /app/naapp/secrets/values/src
-
+COPY --from=builder /app /app
 WORKDIR /app/naapp/secrets
-COPY naapp/secrets/pyproject.toml naapp/secrets/uv.lock naapp/secrets/README.md ./
-RUN uv sync --frozen --no-install-project --no-dev
-COPY naapp/secrets/src ./src
-RUN uv sync --frozen --no-dev \
-    && groupadd --gid 10001 secrets \
+
+RUN groupadd --gid 10001 secrets \
     && useradd --uid 10001 --gid 10001 --create-home --shell /usr/sbin/nologin secrets
 
 USER 10001:10001

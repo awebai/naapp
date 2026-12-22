@@ -9,7 +9,7 @@ import pytest
 from aweb_naapp_testing import Member, did_key
 from awid.dns_verify import DnsVerificationError
 from awid.team_server_record import record_signing_bytes
-from awid_service.testing import REGISTRY_URL, SERVICE_TOKEN, signed_team_server_record
+from awid_service.testing import REGISTRY_URL, SERVICE_TOKEN, dns_naming, signed_team_server_record
 from nacl.signing import SigningKey
 
 from aweb_naapp.runtime.clock import seconds_to_ns
@@ -18,6 +18,9 @@ from aweb_naapp.runtime.team_server import TeamServerDirectory, TeamServerUnavai
 
 TEAM_ID = "ops:discovery.example"
 SERVER_URL = "https://coord.discovery.example/api"
+NAMESPACE_KEY = SigningKey.generate()
+# The team's namespace controller, as DNS names it.
+DNS = dns_naming("discovery.example", NAMESPACE_KEY)
 
 
 class Clock:
@@ -30,7 +33,8 @@ class Clock:
 
 def _directory(registry, *, clock=None, registry_override=None) -> TeamServerDirectory:
     cache = AWIDTeamCache(
-        registry_url=REGISTRY_URL, ttl_seconds=60, service_token=SERVICE_TOKEN, transport=registry.transport
+        registry_url=REGISTRY_URL, ttl_seconds=60, service_token=SERVICE_TOKEN, transport=registry.transport,
+        txt_resolver=DNS,
     )
 
     async def no_override(domain: str) -> str | None:
@@ -53,7 +57,7 @@ async def _refusal(directory: TeamServerDirectory) -> str:
 @pytest.fixture
 async def team(registry):
     team_key = SigningKey.generate()
-    await registry.add_team(TEAM_ID, did_key(team_key))
+    await registry.add_team(TEAM_ID, did_key(team_key), namespace_controller=NAMESPACE_KEY)
     return team_key
 
 
@@ -73,7 +77,7 @@ async def test_a_team_without_a_record_is_unpublished(registry, team):
 
 async def test_a_record_left_by_a_rotated_key_is_a_key_mismatch(registry, team):
     await registry.publish_team_server(TEAM_ID, team, server_url=SERVER_URL, issued_at=datetime.now(UTC) - timedelta(minutes=1))
-    await registry.rotate_team_key(TEAM_ID, did_key(SigningKey.generate()))
+    await registry.rotate_team_key_by_controller(TEAM_ID, did_key(SigningKey.generate()), NAMESPACE_KEY)
 
     assert await _refusal(_directory(registry)) == "team_server_key_mismatch"
 
@@ -130,7 +134,9 @@ async def test_an_answer_is_reused_for_at_most_a_minute_and_never_after(registry
 
 async def test_without_a_service_token_the_member_certificate_reads_a_private_team(registry):
     team_key = SigningKey.generate()
-    await registry.add_team(TEAM_ID, did_key(team_key), visibility="private")
+    await registry.add_team(
+        TEAM_ID, did_key(team_key), visibility="private", namespace_controller=NAMESPACE_KEY
+    )
     member = Member(team_id=TEAM_ID, team_key=team_key, certificate_id="cert-1", alias="alice")
     await registry.add_certificate(member.certificate(), team_key=team_key)
     await registry.publish_team_server(TEAM_ID, team_key, server_url=SERVER_URL, issued_at=datetime.now(UTC) - timedelta(minutes=1))
@@ -139,7 +145,9 @@ async def test_without_a_service_token_the_member_certificate_reads_a_private_te
         return None
 
     directory = TeamServerDirectory(
-        team_cache=AWIDTeamCache(registry_url=REGISTRY_URL, ttl_seconds=60, transport=registry.transport),
+        team_cache=AWIDTeamCache(
+            registry_url=REGISTRY_URL, ttl_seconds=60, transport=registry.transport, txt_resolver=DNS
+        ),
         transport=registry.transport,
         registry_override=no_override,
     )

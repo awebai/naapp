@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import shlex
 import subprocess
@@ -17,7 +18,7 @@ import pytest
 from aweb_naapp.ops import __main__ as ops_cli
 from aweb_naapp.ops import jobs, render, suspension
 from aweb_naapp.ops.jobs import JobAllowlist
-from aweb_naapp.ops.render import OpsError, ProductionConfig, RenderClient
+from aweb_naapp.ops.render import OpsError, ProductionConfig, RegistryClient, RenderClient
 
 SERVICE_ID = "srv-folio0000000000000000"
 LIVE_COMMIT = "a" * 40
@@ -39,6 +40,13 @@ class RawBody:
 @dataclass
 class Redirect:
     location: str
+
+
+@dataclass
+class Challenge:
+    """A registry's 401 naming where an anonymous pull token comes from."""
+
+    realm: str
 
 
 DROP = object()
@@ -92,12 +100,33 @@ class FakeRender:
     rollback_resumes: bool = False
     rollback_build_lines: int = 0
     build_logs: list[str] = field(default_factory=list)
+    # An image-backed service: the source commit each image ref was built from,
+    # what /health serves before the app at the live image (Render's router can
+    # serve the old instance briefly after a deploy reads live), and whether a
+    # service update drops the image write.
+    image_commits: dict[str, str] = field(default_factory=dict)
+    app_git_shas_before_live: list[str] = field(default_factory=list)
+    ignores_image_write: bool = False
+    # The image registry: its blobs and manifests by digest, served only with
+    # the anonymous pull token its challenge hands out.
+    registry: dict[str, bytes] = field(default_factory=dict)
+    origin: str = ""
     _counter: int = 0
     _pending_suspend: tuple[str, int] | None = None
 
-    def handle(self, method: str, path: str, body: Any, user_agent: str = "") -> tuple[int, Any]:
+    def handle(
+        self, method: str, path: str, body: Any, user_agent: str = "", authorization: str = ""
+    ) -> tuple[int, Any]:
         self.requests.append((method, path, body))
         route = urlsplit(path).path
+        if method == "GET" and route == "/token":
+            assert parse_qs(urlsplit(path).query)["scope"] == ["repository:awebai/folio:pull"]
+            return 200, {"token": "registry-token"}
+        if method == "GET" and route.startswith("/v2/awebai/folio/"):
+            if authorization != "Bearer registry-token":
+                return 401, Challenge(f"{self.origin}/token")
+            data = self.registry.get(route.rsplit("/", 1)[1])
+            return (404, {}) if data is None else (200, RawBody("application/json", data))
         for (rule_method, suffix), times in self.unavailable.items():
             if times > 0 and method == rule_method and route.endswith(suffix):
                 self.unavailable[(rule_method, suffix)] = times - 1
@@ -122,6 +151,10 @@ class FakeRender:
             return self.health_status, self._app_identity()
         if method == "GET" and path == base:
             self._advance_suspension()
+            return 200, self.service
+        if method == "PATCH" and path == base:
+            if "image" in body and not self.ignores_image_write:
+                self.service["imagePath"] = body["image"]["imagePath"]
             return 200, self.service
         if method == "POST" and path in {f"{base}/suspend", f"{base}/resume"}:
             target = "suspended" if path.endswith("/suspend") else "not_suspended"
@@ -175,7 +208,9 @@ class FakeRender:
                     deploy["status"] = "live"
             return 200, deploy
         if method == "POST" and path == f"{base}/deploys":
-            return 201, self._create(str(body["commitId"]))
+            if "commitId" in body:
+                return 201, self._create(str(body["commitId"]))
+            return 201, self._create_image(self.service["imagePath"])
         if method == "POST" and path == f"{base}/rollback":
             target = self._find(str(body["deployId"]))
             if target is None:
@@ -200,7 +235,12 @@ class FakeRender:
 
     def _app_identity(self) -> dict[str, Any]:
         live = next((deploy for deploy in self.deploys if deploy["status"] == "live"), None)
-        sha = self.app_git_sha or (live["commit"]["id"] if live else None)
+        if self.app_git_shas_before_live:
+            sha = self.app_git_shas_before_live.pop(0)
+        elif live is not None and "image" in live:
+            sha = self.app_git_sha or self.image_commits[live["image"]["ref"]]
+        else:
+            sha = self.app_git_sha or (live["commit"]["id"] if live else None)
         return {
             "status": "ok",
             "service": "folio",
@@ -246,6 +286,12 @@ class FakeRender:
         self.deploys.insert(0, deploy)
         return deploy
 
+    def _create_image(self, ref: str) -> dict[str, Any]:
+        self._counter += 1
+        deploy = {"id": f"dep-new{self._counter:04d}", "status": "build_in_progress", "image": {"ref": ref}}
+        self.deploys.insert(0, deploy)
+        return deploy
+
     def posts(self) -> list[tuple[str, Any]]:
         return [(path, body) for method, path, body in self.requests if method == "POST"]
 
@@ -259,10 +305,20 @@ def fake() -> Iterator[tuple[FakeRender, str]]:
             length = int(self.headers.get("Content-Length") or 0)
             body = json.loads(self.rfile.read(length)) if length else None
             status, payload = state.handle(
-                self.command, self.path, body, self.headers.get("User-Agent", "")
+                self.command, self.path, body, self.headers.get("User-Agent", ""),
+                self.headers.get("Authorization", ""),
             )
             if payload is DROP:
                 self.close_connection = True
+                return
+            if isinstance(payload, Challenge):
+                self.send_response(status)
+                self.send_header(
+                    "WWW-Authenticate",
+                    f'Bearer realm="{payload.realm}",service="registry.test",scope="repository:awebai/folio:pull"',
+                )
+                self.send_header("Content-Length", "0")
+                self.end_headers()
                 return
             if isinstance(payload, Redirect):
                 self.send_response(status)
@@ -285,6 +341,7 @@ def fake() -> Iterator[tuple[FakeRender, str]]:
 
         do_GET = _respond
         do_POST = _respond
+        do_PATCH = _respond
 
         def log_message(self, format: str, *args: object) -> None:
             pass
@@ -293,6 +350,7 @@ def fake() -> Iterator[tuple[FakeRender, str]]:
     thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
     thread.start()
     origin = f"http://127.0.0.1:{server.server_address[1]}"
+    state.origin = origin
     yield state, origin
     server.shutdown()
     server.server_close()
@@ -781,7 +839,8 @@ def _cli(*args: str, env: dict[str, str] | None = None) -> subprocess.CompletedP
         for key, value in os.environ.items()
         if key not in {
             "APPLY", "CONFIRM_SERVICE_ID", "FROM_REPOSITORY", "CONFIRM_FROM_REPOSITORY",
-            "PROD_COMMIT", "JOBS_FILE", "JOB_NAME", "JOB_ARGS",
+            "PROD_COMMIT", "PROD_IMAGE_DIGEST", "ROLLBACK_IMAGE_DIGEST", "CURRENT_IMAGE_DIGEST",
+            "ALLOW_SUSPENDED", "PROD_DEPLOY_ID", "JOBS_FILE", "JOB_NAME", "JOB_ARGS",
         }
     }
     clean.update(env or {})
@@ -812,6 +871,460 @@ def test_cli_reports_a_missing_key_file_as_one_error(tmp_path: Path) -> None:
     result = _cli("--config", str(_write_config(tmp_path)), "--env-file", str(tmp_path / "absent"), "status")
     assert result.returncode == 2
     assert result.stderr.startswith("ERROR: Render env file not found")
+
+
+# An image-backed service, deployed, verified and rolled back by digest.
+
+IMAGE_REPOSITORY = "ghcr.io/awebai/folio"
+REVISION_LABEL = "org.opencontainers.image.revision"
+
+
+def _digest(data: bytes) -> str:
+    return "sha256:" + hashlib.sha256(data).hexdigest()
+
+
+def _image(
+    commit: str,
+    *,
+    labels: dict[str, str] | None = None,
+    platforms: list[tuple[str, str]] | None = None,
+) -> tuple[str, dict[str, bytes]]:
+    """A two-platform release image built from ``commit``, as the release
+    publishes it: an index, one manifest per platform, and each platform's
+    config labelled with its source revision (``labels`` overrides a
+    platform's). ``platforms`` lists the index's entries as (architecture,
+    revision) pairs instead. Returns the index digest and every blob by digest."""
+    blobs: dict[str, bytes] = {}
+    entries = []
+    listed = platforms or [
+        (architecture, (labels or {}).get(architecture, commit)) for architecture in ("amd64", "arm64")
+    ]
+    for architecture, revision in listed:
+        config = json.dumps(
+            {"architecture": architecture, "os": "linux", "config": {"Labels": {REVISION_LABEL: revision}}}
+        ).encode()
+        blobs[_digest(config)] = config
+        manifest = json.dumps(
+            {"schemaVersion": 2, "mediaType": "application/vnd.oci.image.manifest.v1+json",
+             "config": {"digest": _digest(config)}, "layers": []}
+        ).encode()
+        blobs[_digest(manifest)] = manifest
+        entries.append(
+            {"digest": _digest(manifest), "platform": {"os": "linux", "architecture": architecture}}
+        )
+    index = json.dumps(
+        {"schemaVersion": 2, "mediaType": "application/vnd.oci.image.index.v1+json", "manifests": entries}
+    ).encode()
+    blobs[_digest(index)] = index
+    return _digest(index), blobs
+
+
+LIVE_DIGEST, _LIVE_BLOBS = _image(LIVE_COMMIT)
+EARLIER_DIGEST, _EARLIER_BLOBS = _image(EARLIER_COMMIT)
+NEW_DIGEST = "sha256:" + "3" * 64
+REGISTRY_CREDENTIAL = "rgc-folio000000000000"
+
+
+def _ref(digest: str) -> str:
+    return f"{IMAGE_REPOSITORY}@{digest}"
+
+
+def _image_config(origin: str) -> ProductionConfig:
+    return replace(
+        _config(origin), root_dir="", dockerfile_path="", docker_context="", image_repository=IMAGE_REPOSITORY
+    )
+
+
+def _image_ready(fake: tuple[FakeRender, str]) -> tuple[FakeRender, ProductionConfig, RenderClient]:
+    state, origin = fake
+    config = _image_config(origin)
+    state.service = {
+        "id": config.service_id,
+        "name": config.service_name,
+        "autoDeploy": "no",
+        "suspended": "not_suspended",
+        "ownerId": OWNER_ID,
+        "imagePath": _ref(LIVE_DIGEST),
+        "registryCredential": {"id": REGISTRY_CREDENTIAL},
+        "serviceDetails": {"region": config.region, "url": config.origin_url},
+    }
+    state.deploys = [
+        {"id": LIVE_DEPLOY, "status": "live", "image": {"ref": _ref(LIVE_DIGEST)}},
+        {"id": EARLIER_DEPLOY, "status": "deactivated", "image": {"ref": _ref(EARLIER_DIGEST)}},
+    ]
+    state.image_commits = {_ref(LIVE_DIGEST): LIVE_COMMIT, _ref(EARLIER_DIGEST): EARLIER_COMMIT}
+    state.registry = {**_LIVE_BLOBS, **_EARLIER_BLOBS}
+    return state, config, RenderClient("test-key", base_url=f"{origin}/v1")
+
+
+def _registry(fake: tuple[FakeRender, str]) -> RegistryClient:
+    return RegistryClient(fake[1])
+
+
+def _image_config_file(tmp_path: Path, **overrides: str) -> Path:
+    path = _write_config(tmp_path)
+    raw = json.loads(path.read_text())
+    del raw["root_dir"], raw["dockerfile_path"], raw["docker_context"]
+    raw["image_repository"] = IMAGE_REPOSITORY
+    raw.update(overrides)
+    path.write_text(json.dumps(raw))
+    return path
+
+
+def test_config_accepts_an_image_backed_service(tmp_path: Path) -> None:
+    config = ProductionConfig.load(_image_config_file(tmp_path))
+    assert config.image_repository == IMAGE_REPOSITORY
+    assert config.image_backed
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"image_repository": "ghcr.io/awebai/folio:0.1.0"},
+        {"image_repository": "ghcr.io/awebai/folio@" + LIVE_DIGEST},
+        {"image_repository": "folio"},
+        {"dockerfile_path": "./naapp/folio/Dockerfile"},
+    ],
+)
+def test_config_refuses_an_image_repository_that_is_not_one(tmp_path: Path, overrides: dict[str, str]) -> None:
+    with pytest.raises(OpsError):
+        ProductionConfig.load(_image_config_file(tmp_path, **overrides))
+
+
+def test_status_reports_the_live_image_of_the_pinned_service(fake) -> None:
+    _state, config, client = _image_ready(fake)
+    result = render.status(client, config)
+    assert result["live_deploy"]["id"] == LIVE_DEPLOY
+    assert result["live_deploy"]["image"] == _ref(LIVE_DIGEST)
+
+
+@pytest.mark.parametrize(
+    "image_path", ["ghcr.io/awebai/folio:latest", "ghcr.io/awebai/other@" + LIVE_DIGEST, None]
+)
+def test_status_refuses_a_service_whose_image_is_not_a_digest_of_the_repository(fake, image_path) -> None:
+    state, config, client = _image_ready(fake)
+    state.service["imagePath"] = image_path
+    with pytest.raises(OpsError, match="imagePath"):
+        render.status(client, config)
+
+
+def test_status_refuses_an_image_backed_service_whose_start_command_overrides_the_image_s(fake) -> None:
+    state, config, client = _image_ready(fake)
+    state.service["serviceDetails"]["envSpecificDetails"] = {"dockerCommand": "uvicorn elsewhere:app"}
+    with pytest.raises(OpsError, match="dockerCommand"):
+        render.status(client, config)
+
+
+@pytest.fixture()
+def image_history(fake, checkout):
+    """The live image is built from ``live``; the approved image from a later commit."""
+    state, config, client = _image_ready(fake)
+    work, live = checkout
+    config = replace(config, repo=str(work.parent / "aweb.git"))
+    approved = _commit(work, "approved")
+    _push(work)
+    new_digest, blobs = _image(approved)
+    state.registry.update(blobs)
+    state.image_commits = {
+        _ref(LIVE_DIGEST): live, _ref(EARLIER_DIGEST): EARLIER_COMMIT, _ref(new_digest): approved,
+    }
+    return state, config, client, work, live, approved, new_digest
+
+
+def _deploy_digest(client, config, work, *, digest, commit, live, **kwargs):
+    return render.deploy_digest(
+        client, config, registry=RegistryClient(config.origin_url), digest=digest, commit=commit,
+        rollback_deploy_id=LIVE_DEPLOY, rollback_digest=LIVE_DIGEST, rollback_commit=live,
+        repo_root=work, timeout_seconds=10, interval_seconds=0, **kwargs,
+    )
+
+
+def _writes(state: FakeRender) -> list[tuple[str, str, Any]]:
+    return [(method, path, body) for method, path, body in state.requests if method in {"PATCH", "POST"}]
+
+
+def test_deploy_by_digest_writes_the_image_reads_it_back_then_deploys_it(image_history) -> None:
+    state, config, client, work, live, approved, new_digest = image_history
+
+    result = _deploy_digest(client, config, work, digest=new_digest, commit=approved, live=live)
+
+    base = f"/v1/services/{SERVICE_ID}"
+    assert _writes(state) == [
+        ("PATCH", base, {"image": {
+            "ownerId": OWNER_ID, "imagePath": _ref(new_digest), "registryCredentialId": REGISTRY_CREDENTIAL,
+        }}),
+        ("POST", f"{base}/deploys", {}),
+    ]
+    assert result["deploy"]["image"] == _ref(new_digest)
+    assert result["deploy"]["status"] == "live"
+    assert result["rollback"] == {**result["rollback"], "id": LIVE_DEPLOY, "image": _ref(LIVE_DIGEST)}
+    assert result["app"] == {config.origin_url + "/health": approved}
+
+
+def test_deploy_by_digest_creates_no_deploy_when_the_image_write_does_not_land(image_history) -> None:
+    state, config, client, work, live, approved, new_digest = image_history
+    state.ignores_image_write = True
+    with pytest.raises(OpsError, match="image write"):
+        _deploy_digest(client, config, work, digest=new_digest, commit=approved, live=live)
+    assert [path for path, _body in state.posts()] == []
+
+
+def test_deploy_by_digest_never_moves_production_backwards(image_history) -> None:
+    state, config, client, work, live, _approved, new_digest = image_history
+    state.image_commits[_ref(new_digest)] = live
+    with pytest.raises(OpsError, match="not ahead"):
+        _deploy_digest(client, config, work, digest=new_digest, commit=live, live=live)
+    assert _writes(state) == []
+
+
+def test_deploy_by_digest_refuses_when_the_live_app_is_not_the_named_rollback_commit(image_history) -> None:
+    state, config, client, work, live, approved, new_digest = image_history
+    with pytest.raises(OpsError, match="serves"):
+        _deploy_digest(client, config, work, digest=new_digest, commit=approved, live=EARLIER_COMMIT)
+    assert _writes(state) == []
+
+
+def test_deploy_by_digest_refuses_when_the_live_deploy_is_not_the_named_image(image_history) -> None:
+    state, config, client, work, live, approved, new_digest = image_history
+    with pytest.raises(OpsError, match="approved artifact"):
+        render.deploy_digest(
+            client, config, registry=RegistryClient(config.origin_url), digest=new_digest, commit=approved,
+            rollback_deploy_id=LIVE_DEPLOY, rollback_digest=EARLIER_DIGEST, rollback_commit=live,
+            repo_root=work, timeout_seconds=10, interval_seconds=0,
+        )
+    assert _writes(state) == []
+
+
+def test_deploy_by_digest_waits_while_the_router_still_serves_the_old_app(image_history) -> None:
+    state, config, client, work, live, approved, new_digest = image_history
+    # The two pre-deploy reads of the live app, then the old app twice more.
+    state.app_git_shas_before_live = [live, live, live]
+
+    result = _deploy_digest(client, config, work, digest=new_digest, commit=approved, live=live)
+
+    assert result["app"] == {config.origin_url + "/health": approved}
+
+
+def test_deploy_by_digest_fails_when_the_new_app_never_serves_the_image_s_commit(image_history) -> None:
+    state, config, client, work, live, approved, new_digest = image_history
+    state.image_commits[_ref(new_digest)] = "c" * 40
+    with pytest.raises(OpsError, match="serves"):
+        _deploy_digest(client, config, work, digest=new_digest, commit=approved, live=live, app_timeout_seconds=0)
+
+
+def test_deploy_by_digest_refuses_a_digest_built_from_another_commit_before_any_write(image_history) -> None:
+    # An earlier image named with a newer approved commit: the image's own
+    # revision labels decide, before the service is touched.
+    state, config, client, work, live, approved, _new_digest = image_history
+    with pytest.raises(OpsError, match="revision"):
+        _deploy_digest(client, config, work, digest=EARLIER_DIGEST, commit=approved, live=live)
+    assert _writes(state) == []
+
+
+def test_deploy_by_digest_refuses_an_image_with_one_platform_from_another_commit(image_history) -> None:
+    state, config, client, work, live, approved, _new_digest = image_history
+    mixed, blobs = _image(approved, labels={"arm64": live})
+    state.registry.update(blobs)
+    with pytest.raises(OpsError, match="revision"):
+        _deploy_digest(client, config, work, digest=mixed, commit=approved, live=live)
+    assert _writes(state) == []
+
+
+@pytest.mark.parametrize("old_first", [True, False])
+def test_deploy_by_digest_refuses_an_index_that_repeats_a_platform(image_history, old_first) -> None:
+    # Every entry of the index is an image Render may run: an older amd64
+    # image beside the approved one refuses, in either order.
+    state, config, client, work, live, approved, _new_digest = image_history
+    amd64 = [("amd64", live), ("amd64", approved)]
+    entries = (amd64 if old_first else amd64[::-1]) + [("arm64", approved)]
+    repeated, blobs = _image(approved, platforms=entries)
+    state.registry.update(blobs)
+    with pytest.raises(OpsError, match="linux/amd64"):
+        _deploy_digest(client, config, work, digest=repeated, commit=approved, live=live)
+    assert _writes(state) == []
+
+
+def test_rollback_by_digest_refuses_an_index_that_repeats_a_platform(fake) -> None:
+    state, config, client = _image_ready(fake)
+    repeated, blobs = _image(
+        EARLIER_COMMIT, platforms=[("amd64", EARLIER_COMMIT), ("amd64", EARLIER_COMMIT), ("arm64", EARLIER_COMMIT)]
+    )
+    state.registry.update(blobs)
+    state.deploys[1]["image"] = {"ref": _ref(repeated)}
+    with pytest.raises(OpsError, match="linux/amd64"):
+        _rollback_digest(client, config, rollback_digest=repeated)
+    assert _writes(state) == []
+
+
+def test_deploy_by_digest_refuses_registry_content_that_is_not_the_digest(image_history) -> None:
+    state, config, client, work, live, approved, new_digest = image_history
+    state.registry[new_digest] = _EARLIER_BLOBS[EARLIER_DIGEST]
+    with pytest.raises(OpsError, match="does not match its digest"):
+        _deploy_digest(client, config, work, digest=new_digest, commit=approved, live=live)
+    assert _writes(state) == []
+
+
+def test_deploy_by_digest_refuses_a_malformed_digest(image_history) -> None:
+    state, config, client, work, live, approved, new_digest = image_history
+    with pytest.raises(OpsError, match="digest"):
+        _deploy_digest(client, config, work, digest="sha256:" + "A" * 64, commit=approved, live=live)
+    assert state.requests == []
+
+
+def test_verify_by_digest_confirms_the_configured_image_the_live_deploy_and_the_app(fake) -> None:
+    state, config, client = _image_ready(fake)
+    result = render.verify_digest(client, config, deploy_id=LIVE_DEPLOY, digest=LIVE_DIGEST, commit=LIVE_COMMIT)
+    assert result["deploy"]["image"] == _ref(LIVE_DIGEST)
+    assert result["app"] == {config.origin_url + "/health": LIVE_COMMIT}
+    assert _writes(state) == []
+
+
+def test_verify_by_digest_fails_when_the_service_is_configured_for_another_image(fake) -> None:
+    state, config, client = _image_ready(fake)
+    state.service["imagePath"] = _ref(NEW_DIGEST)
+    with pytest.raises(OpsError, match="configured image"):
+        render.verify_digest(client, config, deploy_id=LIVE_DEPLOY, digest=LIVE_DIGEST, commit=LIVE_COMMIT)
+
+
+def test_verify_by_digest_fails_when_another_image_is_live(fake) -> None:
+    state, config, client = _image_ready(fake)
+    state.service["imagePath"] = _ref(EARLIER_DIGEST)
+    with pytest.raises(OpsError, match="approved artifact"):
+        render.verify_digest(client, config, deploy_id=EARLIER_DEPLOY, digest=EARLIER_DIGEST, commit=EARLIER_COMMIT)
+
+
+def test_verify_by_digest_fails_when_the_app_serves_another_commit(fake) -> None:
+    state, config, client = _image_ready(fake)
+    state.app_git_sha = EARLIER_COMMIT
+    with pytest.raises(OpsError, match="serves"):
+        render.verify_digest(client, config, deploy_id=LIVE_DEPLOY, digest=LIVE_DIGEST, commit=LIVE_COMMIT)
+
+
+def _rollback_digest(client, config, **overrides):
+    arguments = {
+        "rollback_deploy_id": EARLIER_DEPLOY, "rollback_digest": EARLIER_DIGEST, "rollback_commit": EARLIER_COMMIT,
+        "current_deploy_id": LIVE_DEPLOY, "current_digest": LIVE_DIGEST, "current_commit": LIVE_COMMIT,
+        "timeout_seconds": 10, "interval_seconds": 0, "registry": RegistryClient(config.origin_url),
+    }
+    arguments.update(overrides)
+    return render.rollback_digest(client, config, **arguments)
+
+
+def test_rollback_by_digest_points_the_service_back_at_a_known_good_image(fake) -> None:
+    state, config, client = _image_ready(fake)
+
+    result = _rollback_digest(client, config)
+
+    base = f"/v1/services/{SERVICE_ID}"
+    assert _writes(state) == [
+        ("PATCH", base, {"image": {
+            "ownerId": OWNER_ID, "imagePath": _ref(EARLIER_DIGEST), "registryCredentialId": REGISTRY_CREDENTIAL,
+        }}),
+        ("POST", f"{base}/deploys", {}),
+    ]
+    assert result["rollback_deploy"]["image"] == _ref(EARLIER_DIGEST)
+    assert result["app"] == {config.origin_url + "/health": EARLIER_COMMIT}
+
+
+def test_rollback_by_digest_refuses_an_artifact_whose_image_differs(fake) -> None:
+    state, config, client = _image_ready(fake)
+    with pytest.raises(OpsError, match="approved artifact"):
+        _rollback_digest(client, config, rollback_digest=NEW_DIGEST)
+    assert _writes(state) == []
+
+
+def test_rollback_by_digest_refuses_an_artifact_that_never_went_live(fake) -> None:
+    state, config, client = _image_ready(fake)
+    state.deploys[1]["status"] = "build_failed"
+    with pytest.raises(OpsError, match="known-good"):
+        _rollback_digest(client, config)
+    assert _writes(state) == []
+
+
+def test_rollback_by_digest_refuses_an_image_built_from_another_commit_before_any_write(fake) -> None:
+    state, config, client = _image_ready(fake)
+    with pytest.raises(OpsError, match="revision"):
+        _rollback_digest(client, config, rollback_commit="c" * 40)
+    assert _writes(state) == []
+
+
+def test_resume_refuses_an_image_backed_service_before_any_write(fake) -> None:
+    state, config, client = _image_ready(fake)
+    _suspended(state)
+    with pytest.raises(OpsError, match="image-backed"):
+        _resume(client, config, commit=LIVE_COMMIT)
+    assert _writes(state) == []
+
+
+@pytest.mark.parametrize("command", ["wait", "resume"])
+def test_cli_refuses_wait_and_resume_for_an_image_backed_service_before_reading_any_key(
+    tmp_path: Path, command: str
+) -> None:
+    result = _cli(
+        "--config", str(_image_config_file(tmp_path)), "--env-file", str(tmp_path / "absent"), command,
+        env={"APPLY": "1", "CONFIRM_SERVICE_ID": SERVICE_ID, "PROD_DEPLOY_ID": LIVE_DEPLOY,
+             "PROD_COMMIT": LIVE_COMMIT},
+    )
+    assert result.returncode == 2
+    assert result.stderr.startswith("ERROR: this service is image-backed")
+    assert result.stdout == ""
+
+
+def test_rollback_by_digest_refuses_when_the_live_app_is_not_the_named_current_commit(fake) -> None:
+    state, config, client = _image_ready(fake)
+    with pytest.raises(OpsError, match="serves"):
+        _rollback_digest(client, config, current_commit="c" * 40)
+    assert _writes(state) == []
+
+
+def test_the_commit_operations_refuse_an_image_backed_service(fake, checkout) -> None:
+    state, config, client = _image_ready(fake)
+    work, commit = checkout
+    with pytest.raises(OpsError, match="image-backed"):
+        render.deploy(
+            client, config, commit=commit, rollback_deploy_id=LIVE_DEPLOY, rollback_commit=LIVE_COMMIT,
+            repo_root=work, timeout_seconds=10, interval_seconds=0,
+        )
+    with pytest.raises(OpsError, match="image-backed"):
+        render.rollback(
+            client, config, rollback_deploy_id=EARLIER_DEPLOY, rollback_commit=EARLIER_COMMIT,
+            current_deploy_id=LIVE_DEPLOY, current_commit=LIVE_COMMIT, timeout_seconds=10, interval_seconds=0,
+        )
+    with pytest.raises(OpsError, match="image-backed"):
+        render.verify(client, config, deploy_id=LIVE_DEPLOY, commit=LIVE_COMMIT)
+    with pytest.raises(OpsError, match="image-backed"):
+        render.wait(client, config, deploy_id=LIVE_DEPLOY, commit=LIVE_COMMIT)
+    assert state.requests == []
+
+
+def test_the_digest_operations_refuse_a_repository_backed_service(fake) -> None:
+    state, config, client = _ready(fake)
+    with pytest.raises(OpsError, match="repository-backed"):
+        render.verify_digest(client, config, deploy_id=LIVE_DEPLOY, digest=LIVE_DIGEST, commit=LIVE_COMMIT)
+    with pytest.raises(OpsError, match="repository-backed"):
+        _rollback_digest(client, config)
+    assert state.requests == []
+
+
+def test_cli_refuses_a_suspended_rollback_of_an_image_backed_service(tmp_path: Path) -> None:
+    digest = {"ROLLBACK_IMAGE_DIGEST": EARLIER_DIGEST, "CURRENT_IMAGE_DIGEST": LIVE_DIGEST}
+    result = _cli(
+        "--config", str(_image_config_file(tmp_path)), "--env-file", str(tmp_path / "absent"), "rollback",
+        env={"APPLY": "1", "CONFIRM_SERVICE_ID": SERVICE_ID, "ALLOW_SUSPENDED": "1", **digest},
+    )
+    assert result.returncode == 2
+    assert "ALLOW_SUSPENDED" in result.stderr
+    assert result.stdout == ""
+
+
+def test_cli_deploys_an_image_backed_service_by_digest_only(tmp_path: Path) -> None:
+    result = _cli(
+        "--config", str(_image_config_file(tmp_path)), "--env-file", str(tmp_path / "absent"), "deploy",
+        env={"APPLY": "1", "CONFIRM_SERVICE_ID": SERVICE_ID, "PROD_IMAGE_DIGEST": "latest"},
+    )
+    assert result.returncode == 2
+    assert result.stderr.startswith("ERROR: image digest must be exactly sha256:")
+    assert result.stdout == ""
 
 
 # Suspend and resume.
@@ -1265,8 +1778,8 @@ def test_an_unrelated_deploy_after_resume_is_not_a_redeploy(fake) -> None:
     _suspended(state)
     resume_post = state.handle
 
-    def handle(method, path, body, user_agent=""):
-        answer = resume_post(method, path, body, user_agent)
+    def handle(method, path, body, user_agent="", authorization=""):
+        answer = resume_post(method, path, body, user_agent, authorization)
         if path.endswith("/resume"):
             state.deploys.insert(0, {"id": "dep-failed01", "status": "build_failed", "commit": {"id": "c" * 40}})
         return answer
@@ -1362,10 +1875,10 @@ def test_a_failed_confirmation_read_is_retried_within_the_cancel_window(fake) ->
     state.job_statuses = ["pending"] * 1000
     state.reads_before_cancel_shows = 0
 
-    def unavailable_after_cancel(method, path, body, user_agent="", handle=state.handle):
+    def unavailable_after_cancel(method, path, body, user_agent="", authorization="", handle=state.handle):
         if method == "POST" and path.endswith("/cancel"):
             state.unavailable = {("GET", f"/jobs/{JOB_ID}"): 2}
-        return handle(method, path, body, user_agent)
+        return handle(method, path, body, user_agent, authorization)
 
     state.handle = unavailable_after_cancel  # type: ignore[method-assign]
 
@@ -1380,10 +1893,10 @@ def test_a_cancel_whose_confirmation_never_reads_keeps_the_last_observed_status(
     state, config, client = _ready(fake)
     state.job_statuses = ["pending"] * 1000
 
-    def unavailable_after_cancel(method, path, body, user_agent="", handle=state.handle):
+    def unavailable_after_cancel(method, path, body, user_agent="", authorization="", handle=state.handle):
         if method == "POST" and path.endswith("/cancel"):
             state.unavailable = {("GET", f"/jobs/{JOB_ID}"): 10_000}
-        return handle(method, path, body, user_agent)
+        return handle(method, path, body, user_agent, authorization)
 
     state.handle = unavailable_after_cancel  # type: ignore[method-assign]
 
@@ -1464,8 +1977,8 @@ def test_an_http_error_response_is_closed(fake) -> None:
 def test_a_create_answer_without_a_status_is_followed_by_reads(fake) -> None:
     state, config, client = _ready(fake)
 
-    def no_status(method, path, body, user_agent="", handle=state.handle):
-        status, payload = handle(method, path, body, user_agent)
+    def no_status(method, path, body, user_agent="", authorization="", handle=state.handle):
+        status, payload = handle(method, path, body, user_agent, authorization)
         if method == "POST" and path == JOBS_PATH and status == 201:
             payload = {key: value for key, value in payload.items() if key != "status"}
         return status, payload
@@ -1478,8 +1991,8 @@ def test_a_create_answer_without_a_status_is_followed_by_reads(fake) -> None:
 def test_a_create_answer_that_is_not_json_is_indeterminate(fake) -> None:
     state, config, client = _ready(fake)
 
-    def garbled(method, path, body, user_agent="", handle=state.handle):
-        status, payload = handle(method, path, body, user_agent)
+    def garbled(method, path, body, user_agent="", authorization="", handle=state.handle):
+        status, payload = handle(method, path, body, user_agent, authorization)
         if method == "POST" and path == JOBS_PATH:
             return status, RawBody("application/json", b"{not json")
         return status, payload
@@ -1499,8 +2012,8 @@ def _rewrite(state: FakeRender, rewrite) -> None:
     """Pass every answer through ``rewrite(method, path, (status, payload))``."""
     handle = state.handle
 
-    def rewritten(method, path, body, user_agent=""):
-        return rewrite(method, path, handle(method, path, body, user_agent))
+    def rewritten(method, path, body, user_agent="", authorization=""):
+        return rewrite(method, path, handle(method, path, body, user_agent, authorization))
 
     state.handle = rewritten  # type: ignore[method-assign]
 

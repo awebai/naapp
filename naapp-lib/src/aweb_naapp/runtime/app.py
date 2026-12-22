@@ -46,8 +46,10 @@ from uuid import UUID
 
 import httpx
 from awid.dns_verify import DomainVerifier
-from awid.external_authority import TXTOutcomeResolver
+from awid.external_authority import TXTOutcomeResolver, canonical_registry_origin
 from awid.registry import RegistryClient
+from awid.standing_clock import QualifiedClock, TimeInterval
+from awid.team_key_acts import TeamKeyPinStore
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.dependencies.models import Dependant
 from fastapi.responses import HTMLResponse, PlainTextResponse, Response
@@ -110,6 +112,7 @@ from aweb_naapp.runtime.installation import (
     InstallationRefused,
 )
 from aweb_naapp.runtime.manifest_hooks import ManifestEvidence, bounded_body, prepare
+from aweb_naapp.runtime.member_standing import MemberStanding, standing_required
 from aweb_naapp.runtime.operator_egress import OperatorEgress
 from aweb_naapp.runtime.principal_status import (
     PrincipalStatusReason,
@@ -197,6 +200,8 @@ class NaappRuntime:
         stores: Sequence[Store] = (),
         egress: OperatorEgress | None = None,
         monotonic: MonotonicClock = monotonic_ns,
+        standing_clock: Callable[[], TimeInterval | None] | None = None,
+        team_key_pins: TeamKeyPinStore | None = None,
     ) -> None:
         """``egress`` is the deployment's one guard; by default it is built
         from ``settings`` with the system resolver. ``monotonic`` is the one
@@ -213,6 +218,18 @@ class NaappRuntime:
         self._awid_transport = awid_transport
         self._awid_domain_verifier = awid_domain_verifier
         self._registry_client: RegistryClient | None = None
+        # Past the standing cutover, member standing is decided at the
+        # qualified UTC interval (awid.standing_clock), and None from the clock
+        # refuses. QualifiedClock() has no time-owner evidence source, so it
+        # never qualifies until the deployment chooses one: local runs and
+        # tests inject ``standing_clock``.
+        self._member_standing: MemberStanding | None = None
+        if settings.member_standing:
+            self._member_standing = MemberStanding(
+                issuer=canonical_registry_origin(settings.awid_registry_url),
+                clock=standing_clock if standing_clock is not None else QualifiedClock(),
+                key_pins=settings.standing_key_pins,
+            )
         self._database: NaappDatabase | None = None
         self._attestation_records: AWIDAttestationRecords | None = None
         self._manifest, self._manifest_variants = _published_manifests(
@@ -232,7 +249,10 @@ class NaappRuntime:
         # Grant sources and guards must be wired before lifespan validation.
         self._awid_member_credentials = read_member_credentials(settings.awid_member_credentials)
         self._team_cache = self._awid_team_cache(
-            settings, transport=awid_transport, txt_resolver=awid_txt_resolver
+            settings,
+            transport=awid_transport,
+            txt_resolver=awid_txt_resolver,
+            pins=team_key_pins if team_key_pins is not None else DatabaseTeamKeyPins(self.db),
         )
         self._team_server_directory = TeamServerDirectory(
             team_cache=self._team_cache,
@@ -264,15 +284,17 @@ class NaappRuntime:
         *,
         transport: httpx.AsyncBaseTransport | None,
         txt_resolver: TXTOutcomeResolver | None,
+        pins: TeamKeyPinStore,
     ) -> AWIDTeamCache:
-        """AWID team facts for authentication, with team keys held to this app's pins."""
+        """AWID team facts for authentication, with team keys held to ``pins``:
+        this app's database by default."""
         return AWIDTeamCache(
             registry_url=settings.awid_registry_url,
             ttl_seconds=settings.auth_cache_ttl_seconds,
             service_token=settings.awid_service_token,
             member_credentials=self._awid_member_credentials,
             transport=transport,
-            team_key_pins=DatabaseTeamKeyPins(self.db),
+            team_key_pins=pins,
             txt_resolver=txt_resolver,
             enforce_team_key_pins=settings.enforce_team_key_pins,
         )
@@ -392,9 +414,13 @@ class NaappRuntime:
         try:
             registry_client = self._new_registry_client()
             self._registry_client = registry_client
+            if self._member_standing is not None:
+                self._member_standing.start(registry_client)
             yield
         finally:
             try:
+                if self._member_standing is not None:
+                    await self._member_standing.aclose()
                 stop.set()
                 drains = [task for task in (app_events_drain, hooks_drain) if task is not None]
                 if drains:
@@ -706,7 +732,29 @@ class NaappRuntime:
             team_cache=self.team_cache(),
             timestamp_skew_seconds=self.settings.timestamp_skew_seconds,
             did_aw_profile=self.settings.did_aw_profile,
+            standing=self._member_standing,
         )
+
+    def member_standing(self) -> MemberStanding | None:
+        """Member standing past the cutover; None before it."""
+        return self._member_standing
+
+    def standing_guard(self, request: Request) -> Callable[[], None]:
+        """Re-decides ``request``'s ingress standing; a write calls it after its
+        last lock wait and before it commits, and its refusal rolls the write
+        back. Before the cutover it does nothing. Past it, a request with no
+        admitted standing is refused."""
+        standing = self._member_standing
+        if standing is None:
+            return lambda: None
+        admitted = getattr(request.state, "admitted_standing", None)
+
+        def guard() -> None:
+            if admitted is None:
+                raise standing_required()
+            standing.recheck(admitted)
+
+        return guard
 
     def authorized(
         self, *, grants: GrantSource, policy: ActionPolicy, action_kind: ActionKind | None = None

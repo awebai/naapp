@@ -48,6 +48,7 @@ from aweb_naapp.ops.render import (
     require_commit,
     require_deploy,
     require_deploy_id,
+    require_repository_backed,
     require_rollback_artifact,
     safe_deploy,
     safe_service,
@@ -206,7 +207,10 @@ def resume(
 
     Resumed means: the service reads ``not_suspended``, Render's single live deploy
     is ``commit``, and every health URL answers 200 itself with the pinned service's
-    identity at ``commit``. It records whether Render made a new deploy to resume."""
+    identity at ``commit``. It records whether Render made a new deploy to resume.
+    Resume is for a repository-backed service: its completion is a deploy of
+    ``commit``, which an image-backed deploy does not name."""
+    require_repository_backed(config)
     require_commit(commit)
     validate_service(client.service(config.service_id), config, suspended="suspended")
     tip = branch_tip(config)

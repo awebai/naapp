@@ -238,7 +238,7 @@ async def test_a_member_who_fails_authentication_is_not_recorded(
         assert await _observed(runtime) == (1, 1)
 
 
-async def test_the_runtime_reads_a_members_certificates_with_its_service_token(
+async def test_a_runtime_with_a_service_token_reads_a_members_certificate_status(
     registry, app_database_url: str, tmp_path: Path
 ) -> None:
     member = Member(team_id="backend:example.com")
@@ -254,10 +254,11 @@ async def test_the_runtime_reads_a_members_certificates_with_its_service_token(
         registry.transport.calls.clear()
         response = await client.post("/v1/whoami", **_signed(member, "/v1/whoami"))
         assert response.status_code == 200, response.text
-    # Without the token the runtime reads one certificate's status instead.
-    reads = [r for r in registry.transport.calls if r.url.path.endswith("/certificates")]
-    assert reads
-    assert all(r.headers.get("X-AWID-Service-Token") == SERVICE_TOKEN for r in reads)
+    reads = registry.transport.calls
+    assert [
+        r for r in reads if r.url.path.endswith(f"/certificates/{member.certificate_id}/status")
+    ]
+    assert not [r for r in reads if r.url.path.endswith("/certificates")]
 
 
 async def test_principal_authenticates_only_and_records_nothing(

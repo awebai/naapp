@@ -72,8 +72,7 @@ def legacy_registry(registry=_UNSET):
     return registry
 
 
-def legacy_certificate_status(team_id, certificate_id, *, team_did_key, revoked_at=None):
-    """Ordinary status for a test's own certificate catalog."""
-    return {"team_id": team_id, "certificate_id": certificate_id,
-        "team_did_key": team_did_key, "status": "active" if revoked_at is None else "revoked",
-        "revoked_at": revoked_at}
+def legacy_certificate_status(team_id, *, team_did_key, revoked_at=None):
+    """One certificate's status as AWID answers it, for a test's own certificate catalog."""
+    return {"team_id": team_id, "team_did_key": team_did_key,
+        "status": "active" if revoked_at is None else "revoked", "revoked_at": revoked_at}

@@ -107,18 +107,21 @@ class MembershipDeadlineTransport(httpx.AsyncBaseTransport):
         self.expiry = expiry
         self.certificate_id = certificate_id
         self.now = monotonic_ns()
-        self.team_reads = 0
+        self.status_reads = 0
         self.kind_reads = 0
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         response = await self.registry.transport.handle_async_request(request)
-        if request.method == "GET" and request.url.path == "/v1/namespaces/example.com/teams/people":
+        status_path = (
+            f"/v1/namespaces/example.com/teams/people/certificates/{self.certificate_id}/status"
+        )
+        if request.method == "GET" and request.url.path == status_path:
             assert response.status_code == 200
-            self.team_reads += 1
-            if self.expiry == "retry_error" and self.team_reads == 2:
+            self.status_reads += 1
+            if self.expiry == "retry_error" and self.status_reads == 2:
                 return httpx.Response(503, json={"detail": "fixture-no-log-value"})
-            if (self.expiry == "cold" and self.team_reads == 1) or (
-                self.expiry == "retry" and self.team_reads == 2
+            if (self.expiry == "cold" and self.status_reads == 1) or (
+                self.expiry == "retry" and self.status_reads == 2
             ):
                 self.now += 1_000_000_001
         elif request.method == "POST" and request.url.path == "/v1/id-certificates/status":
@@ -188,7 +191,7 @@ async def test_login_rechecks_membership_once_when_it_expires_during_identity_st
                 result = await _login(browser, device, OWNER_A)
 
         assert (result.status_code, result.json().get("detail")) == (status, code)
-        assert transport.team_reads == reads
+        assert transport.status_reads == reads
         reasons = {
             "cold": ("team_observation_stale", 1000),
             "retry": ("team_refresh_stale", 1000),

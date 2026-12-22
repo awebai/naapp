@@ -20,12 +20,14 @@ import pytest_asyncio
 from aweb.routes.app_hooks import router as app_hooks_router
 from aweb.routes.apps import router as apps_router
 from aweb_naapp_testing.team_server_site import TeamServerSite, team_server_site
-from awid.did import did_from_public_key
+from awid.did import did_from_public_key, did_key_from_signing_key
 from awid.ratelimit import NoOpRateLimiter
 from awid.signing import sign_message
 from awid.team_server_record import record_signing_bytes
 from awid_service.db import AwidDatabaseInfra
 from awid_service.main import mount_registry
+from awid_service.testing import Registry, TXTAnswers
+from awid_service.testing import ServiceTransport as SetupTransport
 from fastapi import FastAPI
 from nacl.signing import SigningKey
 from redis.asyncio import Redis
@@ -80,6 +82,12 @@ class RealStack:
     # Where aweb listens: TLS on this host's private address, behind which
     # ``aweb`` records and faults every request as before.
     site: TeamServerSite
+    # Creates teams through AWID's own routes, over a transport of its own so
+    # ``awid`` records only what the runtime reads.
+    registry: Registry
+    # DNS as the runtime sees it: each team's namespace controller under
+    # ``_awid.<domain>``.
+    dns: TXTAnswers
 
     @property
     def aweb_url(self) -> str:
@@ -90,15 +98,13 @@ class RealStack:
         return f"https://{MOVED_NAME}:{self.site.tls.port}"
 
     async def add_team(self, team_id: str) -> SigningKey:
-        """Create the team in AWID and in aweb; returns its team key."""
+        """Create the team in AWID, by its namespace controller that DNS names,
+        and in aweb; returns its team key."""
         team_key = SigningKey.generate()
-        name, domain = team_id.split(":", 1)
-        await self.awid_db.execute(
-            "INSERT INTO {{tables.teams}} (domain, name, team_did_key, visibility) VALUES ($1, $2, $3, 'public')",
-            domain,
-            name,
-            did_from_public_key(bytes(team_key.verify_key)),
-        )
+        domain = team_id.split(":", 1)[1]
+        controller = await self.registry.ensure_namespace(domain=domain)
+        self.dns.controllers[f"_awid.{domain}"] = did_key_from_signing_key(controller)
+        await self.registry.add_team(team_id, did_from_public_key(bytes(team_key.verify_key)))
         await _seed_team_and_agent(self.aweb_db, team_id=team_id)
         return team_key
 
@@ -146,6 +152,7 @@ class RealStack:
             ttl_seconds=60,
             service_token=self.service_token,
             transport=self.awid,
+            txt_resolver=self.dns,
         )
         options: dict = {} if clock is None else {"clock": clock}
         if ttl_seconds is not None:
@@ -203,14 +210,25 @@ async def real_stack(
             aweb_app.include_router(app_hooks_router)
             aweb = ServiceTransport(aweb_app)
             site.serve_transport(aweb)
-            yield RealStack(
-                aweb_db=aweb_cloud_db.aweb_db,
-                awid_db=infra.get_manager("aweb"),
-                awid=ServiceTransport(awid_app),
-                aweb=aweb,
-                service_token=service_token,
-                site=site,
+            registry = Registry(
+                app=awid_app,
+                db=infra.get_manager("aweb"),
+                transport=SetupTransport(awid_app),
+                registry_url=REGISTRY_URL,
             )
+            try:
+                yield RealStack(
+                    aweb_db=aweb_cloud_db.aweb_db,
+                    awid_db=infra.get_manager("aweb"),
+                    awid=ServiceTransport(awid_app),
+                    aweb=aweb,
+                    service_token=service_token,
+                    site=site,
+                    registry=registry,
+                    dns=TXTAnswers(),
+                )
+            finally:
+                await registry.aclose()
     finally:
         await registry_redis.aclose()
         await infra.close()

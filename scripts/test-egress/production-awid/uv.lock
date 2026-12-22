@@ -97,9 +97,10 @@ wheels = [
 
 [[package]]
 name = "awid-service"
-version = "0.5.39"
-source = { registry = "https://pypi.org/simple" }
+version = "0.5.43"
+source = { git = "https://github.com/awebai/aweb?subdirectory=awid&rev=81d110e41c55ff99d786be57201927ee86ae072b#81d110e41c55ff99d786be57201927ee86ae072b" }
 dependencies = [
+    { name = "asyncpg" },
     { name = "base58" },
     { name = "dnspython" },
     { name = "fastapi" },
@@ -113,10 +114,6 @@ dependencies = [
     { name = "redis" },
     { name = "typer" },
     { name = "uvicorn", extra = ["standard"] },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/a7/49/cffe827479c51434a9716cbb865c20c236ab4e41c42a2eb420319c2928e5/awid_service-0.5.39.tar.gz", hash = "sha256:6df346ef36e5daa8c284020b004eac7f3f27d13042458c01a33f37d4403bf833", size = 457976, upload-time = "2026-11-11T14:19:03.561Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/2f/af/d46f85987c1bf2f52b9bbf2d4784d81dbeeb5452eb768e9d52d35f20a5e9/awid_service-0.5.39-py3-none-any.whl", hash = "sha256:41238e71d92cbe9ad5be9bb7f1ffa317ed9d55e0db7255e2599832c8ad43de30", size = 183155, upload-time = "2026-11-11T14:19:02.272Z" },
 ]
 
 [[package]]
@@ -454,7 +451,7 @@ dependencies = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "awid-service", specifier = "==0.5.39" }]
+requires-dist = [{ name = "awid-service", git = "https://github.com/awebai/aweb?subdirectory=awid&rev=81d110e41c55ff99d786be57201927ee86ae072b" }]
 
 [[package]]
 name = "publicsuffix2"

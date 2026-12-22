@@ -37,6 +37,7 @@ from aweb_naapp_testing.compose_lane import (
     docker,
     machine_dir,
 )
+from aweb_naapp_testing.lane_registry import found_registered_team
 
 
 def public_request(
@@ -337,8 +338,12 @@ def found_team(
 
     run_aw(workspace, "id", "create", "--domain", domain, "--name", alias,
            "--registry", registry, env=env)
-    run_aw(workspace, "id", "team", "create", "--namespace", domain, "--name", team,
-           "--registry", registry, env=env)
+    found_registered_team(
+        workspace.lane, workspace.machine, home=namespace.lane.runtime / namespace.home,
+        domain=domain, name=team, registry=registry,
+        create=lambda: aw(workspace, "--json", "id", "team", "create", "--namespace", domain,
+                          "--name", team, "--registry", registry, env=env),
+    )
     added = run_aw_json(workspace, "id", "team", "add-member", "--namespace", domain,
                         "--team", team, "--member", address, env=env)
     certificate_id = str(added["certificate_id"])

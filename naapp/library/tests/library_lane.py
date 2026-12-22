@@ -240,3 +240,58 @@ def installed_team(
     team = connected_team(namespace)
     install_app(team, library, grant_scopes=grant_scopes)
     return team
+
+
+# The rows that make a team and its certificates known to a registry, in the
+# order their keys refer to each other.
+_KNOWN_TEAM_TABLES = ("dns_namespaces", "teams", "team_certificates")
+
+
+def known_to_pre_status_registry(lane: ComposeLane, team: LaneTeam) -> None:
+    """The pre-status registry holds the same real namespace, private team and
+    certificates the current registry holds for ``team``.
+
+    The two builds cannot share one schema: the pre-status build refuses the
+    current build's migrations. So the pre-status build has its own schema, and
+    ``team``'s rows are copied into it from the current one, column for column
+    where both builds have the column, each cast to the pre-status type."""
+    filters = {
+        "dns_namespaces": "domain = %L",
+        "teams": "domain = %L AND name = %L",
+        "team_certificates": (
+            "team_uuid IN (SELECT team_uuid FROM awid.teams WHERE domain = %L AND name = %L)"
+        ),
+    }
+    domain, name = _sql_literal(team.namespace), _sql_literal(team.team)
+    statements = "\n".join(
+        f"""  SELECT string_agg(quote_ident(c.column_name), ', ' ORDER BY c.ordinal_position),
+         string_agg(format('%I::%s', c.column_name, o.udt_name), ', ' ORDER BY c.ordinal_position)
+    INTO cols, vals FROM information_schema.columns c
+    JOIN information_schema.columns o ON o.table_schema = 'awid_pre_status'
+     AND o.table_name = c.table_name AND o.column_name = c.column_name
+   WHERE c.table_schema = 'awid' AND c.table_name = '{table}';
+  EXECUTE format('INSERT INTO awid_pre_status.{table} (%s) SELECT %s FROM awid.{table} WHERE '
+                 || format('{filters[table]}', {domain}, {name}), cols, vals);"""
+        for table in _KNOWN_TEAM_TABLES
+    )
+    lane.checked(
+        lane.compose(
+            "exec", "-T", "postgres", "psql", "-U", POSTGRES_USER, "-d", POSTGRES_USER,
+            "-v", "ON_ERROR_STOP=1", "-c",
+            f"DO $$\nDECLARE cols text; vals text;\nBEGIN\n{statements}\nEND $$;",
+        ),
+        f"copy {team.team_id} to the pre-status registry's schema",
+    )
+    counts = lane.query(
+        POSTGRES_USER,
+        POSTGRES_USER,
+        "SELECT (SELECT count(*) FROM awid_pre_status.teams"
+        f" WHERE domain = {domain} AND name = {name}),"
+        " (SELECT count(*) FROM awid_pre_status.team_certificates"
+        f" WHERE certificate_id = {_sql_literal(team.certificate_id)})",
+    )
+    assert counts.strip() == "1|1", counts
+
+
+def _sql_literal(value: str) -> str:
+    return "'" + value.replace("'", "''") + "'"

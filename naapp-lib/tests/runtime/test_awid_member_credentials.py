@@ -92,7 +92,7 @@ async def running(runtime: NaappRuntime) -> AsyncIterator[httpx.AsyncClient]:
 
 
 @pytest.mark.parametrize("trailing_blank_line", [False, True])
-async def test_a_private_teams_member_is_authenticated_with_the_apps_own_certificate(
+async def test_a_private_teams_member_is_authenticated_from_its_certificates_public_status(
     registry, app_database_url, tmp_path, trailing_blank_line
 ):
     caller, service = await private_team(registry)
@@ -105,13 +105,15 @@ async def test_a_private_teams_member_is_authenticated_with_the_apps_own_certifi
     async for client in running(runtime_for(registry, settings, tmp_path / "app")):
         response = await client.post("/v1/things", **_signed(caller, "/v1/things"))
     assert response.status_code == 200, response.text
-    gated = [
-        r
-        for r in registry.transport.calls[setup_reads:]
-        if r.url.path.endswith(("/teams/backend", "/certificates"))
+    reads = registry.transport.calls[setup_reads:]
+    # AWID publishes a certificate's status on a private team too, so the
+    # caller's status is read with no credential and no history is read.
+    caller_status = [
+        r for r in reads if r.url.path.endswith(f"/certificates/{caller.certificate_id}/status")
     ]
-    assert gated
-    assert all(r.headers["Authorization"].startswith(f"DIDKey {service.did_key} ") for r in gated)
+    assert caller_status
+    assert all("Authorization" not in r.headers for r in caller_status)
+    assert not [r for r in reads if r.url.path.endswith(("/teams/backend", "/certificates"))]
 
 
 def test_the_credentials_come_from_the_apps_own_environment(tmp_path, monkeypatch):
@@ -184,4 +186,8 @@ async def test_the_startup_check_reads_but_does_not_load_the_cache(
     settings = settings_for(app_database_url, {TEAM_ID: aw_files(tmp_path / "aw", service)})
     runtime = runtime_for(registry, settings, tmp_path / "app")
     async for _ in running(runtime):
-        assert TEAM_ID not in runtime.team_cache()._cache
+        cache = runtime.team_cache()
+        assert TEAM_ID not in cache._cache
+        assert not cache._certificate_cache
+        # A check reads without pinning the team's key.
+        assert await cache._team_key_pins.pin(TEAM_ID) is None

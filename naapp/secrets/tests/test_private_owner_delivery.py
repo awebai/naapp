@@ -14,27 +14,31 @@ pytestmark = pytest.mark.parametrize(
 )
 
 
-async def test_tokenless_private_team_first_owner_uses_the_service_members_signed_reads(
-    root, registry
-):
+async def test_tokenless_private_team_first_owner_reads_awids_public_facts(root, registry):
     service, client, settings, member, *_ = root
     assert settings.awid_service_token is None
     assert set(settings.awid_member_credentials) == {member.team_id}
     await assert_first_owner_and_login(root, registry)
     # Includes startup's member check and the real controller/H2 reads, never
     # a synthetic key source or a token hidden in the production runtime.
+    # AWID answers a certificate's status and the team's key act to anyone,
+    # a private team's too, so no read carries a credential and none reads
+    # the team's certificate history.
     name, domain = member.team_id.split(":", 1)
     team_path = f"/v1/namespaces/{domain}/teams/{name}"
+    status = team_path + "/certificates/{}/status"
     reads = [
         request
         for request in registry.transport.calls
-        if request.method == "GET" and request.url.path in {team_path, team_path + "/certificates"}
+        if request.method == "GET" and request.url.path.startswith(team_path)
     ]
-    assert {request.url.path for request in reads} == {team_path, team_path + "/certificates"}
+    assert {
+        team_path + "/key-act",
+        status.format(client.service_fixture_member.certificate_id),
+    } <= {request.url.path for request in reads}
+    assert not [r for r in reads if r.url.path in {team_path, team_path + "/certificates"}]
     assert all(
-        request.headers["Authorization"].startswith(
-            f"DIDKey {client.service_fixture_member.did_key} "
-        )
+        "Authorization" not in request.headers and "X-AWID-Service-Token" not in request.headers
         for request in reads
     )
 
@@ -58,6 +62,7 @@ async def test_tokenless_unknown_team_returns_key_unavailable_before_any_app_eff
     # A missing team must reach real AWID, rather than failing locally because
     # a tokenless client incorrectly insists on a caller certificate ID.
     assert any(
-        request.method == "GET" and request.url.path == "/v1/namespaces/example.com/teams/unknown"
+        request.method == "GET"
+        and request.url.path == "/v1/namespaces/example.com/teams/unknown/key-act"
         for request in registry.transport.calls
     )

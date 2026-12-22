@@ -21,11 +21,12 @@ from aweb_naapp.manifest import load_manifest
 from aweb_naapp.outbox import RetryPolicy, apply_outbox_migrations
 from aweb_naapp.runtime.event_emit import AppEvents
 from aweb_naapp.runtime.team_auth import Principal
+from fastapi import HTTPException
 from pgdbm import AsyncMigrationManager
 
 from aweb_tasks.app import MIGRATIONS_PATH
 from aweb_tasks.config import TasksSettings
-from aweb_tasks.store import TaskRefused, TaskStore
+from aweb_tasks.store import Fields, TaskRefused, TaskStore
 
 from .deployment import TEST_APP_ID, served_manifest, write_key_files
 
@@ -170,3 +171,81 @@ async def test_each_status_claim_and_lock_change_enqueues_its_event(db: Any, tmp
         (f"{TEST_APP_ID}/task.status", "1", {"status": "open"}),
     ]
     assert {b["delivery_intent"] for b in bodies} == {"wake"}
+
+
+STANDING_TABLES = (
+    "installations", "tasks", "claims", "locks", "comments", "dependencies", "events", "outbox_events",
+)
+
+
+async def every_row(db: Any) -> dict[str, list[str]]:
+    rows = {}
+    for table in STANDING_TABLES:
+        found = await db.fetch_all(f"SELECT * FROM {{{{tables.{table}}}}}")
+        rows[table] = sorted(repr(sorted(dict(row).items())) for row in found)
+    return rows
+
+
+async def taking_over(tasks: TaskStore, number: int) -> dict[str, Any]:
+    shown = await tasks.show(number)
+    return await tasks.takeover(number, shown["claim"]["revision"])
+
+
+# Every write, as (who acts, the write) on the world ``standing_world`` builds.
+WRITES = {
+    "create": ("alice", lambda s: s.create(
+        title="New", body="", type="task", priority=2, labels=[], parent=1, assignee=None)),
+    "update": ("alice", lambda s: s.update(1, Fields(title="Renamed"))),
+    "close": ("alice", lambda s: s.close(2, with_children=False)),
+    "reopen": ("alice", lambda s: s.reopen(3)),
+    "comment": ("alice", lambda s: s.comment(1, "noted")),
+    "add_dependency": ("alice", lambda s: s.add_dependency(4, 2)),
+    "remove_dependency": ("alice", lambda s: s.remove_dependency(1, 2)),
+    "claim": ("alice", lambda s: s.claim(2)),
+    "renew_claim": ("alice", lambda s: s.renew_claim(1, None)),
+    "release": ("alice", lambda s: s.release(1, None)),
+    "takeover": ("bob", lambda s: taking_over(s, 1)),
+    "lock": ("alice", lambda s: s.lock("repo/other", None)),
+    "renew_lock": ("alice", lambda s: s.renew_lock("repo/main", None)),
+    "unlock": ("alice", lambda s: s.unlock("repo/main", None)),
+    "break_lock": ("bob", lambda s: s.break_lock("repo/main", 1)),
+    "release_all": ("alice", lambda s: s.release_all()),
+}
+
+
+@pytest.mark.parametrize("write", WRITES)
+async def test_a_write_refused_by_its_standing_guard_has_no_effect(db: Any, tmp_path: Path, write: str) -> None:
+    """The standing guard runs once each write's body is done, after all its
+    waits and before commit; its refusal rolls the whole write back."""
+    await apply_outbox_migrations(db)
+    events = emitting(tmp_path)
+
+    def acting(alias: str, guard: Any = lambda: None) -> TaskStore:
+        return TaskStore(
+            db, installation_id=INSTALLATION, principal=principal(alias), events=events,
+            app_id=TEST_APP_ID, standing_guard=guard,
+        )
+
+    alice = acting("alice")
+    for title in ("One", "Two", "Three", "Four"):
+        await alice.create(title=title, body="", type="task", priority=2, labels=[], parent=None, assignee=None)
+    await alice.claim(1)
+    await alice.add_dependency(1, 2)
+    await alice.close(3, with_children=False)
+    await alice.lock("repo/main", None)
+    guarded: list[str] = []
+
+    def refuse() -> None:
+        guarded.append(write)
+        raise HTTPException(403, detail={"code": "standing_denied"})
+
+    alias, act = WRITES[write]
+    before = await every_row(db)
+    with pytest.raises(HTTPException) as refused:
+        await act(acting(alias, refuse))
+    assert refused.value.detail["code"] == "standing_denied"
+    assert guarded == [write]
+    assert await every_row(db) == before
+    # The same write with its standing still held takes effect.
+    await act(acting(alias))
+    assert await every_row(db) != before

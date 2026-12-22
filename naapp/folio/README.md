@@ -158,11 +158,14 @@ uvicorn folio.api:app --host 0.0.0.0 --port ${PORT:-8765}
 
 MIT. See [LICENSE](LICENSE).
 
-### Revocation lookup bounds
+### Membership checks
 
-Team authentication reads the complete AWID certificate history, including revoked
-certificates, in pages of 200. A refresh may read at most 100 pages (20,000 records).
-If more pages remain, pagination does not advance, or the response is incomplete,
-the request fails closed with HTTP 503 and no partial facts enter the cache.
-An expired cache entry is never used after a failed refresh. A revoked certificate
-returns HTTP 401; the existing cache TTL still governs revocation freshness.
+Team authentication reads the member's own certificate status from AWID
+(`/v1/namespaces/{domain}/teams/{name}/certificates/{id}/status`) and the team's
+current key from the namespace controller's key act (`.../key-act`), checked
+against the controller the domain's `_awid` TXT record names. Both reads are
+public, for private teams too, and need no credential. A revoked certificate
+returns HTTP 401 `certificate_revoked`, and one AWID never published 401
+`certificate_unregistered`. A registry outage or timeout returns HTTP 503 and no
+partial facts enter the cache; an expired cache entry is never used after a
+failed refresh. The cache TTL governs revocation freshness.

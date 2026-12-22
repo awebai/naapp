@@ -23,10 +23,10 @@
       "/manifests/v3.json": "ac7f68608c96c40d5e2f57169064f5f4e76622dd5d7ee4b06ce74f4185a184ef"
     },
     "tasks": {
-      "/.well-known/aweb-app-versions.json": "633f0ffbdc3dfea0273de9f3ee81932c098dedb8240a0f2e406b21a6606f75c5",
-      "/aweb-app.json": "261c262b9c9805cfaaeddb13286cf5166aee16f3e9fd4f70e999800bc829fd58",
-      "/manifests/v2.json": "261c262b9c9805cfaaeddb13286cf5166aee16f3e9fd4f70e999800bc829fd58"
+      "/.well-known/aweb-app-versions.json": "1ca0721012014b2e62e70487e3fd6ada19f3b2166b1617f96d21456e76ea1273",
+      "/aweb-app.json": "190fbbf724dd6f0da6930967efb3dc9a11aa6114fa6643a265d0caad3eac2bd1",
+      "/manifests/v2.json": "190fbbf724dd6f0da6930967efb3dc9a11aa6114fa6643a265d0caad3eac2bd1"
     }
   },
-  "recorded_from": "folio: aweb d8ee9ed31ad275da7cab3a3cade0006e06587f02, in its own aweb environment; library: naapp, after its manifest declared the grant-read key (every installation re-pins); logs and secrets: naapp 2726d99c7, after their v3 manifests gained the session action; tasks: its first manifest, before any installation"
+  "recorded_from": "folio: aweb d8ee9ed31ad275da7cab3a3cade0006e06587f02, in its own aweb environment; library: naapp, after its manifest declared the grant-read key (every installation re-pins); logs and secrets: naapp 2726d99c7, after their v3 manifests gained the session action; tasks: naapp, after its app.version became 0.1.1 (every installation re-pins)"
 }

@@ -683,8 +683,10 @@ async def test_applied_earlier_requires_current_authority_installation_and_valid
     if lost == "controller":
         from aweb_naapp_testing import did_key
 
-        await world.coordination.registry.rotate_team_key(
-            world.member.team_id, did_key(SigningKey.generate())
+        registry = world.coordination.registry
+        controller = await registry.ensure_namespace(domain=world.member.team_id.split(":", 1)[1])
+        await registry.rotate_team_key_by_controller(
+            world.member.team_id, did_key(SigningKey.generate()), SigningKey(controller)
         )
         deadline = world.runtime.team_cache()._cache[world.member.team_id].expires_at
         await asyncio.sleep(max(0, (deadline - monotonic_ns()) / 1e9) + 0.02)

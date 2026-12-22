@@ -4,15 +4,12 @@ import asyncio
 import hashlib
 import json
 import secrets
-import time
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import pytest
 from aweb_naapp.dispatch import apply_dispatch_migrations
 from aweb_naapp.roles import PrincipalKey, has_role
-from aweb_naapp.runtime.clock import seconds_to_ns
-from aweb_naapp.runtime.team_auth import UNKNOWN_CERTIFICATE_REFRESH_SECONDS
 from aweb_naapp_testing import Member, did_key
 from aweb_naapp_testing.webauthn import SoftAuthenticator
 from fastapi import FastAPI, HTTPException, Request
@@ -58,29 +55,16 @@ async def registered_member(root, registry):
     return certified
 
 
-async def test_a_certificate_published_after_a_sign_in_is_seen_after_the_refresh_window(
-    root, registry, monkeypatch
-):
+async def test_a_certificate_published_after_a_sign_in_is_seen_at_once(root, registry):
+    """A member is checked by its own certificate's status, so one published
+    after another member signed in needs no refresh of the team's facts."""
     _, client, settings, _, _, _, _, _ = root
-    # The window is measured on this clock, held still across the sign-in, whose
-    # early refresh of the team's history starts it, and then moved past it.
-    signed_in_at = time.monotonic_ns()
-    monkeypatch.setattr(time, "monotonic_ns", lambda: signed_in_at)
     await signed_in_owner(root)
     member, principal = await certified_member(root, registry)
 
-    async def start():
-        _, _, body, headers = start_request(root, member, principal, purpose="session")
-        return await client.post(
-            settings.public_origin + "/handoffs", content=body, headers=headers
-        )
-
-    unseen = await start()
-    assert (unseen.status_code, unseen.json()["detail"]["code"]) == (401, "certificate_unregistered")
-    window = seconds_to_ns(UNKNOWN_CERTIFICATE_REFRESH_SECONDS + 1)
-    monkeypatch.setattr(time, "monotonic_ns", lambda: signed_in_at + window)
-    admitted = await start()
-    # Authenticated now; this member holds no role.
+    _, _, body, headers = start_request(root, member, principal, purpose="session")
+    admitted = await client.post(settings.public_origin + "/handoffs", content=body, headers=headers)
+    # Authenticated at once; this member holds no role.
     assert (admitted.status_code, admitted.json()["detail"]) == (403, "role_not_held")
 
 

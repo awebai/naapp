@@ -2,14 +2,11 @@
 # Build context: the repository root, because logs depends on the in-repo
 # naapp-lib:
 #   docker build -f naapp/logs/Dockerfile --build-arg SOURCE_COMMIT=$(git rev-parse HEAD) .
-FROM python:3.12-slim@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b
-
-# The exact commit the image is built from: /health reports it as the build.
-ARG SOURCE_COMMIT
-RUN test "${#SOURCE_COMMIT}" -eq 40 \
-    && case "$SOURCE_COMMIT" in *[!0-9a-f]*) exit 1;; esac
-ENV LOGS_GIT_SHA=$SOURCE_COMMIT
-LABEL org.opencontainers.image.revision=$SOURCE_COMMIT
+# The builder is the full Python image of the same release, which carries git
+# for the git-pinned awid source; the runtime stays slim and receives /app: the
+# venv and the sources it installs, at the same paths (as the pilot's
+# Dockerfile.release does).
+FROM python:3.12.12-bookworm@sha256:c0abd0758831ad99b7a29e0c1a875da9c4abb9a2e3f21e2eeb585dbcadfb6cd0 AS builder
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -17,10 +14,6 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \
     UV_PROJECT_ENVIRONMENT=/app/.venv
-
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates \
-    && rm -rf /var/lib/apt/lists/*
 
 # uv binary from the official image — no pip anywhere in the build.
 COPY --from=ghcr.io/astral-sh/uv:0.11.21@sha256:ff07b86af50d4d9391d9daf4ff89ce427bc544f9aae87057e69a1cc0aa369946 /uv /uvx /bin/
@@ -42,6 +35,30 @@ COPY naapp/logs/src ./src
 RUN uv sync --frozen --no-dev
 
 # A fixed UID, so mounted key files can be owned by the service user alone.
+
+FROM python:3.12-slim@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b
+
+# The exact commit the image is built from: /health reports it as the build.
+ARG SOURCE_COMMIT
+RUN test "${#SOURCE_COMMIT}" -eq 40 \
+    && case "$SOURCE_COMMIT" in *[!0-9a-f]*) exit 1;; esac
+ENV LOGS_GIT_SHA=$SOURCE_COMMIT
+LABEL org.opencontainers.image.revision=$SOURCE_COMMIT
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PORT=8765 \
+    UV_COMPILE_BYTECODE=1 \
+    UV_LINK_MODE=copy \
+    UV_PROJECT_ENVIRONMENT=/app/.venv
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=builder /app /app
+WORKDIR /app/naapp/logs
+
 RUN groupadd --gid 10001 logs \
     && useradd --uid 10001 --gid 10001 --create-home --shell /usr/sbin/nologin logs
 USER 10001:10001

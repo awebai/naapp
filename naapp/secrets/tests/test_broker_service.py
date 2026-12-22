@@ -296,6 +296,24 @@ async def test_changed_effect_with_same_request_id_refuses_without_a_second_send
         assert await db.fetch_value("SELECT count(*) FROM {{tables.intents}}") == 1
 
 
+async def test_an_expired_request_id_is_refused_without_a_refusal_event(db, fence, tmp_path):
+    # idempotency_expired is not a catalogued refusal code: it is answered,
+    # never recorded, as the run path does.
+    async with running_upstream(tmp_path) as upstream:
+        service = await setup(db, fence, tmp_path, upstream)
+        await service.submit(secret=SECRET["ref"], submission=submission(upstream))
+        recorded = await envelopes(db)
+        await db.execute(
+            "UPDATE {{tables.idempotency_keys}} SET expires_at=now()-interval '1 second'"
+        )
+
+        result = await service.submit(secret=SECRET["ref"], submission=submission(upstream))
+
+        assert result.status == 410 and result.body["code"] == "idempotency_expired"
+        assert await envelopes(db) == recorded
+        assert upstream.paths == ["/bearer/echo"]
+
+
 async def test_revoked_use_grant_prevents_replay_and_other_principal_cannot_read_receipt(
     db, fence, tmp_path
 ):

@@ -1,0 +1,44 @@
+{
+  "aweb": {
+    "app-task-authorization-v1.json": "9d6e32344d13bd1107b1e2d635a7f1e7757a4ea46f1ef7cc850992b8980d65fd",
+    "app-usage-credential-v1.json": "b6a9310a1264df0ebd00e111d35d7a62ad9c239bc523d83f256db37f2d5b47d5",
+    "approval-request-v1.json": "c668bcb7be15bdedfe60dfffc7f52913a7889ef6a706767adedf8cc88dba2eec",
+    "canonical-json-v1.json": "5ac1ea7ba988ac197c01263af6b0b0a29c1329b8cef9fcc61d4904d836356483",
+    "decision-display-v1.json": "b293da1bab4777b15bf86bffad69e801190d3f01d702362eb8f87749ba030b53",
+    "hook-binding-cases-v1.json": "d9b8189423493ce4155bdd0263fb3ca4cc2f77ad3e353584552179dd6acf1458",
+    "hook-catalog-v1.json": "5bfe9b0efa92319105f8868c45303041291541591f249fa3f7065c1fd9675f5f",
+    "hook-delivery-credential-v2.json": "fc1d7a09afea44ed41e2c99769bef8c9d14b9def59d6eb52267a99b60381af8c",
+    "hook-event-envelope-v1.json": "2a171429be95dca868a3963fbcd601d5459b907e5b47e8f740bb126c072ce1e1",
+    "link-capability-v1.json": "0b16caaba9823f41d8bb16660e3f9877d9d5d6343c1601f56a21855e608ce7f9",
+    "link-request-v1.json": "4615a1e0be81b2422146ff8069105586563bf29ef9b88a3c551f133cd66f071d",
+    "logs-chain-v1.json": "acc800d9bb05cb8a6e1088a3792cf5d9daab3c4822ea3dfd4af6c5cd7f335d11",
+    "logs-export-v1.json": "bf304226af553bc22ccb2bc370b1e8a2268bf604fc0fa094532281b2575ccaa7",
+    "message-signing-v1.json": "c19418cf505c22c4782b9840f89a2dabea02751515c4a59a014f520ba152bc92",
+    "owner-act-delivery-v1.json": "ed4e643385eae2759b2a64d976cc3740f69b6cf5129bef32fa9c11ce96dba1d2",
+    "owner-act-v1.json": "df71a97b386cd61688e65dcb399b0feaf0a3fa45a2342917efa0998b81414a8b",
+    "page-action-prepare-v1.json": "64450947f4bc834677623abfff718f50aee4d3a09696be3a24de62c937e322f5",
+    "page-proposal-v1.json": "fe8b53f3610cd195a27f34ac05e9bcdeba4d435f2f53751380a619acd64790f2",
+    "passkey-evidence-v1.json": "440d6b28c80e7002b490c73b6ea2f27ec3bd191788b5fd490a4eac0671411b6e",
+    "principal-attestation-v1.json": "08c7e455bb677d343f53608ad9fca55034af332f165bb621ab5fcb2af5552bca",
+    "secrets-runner-protocol-v1.json": "9781c12e2465c0f94eac8bba866151c17910c5e945aeafec740d0ab2b77f022e",
+    "signature-point-encoding-v2.json": "ad48e103472893471a281389e8896ce2fd46128f0f5ba123cf9444bd75d2e52a",
+    "signature-primitives-v1.json": "e1f42e591faaaeaacd5dcd731008c651fe085ee17f3b7d58c612cbc093aaaec0",
+    "team-auth-envelope-v2.json": "1a831454f64b7dbfb604a894de70008e3b690ddf282cd8fcd70b4b858ce4637e",
+    "team-certificate-verification-v1.json": "911f9c2912b47bd822a5facab1ffd5c798a9d7776639e139129b5346527d54db",
+    "usage-report-v1.json": "8f46e0091d660b3e8fb6a9d33d54291b6e29b8b01acb8a9fdfeb96fa1d7b615b"
+  },
+  "naapp": [
+    "app-grant-status-v1.json",
+    "app-request-credential-v1.json",
+    "hook-resolution-v1.json",
+    "task-answer-v1.json"
+  ],
+  "rev": "0e13bc98ea1c61670fa1e7da45feceaaf1f851a3",
+  "unruled": [
+    "egress-address-v1.json",
+    "egress-url-v2.json",
+    "human-role-holding-v1.json",
+    "page-format-v1.json",
+    "secrets-runner-http-v1.json"
+  ]
+}

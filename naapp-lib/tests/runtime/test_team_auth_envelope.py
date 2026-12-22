@@ -382,3 +382,37 @@ async def test_non_ascii_request_target_is_a_client_error(registry, member, raw_
         400,
         "request_target_not_ascii",
     )
+
+
+async def test_a_body_over_the_bound_is_refused_before_its_signature_is_checked(registry, member):
+    from awid_service.testing import REGISTRY_URL
+    from fastapi import HTTPException
+    from starlette.requests import Request
+
+    from aweb_naapp.runtime.team_auth import AWIDTeamCache, authenticate_request
+
+    # Correctly shaped headers, signed over a different body.
+    headers = member.headers(aud=ORIGIN, method="POST", path="/v1/items", body=b"{}")
+    scope = {
+        "type": "http",
+        "method": "POST",
+        "path": "/v1/items",
+        "raw_path": b"/v1/items",
+        "query_string": b"",
+        "root_path": "",
+        "headers": [(k.lower().encode(), v.encode()) for k, v in headers.items()],
+    }
+    sent = 0
+
+    async def receive():
+        nonlocal sent
+        sent += 1
+        return {"type": "http.request", "body": b" " * 1024, "more_body": sent < 64}
+
+    cache = AWIDTeamCache(registry_url=REGISTRY_URL, ttl_seconds=60, transport=registry.transport)
+    with pytest.raises(HTTPException) as caught:
+        await authenticate_request(
+            Request(scope, receive), public_origin=ORIGIN, team_cache=cache, max_body_bytes=4096
+        )
+    assert (caught.value.status_code, caught.value.detail["code"]) == (413, "request_too_large")
+    assert sent < 64

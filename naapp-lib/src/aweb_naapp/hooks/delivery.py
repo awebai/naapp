@@ -53,7 +53,7 @@ REPLAY_WINDOW = timedelta(seconds=300)
 # The largest delivery body a receiver reads: an event of MAX_ENVELOPE_BYTES
 # as base64url, with its signature and frame, fits well within it. A receiver
 # refuses a larger body before reading it whole (aweb_naapp.runtime
-# .manifest_hooks.bounded_body) and answers 413 request_too_large.
+# .team_auth.bounded_body) and answers 413 request_too_large.
 MAX_DELIVERY_BYTES = 512 * 1024
 
 _DELIVERY_TIME = "%Y-%m-%dT%H:%M:%SZ"

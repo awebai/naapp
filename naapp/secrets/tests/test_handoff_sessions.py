@@ -232,7 +232,9 @@ async def journey(world, request, human_member_cache_seconds) -> AsyncIterator[J
         )
 
         async def signer(request: Request):
-            return await authenticate_request(request, public_origin=API, team_cache=cache)
+            return await authenticate_request(
+                request, public_origin=API, team_cache=cache, identity_registry=registry
+            )
 
         async def human_member(team_id, *, principal, certificate):
             return await check_human_member(

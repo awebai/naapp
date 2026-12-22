@@ -64,7 +64,7 @@ def invoke(aw_binary, tmp_path):
     return call
 
 
-def test_only_agent_tools_are_rendered_and_surface_tools_are_refused(invoke):
+def test_every_declared_tool_is_rendered(invoke):
     result = invoke("--help")
     assert result.returncode == 0, result.stderr
     verbs = {
@@ -73,10 +73,6 @@ def test_only_agent_tools_are_rendered_and_surface_tools_are_refused(invoke):
         if line.startswith("  ") and not line.strip().startswith("aw ")
     }
     assert verbs == {"list", "describe", "request", "run", "status", "cancel", "contain"}
-    for verb in ("propose-change", "activity"):
-        response = invoke(verb, "--help")
-        assert response.returncode == 1
-        assert "tool_context_denied" in response.stderr
 
 
 def test_generic_flags_cover_named_open_and_runner_requests(invoke):

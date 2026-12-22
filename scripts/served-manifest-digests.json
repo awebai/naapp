@@ -17,10 +17,10 @@
       "/manifests/v3.json": "0d82572d5a0799d84317ca92773748b703aff9593ba09a2d9cc040e5bd8fd8ee"
     },
     "secrets": {
-      "/.well-known/aweb-app-versions.json": "bcf1fc8a62f78326c0912750923786be77c59b37ef8447255b77d7adc90636dc",
-      "/aweb-app.json": "ac7f68608c96c40d5e2f57169064f5f4e76622dd5d7ee4b06ce74f4185a184ef",
-      "/manifests/v2.json": "13bfac65eede613e1a5d9c36ce9e7c2f9c8854f5b62df301e9b4ffad9b1457fc",
-      "/manifests/v3.json": "ac7f68608c96c40d5e2f57169064f5f4e76622dd5d7ee4b06ce74f4185a184ef"
+      "/.well-known/aweb-app-versions.json": "d7f5888403cd7d91e378c0f0ac2d9d4b40f7731275a755a9b1ecf240ae898285",
+      "/aweb-app.json": "44c7f52c59258cc45ddb920e27f9679c45f480a2b9bb3f7fe762e53d610a9216",
+      "/manifests/v2.json": "d1aaccdd915ebd11c074e2a6559b721083d5ee09f736c995a9f5c934f9d50573",
+      "/manifests/v3.json": "44c7f52c59258cc45ddb920e27f9679c45f480a2b9bb3f7fe762e53d610a9216"
     },
     "tasks": {
       "/.well-known/aweb-app-versions.json": "69137c084dd78da0a7767176a35c36953bed5693d14ffc7fe0cde3ff22f768c1",
@@ -28,5 +28,5 @@
       "/manifests/v2.json": "0bd99212bd34abce1d317867ddc22999d35c27a9c169fafe119590ac6788d125"
     }
   },
-  "recorded_from": "folio: aweb d8ee9ed31ad275da7cab3a3cade0006e06587f02, in its own aweb environment; library: naapp, after its manifest declared the grant-read key (every installation re-pins); logs and secrets: naapp 2726d99c7, after their v3 manifests gained the session action; tasks: naapp, after its app.version became 0.1.1 (every installation re-pins)"
+  "recorded_from": "folio: aweb d8ee9ed31ad275da7cab3a3cade0006e06587f02, in its own aweb environment; library: naapp, after its manifest declared the grant-read key (every installation re-pins); logs: naapp 2726d99c7, after its v3 manifest gained the session action; secrets: naapp, after its manifest stopped advertising propose-change and activity (every installation re-pins); tasks: naapp, after its app.version became 0.1.1 (every installation re-pins)"
 }

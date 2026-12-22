@@ -226,38 +226,11 @@ MANIFEST: dict[str, Any] = {
                 "required": ["request_id", "action"],
             },
         },
-        {
-            "name": "propose-change",
-            "description": "Draft a widening metadata or authority change. It takes effect only after an owner's passkey confirmation on the console. Never accepts a secret value.",
-            "method": "POST",
-            "path": "/v1/changes",
-            "scopes": ["secrets:admin"],
-            "mutation": True,
-            "body": {"mode": "json"},
-            "params": _params("request_id", "change"),
-            "input_schema": {
-                "type": "object",
-                "properties": {"request_id": _REQUEST_ID, "change": {"type": "object"}},
-                "required": ["request_id", "change"],
-            },
-        },
-        {
-            "name": "activity",
-            "description": "Show the owner's operational record of requests, approvals and dispatches, including outcomes that need reconciliation. Never values.",
-            "method": "GET",
-            "path": "/v1/activity",
-            "scopes": ["secrets:read"],
-            "mutation": False,
-            "params": [],
-            "input_schema": {"type": "object", "properties": {}},
-        },
     ],
 }
 
 for _tool in MANIFEST["tools"]:
-    _tool["invocation_contexts"] = (
-        ["surface"] if _tool["name"] in {"propose-change", "activity"} else ["agent", "surface"]
-    )
+    _tool["invocation_contexts"] = ["agent", "surface"]
 
 
 # This is the only v3 addition. The shared runtime derives the variant from

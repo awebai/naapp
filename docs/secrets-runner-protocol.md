@@ -332,7 +332,10 @@ sees the safe cause in the run receipt/activity. A broker SDK failure after its
 Report state changes use the same shared dispatch transition path and commit
 atomically with their nonce and required outbox records.
 
-There is at most one unresolved released assignment per runner. While it is
+There is at most one unresolved released assignment per runner. Admission does
+not wait for it: other members' runs on that runner queue as `admitted` (one
+unsettled run per member per runner). When the runner next claims, the queued
+run of the member it served least recently goes first, then the oldest. While it is
 `dispatching`, another claim returns the stored assignment bytes; it never opens
 credentials again, reseals them, extends their expiry or creates an independent
 assignment. Concurrent claims serialize this selection. An `outcome_unknown`

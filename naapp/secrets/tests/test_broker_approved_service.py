@@ -144,6 +144,10 @@ async def setup(
         assert team_id == TEAM
         return view if availability is None or availability[0] else None
 
+    async def recorded_member(team_id, *, certificate_id, team_did_key):
+        # No AWID registry here: the recorded requester is current.
+        assert team_id == TEAM
+
     service = BrokerRequests(
         db,
         fence=uses.world.fence,
@@ -170,6 +174,9 @@ async def setup(
         ),
         use_audit=audit,
         clock=uses.clock,
+        repeat_requests=custody.repeat_requests,
+        membership=recorded_member,
+        repeat_ceiling=timedelta(minutes=5),
         **(
             {}
             if response_budget_bytes is None

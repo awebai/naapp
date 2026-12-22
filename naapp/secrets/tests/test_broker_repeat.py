@@ -298,11 +298,16 @@ async def test_a_request_over_the_sealed_bound_is_refused_at_admission(db, fence
 
 
 @pytest.mark.parametrize(
-    "change",
-    ["edited_template", "revoked_grant", "generation", "removed_member"],
+    ("change", "code"),
+    [
+        ("edited_template", "operation_not_allowed"),
+        ("revoked_grant", "grant_revoked"),
+        ("generation", "generation_superseded"),
+        ("removed_member", "member_removed"),
+    ],
 )
 async def test_a_repeat_that_became_impossible_is_not_sent_and_erases(
-    db, fence, tmp_path, change
+    db, fence, tmp_path, caplog, change, code
 ):
     async with running_upstream(tmp_path) as upstream:
         route = Upstream(upstream)
@@ -332,6 +337,9 @@ async def test_a_repeat_that_became_impossible_is_not_sent_and_erases(
 
             assert len(route.keys) == 1
             assert await states(db) == {original: ("outcome_unknown", None)}
+            assert [r.getMessage() for r in caplog.records if "Refused repeat" in r.getMessage()] == [
+                f"Refused repeat for team {TEAM}: {code}"
+            ]
         finally:
             route.release.set()
 
@@ -430,3 +438,31 @@ async def test_past_the_ceiling_nothing_is_repeated_and_the_request_is_erased(
             assert len(route.keys) == 1 and members.asked == []
         finally:
             route.release.set()
+
+
+@pytest.mark.parametrize(
+    "ceiling,valid", [(None, True), (110, False), (111, True), (900, True), (901, False)]
+)
+async def test_the_ceiling_is_a_bounded_setting_past_the_longest_delay(
+    test_db_factory, tmp_path, monkeypatch, ceiling, valid
+):
+    from aweb_naapp_testing.smtp import SmtpServer
+
+    from aweb_secrets.config import ServiceSettings
+    from tests.test_composition import settings
+
+    monkeypatch.delenv("SECRETS_BROKER_REPEAT_CEILING_SECONDS", raising=False)
+    database = await test_db_factory.create_db(suffix="repeat_ceiling")
+    with SmtpServer(tmp_path / "smtp") as smtp:
+        data = settings(database, tmp_path, smtp).model_dump(
+            exclude={"broker_repeat_ceiling_seconds"}
+        )
+    # Defaults: 30 s dispatch + 5 s margin + 60 s delay + 15 s recovery = 110 s.
+    if ceiling is not None:
+        monkeypatch.setenv("SECRETS_BROKER_REPEAT_CEILING_SECONDS", str(ceiling))
+    if not valid:
+        with pytest.raises(ValueError):
+            ServiceSettings(_env_file=None, **data)
+        return
+    configured = ServiceSettings(_env_file=None, **data)
+    assert configured.broker_repeat_ceiling_seconds == (300 if ceiling is None else ceiling)

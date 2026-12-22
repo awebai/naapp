@@ -29,6 +29,7 @@ from pgdbm.core import TransactionManager
 
 from aweb_secrets.admission import Admission
 from aweb_secrets.broker_fence import PreparedBrokerCall
+from aweb_secrets.broker_repeat import original_of
 from aweb_secrets.use_context import UseCommitments, note_dispatch_started, use_context
 
 _LOG = logging.getLogger(__name__)
@@ -219,11 +220,14 @@ class BrokerAudit:
         self._completed = None if completed is None else dict(completed)
 
     async def __call__(self, tx: TransactionManager, event: Transition) -> None:
-        stored = await use_context(tx, event.dispatch_id)
+        # A repeat records under its original's frozen use and audit context;
+        # its events name its own dispatch (§11.4).
+        audited = await original_of(tx, event.dispatch_id) or event.dispatch_id
+        stored = await use_context(tx, audited)
         row = await tx.fetch_one(
             "SELECT actor,payload,signed_trace_id,correlation FROM {{tables.broker_audit_contexts}}"
             " WHERE dispatch_id=$1",
-            event.dispatch_id,
+            audited,
         )
         if row is None or stored.commitments.context.tool != "request":
             raise ValueError("broker transition has no frozen request audit context")
@@ -268,14 +272,14 @@ class BrokerAudit:
             "SELECT i.approval_required FROM {{tables.use_contexts}} c"
             " JOIN {{tables.intents}} i USING(intent_id,installation_id,team_id,install_generation)"
             " WHERE c.dispatch_id=$1",
-            event.dispatch_id,
+            audited,
         )
         if required:
             approval = await tx.fetch_one(
                 "SELECT a.approval_id,a.request_ref,p.commitment FROM {{tables.use_approval_audits}} a"
                 " JOIN {{tables.use_approval_audit_proofs}} p USING(approval_id)"
                 " WHERE a.dispatch_id=$1 AND p.purpose='approve'",
-                event.dispatch_id,
+                audited,
             )
             if approval is None:
                 raise ValueError(
@@ -308,7 +312,7 @@ class BrokerAudit:
             status = "failed"
         elif event.to_state in (State.OUTCOME_UNKNOWN, State.RECONCILED_UNKNOWN):
             status = "outcome_unknown"
-        if event.to_state is State.DISPATCHING:
+        if event.to_state is State.DISPATCHING and audited == event.dispatch_id:
             await note_dispatch_started(tx, event.dispatch_id, event.occurred_at)
         options = dict(
             team_id=context.team_id,
@@ -331,7 +335,7 @@ class BrokerAudit:
             tx,
             event_id=event_id,
             context=context,
-            dispatch_id=event.dispatch_id,
+            dispatch_id=audited,
             occurred_at=event.occurred_at,
             payload=payload,
             actor=json.loads(row["actor"]),

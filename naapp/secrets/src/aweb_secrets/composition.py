@@ -506,6 +506,9 @@ async def _compose(
         approval_authority=lambda principal, admission: UseDispatchAuthority(
             principal=principal, admission=admission, passkeys=passkeys
         ),
+        repeat_requests=custody.repeat_requests,
+        membership=runtime.check_current_member,
+        repeat_ceiling=timedelta(seconds=settings.broker_repeat_ceiling_seconds),
     )
     runs = run_dispatch(
         db,
@@ -561,11 +564,12 @@ async def _compose(
 
 async def _recover(services: _Services, stop: asyncio.Event, interval: int) -> None:
     while not stop.is_set():
-        for service in (services.broker, services.runs):
+        for step in (services.broker.sweep, services.broker.repeat, services.runs.sweep):
             try:
-                await service.sweep()
+                await step()
             except Exception:
-                # No retry of an effect: these services recover persisted work.
+                # No retry of an effect beyond the broker's one opted-in
+                # repeat: these steps recover persisted work.
                 _LOG.error("dispatch recovery unavailable")
         try:
             await asyncio.wait_for(stop.wait(), timeout=interval)

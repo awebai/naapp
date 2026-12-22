@@ -48,6 +48,7 @@ from aweb_secrets.client_assertion import CertificateCredential
 from aweb_secrets.secret import SecretRecord, sealed_shape
 
 from .providers import AwsKmsProvider, LocalKeyFileProvider
+from .repeat_requests import RepeatRequests
 from .run_pins import RunPins
 from .sealing import (
     CustodyUnavailable,
@@ -353,6 +354,7 @@ class Custody:
         self.backend_credential_opener = BackendCredentialOpener(provider, db)
         self.backend_credential_preview = BackendCredentialPreview(provider, db)
         self.run_pins = RunPins(provider)
+        self.repeat_requests = RepeatRequests(provider)
 
     async def stage_backend_credential(
         self,

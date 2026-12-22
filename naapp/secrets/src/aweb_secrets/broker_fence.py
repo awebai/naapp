@@ -82,6 +82,7 @@ class BrokerFence:
         backend_version_check: Callable[[TransactionManager, SealContext], Awaitable[None]]
         | None = None,
         integrity_key: AuthorityIntegrityKey | None = None,
+        original_dispatch_id: UUID | None = None,
     ) -> None:
         if not callable(clock) or type(derived_max_ttl_s) is not int or derived_max_ttl_s <= 0:
             raise ValueError("broker fence requires a live clock and positive deployment cap")
@@ -90,6 +91,9 @@ class BrokerFence:
         self.principal = principal
         self.request = replace(request, params=copy.deepcopy(request.params))
         self.dispatch_id = dispatch_id
+        # The upstream idempotency key belongs to the original dispatch: its
+        # one repeat, a new dispatch, sends the same key (§11.4).
+        self.original_dispatch_id = original_dispatch_id or dispatch_id
         self.headers = tuple(headers)
         self.attestation = attestation
         self.clock = clock
@@ -224,7 +228,7 @@ class BrokerFence:
                 operation,
                 self.request.params or {},
                 headers=self.headers,
-                idempotency_key=f"secrets-{self.dispatch_id}",
+                idempotency_key=f"secrets-{self.original_dispatch_id}",
             )
             matched_destination = self._destination(destinations, rendered.method, rendered.url)
             chosen = matched_destination.destination

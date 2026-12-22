@@ -681,7 +681,14 @@ class RunDispatch:
                 current = await machine.create(
                     tx,
                     dispatch_id=dispatch_id,
-                    subject=scope.installation_id + ":runner:" + inputs.runner_id,
+                    # One unsettled run per member per runner. The runner itself
+                    # releases one assignment at a time (claim), so other
+                    # members' runs queue instead of being refused.
+                    subject=scope.installation_id
+                    + ":runner:"
+                    + inputs.runner_id
+                    + ":"
+                    + principal_key(auth.principal).principal_did,
                     action="run_job",
                 )
                 if any(slot.approval_required for slot in prepared.slots):
@@ -875,12 +882,21 @@ class RunDispatch:
         # Long polling owns no transaction, runner row or authority lock.
         deadline = asyncio.get_running_loop().time() + self._claim_wait.total_seconds()
         while True:
+            # A released or unresolved assignment comes first (replay). Among
+            # queued runs, the member this runner served least recently goes
+            # first, so one member's backlog cannot hold the runner.
             row = await self._db.fetch_one(
                 "SELECT c.dispatch_id,d.state FROM {{tables.run_contexts}} c"
                 " JOIN {{tables.dispatches}} d USING(dispatch_id)"
+                " LEFT JOIN LATERAL (SELECT p.created_at FROM {{tables.run_contexts}} p"
+                " JOIN {{tables.run_deliveries}} v USING(dispatch_id)"
+                " WHERE p.installation_id=c.installation_id AND p.runner_id=c.runner_id"
+                " AND p.principal_did=c.principal_did AND v.assignment IS NOT NULL"
+                " ORDER BY p.created_at DESC LIMIT 1) served ON d.state='admitted'"
                 " WHERE c.installation_id=$1 AND c.team_id=$2 AND c.install_generation=$3"
                 " AND c.runner_id=$4 AND d.state IN ('admitted','dispatching','outcome_unknown')"
-                " ORDER BY (d.state='outcome_unknown') DESC,(d.state='dispatching') DESC,c.created_at,c.dispatch_id LIMIT 1",
+                " ORDER BY (d.state='outcome_unknown') DESC,(d.state='dispatching') DESC,"
+                "served.created_at NULLS FIRST,c.created_at,c.dispatch_id LIMIT 1",
                 grant.installation_id,
                 grant.team_id,
                 grant.generation,

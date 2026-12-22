@@ -110,12 +110,12 @@ def process_runner_result(
             stream, count = known.redact(stream)
             redactions += count
             if report["truncated"]:
-                stream, count = known.redact_tail(stream)
-                redactions += count
+                stream, _ = known.redact_tail(stream)
             # Inspect each stream before JSON wrapping can hide its field names.
             if has_credential_shape(stream, scan=scan):
                 return withheld("credential_shaped", redactions)
-            clean.append(stream.decode("utf-8"))
+            # The stream started as UTF-8 text. Trimming may split its last scalar.
+            clean.append(stream.decode("utf-8", errors="ignore"))
     except CredentialScanUnavailable:
         return withheld("response_scan_unavailable", redactions)
     handled = handle_response(

@@ -96,10 +96,11 @@ def _report(
             body, found = job.known.redact(body)
             count += found
             if capture.cut[index]:
-                body, found = job.known.redact_tail(body)
+                body, _ = job.known.redact_tail(body)
+                body = _scalar_prefix(body, len(body))
             else:
                 body, found = job.known.redact_json(body)
-            count += found
+                count += found
             withheld |= has_credential_shape(body, scan=scan)
             streams.append(body)
     except (CredentialScanUnavailable, ValueError, UnicodeError, RecursionError):

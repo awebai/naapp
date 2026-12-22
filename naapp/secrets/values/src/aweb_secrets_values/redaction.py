@@ -13,8 +13,8 @@ back in:
   non-ASCII, in either case.
 
 A JSON document is also redacted over its decoded strings, which covers any
-escaping a serializer chooses. A body cut short is redacted at its tail, so it
-never ends in the first part of a value. Matches are counted.
+escaping a serializer chooses. When a body is cut short, a fixed tail is
+discarded without inspecting its contents. Only complete matches are counted.
 
 Redaction does not prove confidentiality: an upstream can transform a value in
 ways no list of encodings covers. Projection and the token-issuing policy are
@@ -58,10 +58,6 @@ class _Form:
                 parts.append(re.escape(self.literal[index : index + 1]))
                 index += 1
         return b"".join(parts)
-
-    def has_prefix(self, tail: bytes) -> bool:
-        prefix = self.literal[: len(tail)]
-        return tail == prefix or (self.percent and tail.lower() == prefix.lower())
 
 
 def _base64_middles(raw: bytes) -> set[bytes]:
@@ -172,13 +168,10 @@ class KnownValues:
         ), count
 
     def redact_tail(self, data: bytes) -> tuple[bytes, int]:
-        """A body cut short with its tail replaced when it is the first part,
-        of any length, of a known form."""
-        for length in range(
-            min(len(data), max((len(f.literal) for f in self._forms), default=1) - 1), 0, -1
-        ):
-            tail = data[-length:]
-            for form in self._forms:
-                if len(form.literal) > length and form.has_prefix(tail):
-                    return data[:-length] + form.replacement, 1
-        return data, 0
+        """Discard the fixed tail of truncated output without adding a match."""
+        if not self._forms:
+            return data, 0
+        # Forms are longest first. Any incomplete form at the original cut
+        # fits in this suffix, regardless of the bytes the response contains.
+        tail_size = len(self._forms[0].literal) - 1
+        return data[: max(0, len(data) - tail_size)], 0

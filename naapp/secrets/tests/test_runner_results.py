@@ -143,7 +143,7 @@ def test_server_shape_withhold_does_not_claim_runner_withheld_output():
     assert not result.runner_result_withheld and not result.runner_truncated
 
 
-def test_truncated_stream_tail_is_redacted_and_complete_exit_projection_survives():
+def test_truncated_stream_tail_is_discarded_and_complete_exit_projection_survives():
     value = secrets.token_urlsafe(32)
     known = KnownValues()
     known.add("job-password", value)
@@ -152,7 +152,17 @@ def test_truncated_stream_tail_is_redacted_and_complete_exit_projection_survives
     )
     assert value[:12].encode() not in result.body
     assert json.loads(result.body)["/exit_code"] == 0
-    assert result.truncated and result.redaction_count > 0
+    assert result.truncated and result.redaction_count == 0
+
+
+def test_truncated_stream_keeps_complete_utf8_characters():
+    known = KnownValues()
+    known.add("fixture", "xyzw")
+    result = process_runner_result(
+        report(stdout="headé......", truncated=True), job=job(), known=known
+    )
+    assert json.loads(result.body)["/stdout"] == "head"
+    assert result.truncated and result.redaction_count == 0
 
 
 def test_output_limit_counts_combined_utf8_bytes_not_json_framing():

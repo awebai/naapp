@@ -173,21 +173,11 @@ def test_percent_escapes_in_mixed_case_are_redacted() -> None:
     assert redacted.endswith(b"[REDACTED:k]")
 
 
-@pytest.mark.parametrize("cut", range(1, 23))
+@pytest.mark.parametrize("cut", range(1, 22))
 def test_the_tail_of_a_cut_body_never_ends_in_part_of_a_value(cut: int) -> None:
     value = "Q9w8E7r6T5y4U3i2O1p0Zz"
     known = KnownValues()
     known.add("k", value)
-    body = ("-" * 10 + value)[: 10 + cut].encode()
-    redacted, count = known.redact_tail(body)
-    if cut < len(value):
-        assert redacted == b"-" * 10 + b"[REDACTED:k]"
-        assert count == 1
-    else:
-        assert redacted == body
-
-
-def test_a_tail_that_is_part_of_no_value_is_kept() -> None:
-    known = KnownValues()
-    known.add("k", "Q9w8E7r6T5y4U3i2O1p0Zz")
-    assert known.redact_tail(b"ends with nothing") == (b"ends with nothing", 0)
+    tail_size = 2 * len(value) - 1  # The hex form is the longest.
+    body = b"-" * tail_size + value[:cut].encode()
+    assert known.redact_tail(body) == (b"-" * cut, 0)

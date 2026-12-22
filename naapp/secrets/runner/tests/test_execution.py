@@ -196,7 +196,15 @@ def test_truncated_known_prefix_never_reaches_the_report(tmp_path):
     path, body = configuration(tmp_path, 'import os;print(os.environ["CREDENTIAL"])', output_max=9)
     report = run_job(path, body, credential="unique-credential-canary")
     assert "unique" not in report["stdout"] + report["stderr"]
-    assert report["redaction_count"] >= 1 and report["truncated"]
+    assert report["redaction_count"] == 0 and report["truncated"]
+
+
+def test_truncated_output_keeps_complete_utf8_characters(tmp_path):
+    # The Basic composite adds a colon, so its hex form is ten bytes long.
+    path, body = configuration(tmp_path, 'print("headé.........")', output_max=14)
+    report = run_job(path, body, credential="xyzw")
+    assert report["stdout"] == "head" and not report["result_withheld"]
+    assert report["redaction_count"] == 0 and report["truncated"]
 
 
 def test_expired_assignment_does_not_start_a_process(tmp_path):

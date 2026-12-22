@@ -15,7 +15,16 @@ def test_same_known_value_encodings_and_partial_tail_checks():
     known.add_basic("fixture", "user", "fixture-password")
     encoded = base64.b64encode(b"user:fixture-password")
     assert known.redact(encoded) == (b"[REDACTED:fixture]", 1)
-    assert known.redact_tail(b"prefix fixture-pass") == (b"prefix [REDACTED:fixture]", 1)
+    assert known.redact_tail(b"prefix fixture-pass") == (b"", 0)
+
+
+def test_a_truncated_body_discards_the_same_number_of_bytes_for_ordinary_suffixes():
+    known = KnownValues()
+    known.add("fixture", "xyzw")
+
+    for body in (b"retained_______", b"retained-------"):
+        assert known.redact_tail(body) == (b"retained", 0)
+    assert KnownValues().redact_tail(b"unchanged") == (b"unchanged", 0)
 
 
 def test_shape_detection_remains_independent_of_known_values():

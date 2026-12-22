@@ -126,6 +126,11 @@ _CLOSING = {
 class _RunnerBusy(Exception):
     """A claim's selected run lost the runner to another released run."""
 
+    def __init__(self, state: str, generation: int) -> None:
+        super().__init__(state)
+        self.state = state
+        self.generation = generation
+
 
 @dataclass(frozen=True, repr=False)
 class _Opened:
@@ -885,6 +890,7 @@ class RunDispatch:
         self._empty(submission)
         # Long polling owns no transaction, runner row or authority lock.
         deadline = asyncio.get_running_loop().time() + self._claim_wait.total_seconds()
+        reselected = False
         while True:
             # A released or unresolved assignment comes first (replay). Among
             # queued runs, the member this runner served least recently goes
@@ -942,10 +948,16 @@ class RunDispatch:
                     )
                 try:
                     return await self._publish(submission, grant, original, opened, view)
-                except _RunnerBusy:
-                    # Another run was released on this runner meanwhile: select
-                    # again, which replays it or refuses for reconciliation.
-                    continue
+                except _RunnerBusy as busy:
+                    # Another run was released on this runner meanwhile. In this
+                    # generation, selecting again replays it or refuses for
+                    # reconciliation; once only, so a disagreement never spins.
+                    if busy.generation == grant.generation and not reselected:
+                        reselected = True
+                        continue
+                    if busy.state == State.OUTCOME_UNKNOWN:
+                        raise RunnerRefused("runner_reconciliation_required") from None
+                    raise RunnerRefused("runner_dispatch_state_conflict") from None
                 except (
                     RunPlanRefused,
                     AdmissionRefused,
@@ -1116,15 +1128,20 @@ class RunDispatch:
                     return replay
             # Admission is per member, so the runner's one unresolved
             # assignment is enforced here, under the installation fence.
-            if await tx.fetch_value(
-                "SELECT 1 FROM {{tables.run_contexts}} c JOIN {{tables.dispatches}} d"
-                " USING(dispatch_id) WHERE c.installation_id=$1 AND c.runner_id=$2"
-                " AND d.dispatch_id<>$3 AND d.state IN ('dispatching','outcome_unknown')",
+            # Any generation: an older generation's live assignment still
+            # holds the runner.
+            busy = await tx.fetch_one(
+                "SELECT d.state,c.install_generation FROM {{tables.run_contexts}} c"
+                " JOIN {{tables.dispatches}} d USING(dispatch_id)"
+                " WHERE c.installation_id=$1 AND c.runner_id=$2"
+                " AND d.dispatch_id<>$3 AND d.state IN ('dispatching','outcome_unknown')"
+                " ORDER BY (d.state='outcome_unknown') DESC LIMIT 1",
                 scope.installation_id,
                 original.runner_id,
                 original.dispatch_id,
-            ):
-                raise _RunnerBusy
+            )
+            if busy is not None:
+                raise _RunnerBusy(busy["state"], busy["install_generation"])
             fence = _RunFence(self, original, grant, view, opened=opened)
             await fence.prepare(tx)
             await self._verify(tx, submission, grant)

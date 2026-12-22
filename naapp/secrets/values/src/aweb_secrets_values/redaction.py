@@ -13,8 +13,8 @@ back in:
   non-ASCII, in either case.
 
 A JSON document is also redacted over its decoded strings, which covers any
-escaping a serializer chooses. When a body is cut short, a fixed tail is
-discarded without inspecting its contents. Only complete matches are counted.
+escaping a serializer chooses. When a body is cut short, a fixed tail, rounded
+up to a multiple of 64 bytes, is discarded without inspecting its contents. Only complete matches are counted.
 
 Redaction does not prove confidentiality: an upstream can transform a value in
 ways no list of encodings covers. Projection and the token-issuing policy are
@@ -173,5 +173,7 @@ class KnownValues:
             return data, 0
         # Forms are longest first. Any incomplete form at the original cut
         # fits in this suffix, regardless of the bytes the response contains.
-        tail_size = len(self._forms[0].literal) - 1
+        # Rounded up to a multiple of 64, so the length of what is left says
+        # nothing about a value's length within that bucket.
+        tail_size = -(-(len(self._forms[0].literal) - 1) // 64) * 64
         return data[: max(0, len(data) - tail_size)], 0

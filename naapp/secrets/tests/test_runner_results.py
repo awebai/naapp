@@ -159,7 +159,7 @@ def test_truncated_stream_keeps_complete_utf8_characters():
     known = KnownValues()
     known.add("fixture", "xyzw")
     result = process_runner_result(
-        report(stdout="headé......", truncated=True), job=job(), known=known
+        report(stdout="headé" + "." * 63, truncated=True), job=job(), known=known
     )
     assert json.loads(result.body)["/stdout"] == "head"
     assert result.truncated and result.redaction_count == 0

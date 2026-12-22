@@ -129,7 +129,7 @@ def test_only_allowed_headers_without_credential_shapes_pass() -> None:
 @pytest.mark.parametrize("max_bytes", [10, 50])
 def test_a_body_over_the_bound_is_cut_and_the_cut_is_reported(max_bytes: int) -> None:
     result = _handle(b"x" * 100, headers=[("Content-Type", "text/plain")], max_bytes=max_bytes)
-    tail_size = 2 * len(VALUE) - 1  # The hex form is the longest.
+    tail_size = 64  # The hex form, less one byte, rounded up to 64.
     assert result.body == b"x" * max(0, max_bytes - tail_size)
     assert result.truncated is True
     assert result.upstream_bytes == 100
@@ -319,7 +319,7 @@ def test_a_value_straddling_the_bound_leaves_no_part_of_itself(cut: int, encodin
 @pytest.mark.parametrize("encoding", ["raw", "base64"])
 def test_a_body_the_egress_cut_inside_a_value_leaves_no_part_of_it(cut: int, encoding: str) -> None:
     encoded = STRADDLER if encoding == "raw" else base64.b64encode(STRADDLER.encode()).decode()
-    tail_size = 2 * len(STRADDLER) - 1  # The hex form is the longest.
+    tail_size = 64  # The hex form, less one byte, rounded up to 64.
     body = b"." * tail_size + encoded[:cut].encode()
     result = _handle(
         body, headers=[("Content-Type", "text/plain")], truncated=True, known=_known_straddler()

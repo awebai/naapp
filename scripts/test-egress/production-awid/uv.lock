@@ -98,7 +98,7 @@ wheels = [
 [[package]]
 name = "awid-service"
 version = "0.5.43"
-source = { git = "https://github.com/awebai/aweb?subdirectory=awid&rev=2417f3eceb4e1a106a948e299fb8539cb7500197#2417f3eceb4e1a106a948e299fb8539cb7500197" }
+source = { git = "https://github.com/awebai/aweb?subdirectory=awid&rev=14d887f31047953a16704db12e73ad56741d13bd#14d887f31047953a16704db12e73ad56741d13bd" }
 dependencies = [
     { name = "asyncpg" },
     { name = "base58" },
@@ -451,7 +451,7 @@ dependencies = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "awid-service", git = "https://github.com/awebai/aweb?subdirectory=awid&rev=2417f3eceb4e1a106a948e299fb8539cb7500197" }]
+requires-dist = [{ name = "awid-service", git = "https://github.com/awebai/aweb?subdirectory=awid&rev=14d887f31047953a16704db12e73ad56741d13bd" }]
 
 [[package]]
 name = "publicsuffix2"

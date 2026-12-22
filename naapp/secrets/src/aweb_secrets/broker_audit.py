@@ -11,6 +11,7 @@ fence AFTER all awaited transition/outbox writes, before publication commits.
 from __future__ import annotations
 
 import json
+import logging
 import secrets
 from collections.abc import Callable, Mapping
 from datetime import datetime
@@ -30,6 +31,7 @@ from aweb_secrets.admission import Admission
 from aweb_secrets.broker_fence import PreparedBrokerCall
 from aweb_secrets.use_context import UseCommitments, note_dispatch_started, use_context
 
+_LOG = logging.getLogger(__name__)
 _HOOK = "post-secret-use-hook"
 _COMPLETED = frozenset(
     {
@@ -394,6 +396,16 @@ async def _activity(
 def mint_refusal_ref() -> str:
     """A fresh 128-bit audit correlation, with no caller data or lookup rights."""
     return "use_" + secrets.token_urlsafe(16)
+
+
+def log_unrecorded_refusal(tool: str, team_id: str, code: str) -> None:
+    """One value-free warning for a refusal the team's ledger does not record.
+
+    Fence refusals and configuration or context failures are answered without
+    a refused event (design: which refusals are audited); this line is their
+    operator trace, in the runtime's shape: tool, team and reason code only.
+    """
+    _LOG.warning("Refused %s for team %s: %s", tool, team_id, code)
 
 
 def catalogued_refusal(code: str) -> bool:

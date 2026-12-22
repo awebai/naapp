@@ -4,16 +4,18 @@ A runner releases one assignment at a time (runner protocol). Other members'
 runs queue while one runs, and members take turns at the queue.
 """
 
+import asyncio
 import json
 from dataclasses import replace
 
+import pytest
 from aweb_naapp.hooks.commitment import RequestBytes
 from aweb_naapp.runtime.authorization import Authorization
 
 from aweb_secrets import records
 from aweb_secrets.grant import GrantRecord
 from aweb_secrets.member_types import MemberSubmission
-from aweb_secrets.runner_protocol import canonical
+from aweb_secrets.runner_protocol import RunnerRefused, canonical
 from tests.run_world import RUN
 from tests.test_run_dispatch_service import report, setup
 from tests.test_use_approvals import REQUESTER, TEAM, _member
@@ -119,3 +121,75 @@ async def test_members_take_turns_at_a_runner(uses):
 
     wire = json.loads(claim.body)
     assert await requester_of(context, wire) == OTHER.did_aw
+
+
+async def dispatching_on_runner(context):
+    return await context.uses.world.db.fetch_value(
+        "SELECT count(*) FROM {{tables.run_contexts}} c JOIN {{tables.dispatches}} d"
+        " USING(dispatch_id) WHERE c.runner_id=$1 AND d.state='dispatching'",
+        context.runner.runner_id,
+    )
+
+
+async def held_claim(context):
+    """Start a claim that waits after opening its selected run's values."""
+    real_open, opened, resume = context.service._open, asyncio.Event(), asyncio.Event()
+
+    async def paused(original):
+        values = await real_open(original)
+        context.service._open = real_open
+        opened.set()
+        await resume.wait()
+        return values
+
+    context.service._open = paused
+    task = asyncio.create_task(context.service.claim(context.signed("/runner/v1/claim")))
+    async with asyncio.timeout(10):
+        await opened.wait()
+    return task, resume
+
+
+async def served_then_queued(context):
+    """The requester was served once on this runner and has one run queued."""
+    await grant_other_member(context)
+    assert (await submit(context, REQUESTER, "mine-0")).body["state"] == "admitted"
+    claim = await context.service.claim(context.signed("/runner/v1/claim"))
+    await finish(context, json.loads(claim.body))
+    assert (await submit(context, REQUESTER, "mine-1")).body["state"] == "admitted"
+
+
+async def test_a_claim_that_loses_a_race_replays_the_runners_released_assignment(uses):
+    context = await setup(uses)
+    await served_then_queued(context)
+    first, resume = await held_claim(context)  # selected mine-1, opening it
+    assert (await submit(context, OTHER, "other-1")).body["state"] == "admitted"
+    second = await context.service.claim(context.signed("/runner/v1/claim"))
+    released = json.loads(second.body)
+    assert await requester_of(context, released) == OTHER.did_aw
+
+    resume.set()
+    replayed = await first
+
+    assert await dispatching_on_runner(context) == 1
+    assert json.loads(replayed.body) == released
+
+
+async def test_a_claim_that_loses_a_race_to_an_unknown_outcome_is_refused(uses):
+    context = await setup(uses)
+    await served_then_queued(context)
+    first, resume = await held_claim(context)
+    assert (await submit(context, OTHER, "other-1")).body["state"] == "admitted"
+    await context.service.claim(context.signed("/runner/v1/claim"))
+    async with uses.world.db.transaction() as tx:
+        await tx.execute(
+            "UPDATE {{tables.dispatches}} SET sweep_after=clock_timestamp()-interval '1 second'"
+            " WHERE state='dispatching'"
+        )
+    assert await context.service.sweep() == 1
+
+    resume.set()
+    with pytest.raises(RunnerRefused) as refused:
+        await first
+
+    assert refused.value.code == "runner_reconciliation_required"
+    assert await dispatching_on_runner(context) == 0

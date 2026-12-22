@@ -434,8 +434,9 @@ Paths below abbreviate `naapp-lib/src/aweb_naapp/` as `aweb_naapp/` and
 
 ### S16. Tool surface for aw, MCP and the dashboard
 
-- **Status: In flight (aweb-acgh.18.18):** the manifest declares all nine tools;
-  six are served.
+- **Status: In flight (aweb-acgh.18.18):** the manifest declares the seven
+  served tools. `propose-change` and `activity` are not declared until they are
+  built (Juan, 22 Dec 2026): the manifest advertises no tool that answers 501.
 - **Scope:** §13: the nine tools with their contexts and scopes; no value tool
   in any context; the surface with read-only views, containment, `propose-change`
   forms and a `link_out` to the console. `aw` renders named and open requests
@@ -449,8 +450,8 @@ Paths below abbreviate `naapp-lib/src/aweb_naapp/` as `aweb_naapp/` and
   `naapp/secrets/docs/tool-surface.md`; the generic interpreter
   `cli/go/internal/appmanifest/interpret.go`.
 - **Review:** R+A, +D1.
-- **Open (aweb-acgh.18.18):** API routes for `propose-change`
-  (`POST /v1/changes`) and `activity` (`GET /v1/activity`). The API origin
+- **Open (aweb-acgh.18.18):** the `propose-change` (`POST /v1/changes`) and
+  `activity` (`GET /v1/activity`) tools, declared with their routes. The API origin
   serves `list`, `describe`, `request`, `run`, `status`, `cancel` and `contain`;
   the console serves activity on its own origin. `cancel` withdraws a request
   that awaits approval; withdrawing an admitted, unclaimed run is open with the
@@ -458,8 +459,8 @@ Paths below abbreviate `naapp-lib/src/aweb_naapp/` as `aweb_naapp/` and
   entry. The fixed-durable tool guidance;
   hosted and runner acceptance.
 - **Acceptance:** `aw secrets request` works for a named operation and an open
-  request with released `aw` plus X8; `propose-change` and `activity` are not
-  listed in an `agent` context; no tool accepts a value field.
+  request with released `aw` plus X8; `propose-change` and `activity`, once
+  declared, are not listed in an `agent` context; no tool accepts a value field.
 
 ### S17. Usage reporting
 

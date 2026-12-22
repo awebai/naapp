@@ -6,11 +6,12 @@ Tool exposure grants no permission: B1 checks the signed caller, installation,
 scope and context; secrets checks current principal/role grants. A direct
 team-auth test in this repository does not prove the gateway's transport.
 
-Agent contexts expose `list`, `describe`, `request`, `run`, `status`, `cancel`
-and `contain`. `propose-change` and `activity` are surface-only. There is no
-value read, write or export tool in any context. **Open (aweb-acgh.18.18):**
-`propose-change` and `activity` are declared in the manifest but answer 501
-`not_implemented`; see Composition.
+Agent and surface contexts expose `list`, `describe`, `request`, `run`,
+`status`, `cancel` and `contain`. There is no value read, write or export tool
+in any context. **Open (aweb-acgh.18.18):** `propose-change` and `activity`
+are not declared until they are built (Juan, 22 Dec 2026), so the manifest
+advertises no tool that answers 501; the owner console drafts changes and shows
+activity meanwhile.
 
 `cancel` withdraws the caller's own use or run, named by its `request_id`,
 while it still awaits approval: its approvals are revoked and the reply is
@@ -107,6 +108,5 @@ dependency: `metadata_router` (`list`, `describe`), `use_router` (`request`,
 built after startup and resolved when a request arrives; the catalog uses the
 service's installation fence. Root applies the runner-owned job migrations
 before serving; there is one CURRENT job registry. Every declared tool without
-a composed route gets the explicit 501 `not_implemented` handler.
-**Open (aweb-acgh.18.18):** `propose-change` and `activity` have no composed
-route.
+a composed route gets the explicit 501 `not_implemented` handler; the
+production root composes a route for every declared tool.

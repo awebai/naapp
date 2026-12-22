@@ -81,9 +81,9 @@ respectively. Hook resolution uses its dedicated purpose through the shared
 runtime resolver; an event or delivery key cannot substitute for it.
 A declared key without a file, an undeclared configured kid or an invalid key
 stops startup. Hook production still needs owner activation; declaring it grants
-no authority. Every tool requires team-auth. `propose-change` and `activity` are
-surface-only; the other seven tools serve agents and surfaces. Widening drafts
-still require the console passkey confirmation, and no tool accepts a value.
+no authority. Every tool requires team-auth, and all seven serve agents and
+surfaces. Widening drafts are made and confirmed with a passkey on the console,
+and no tool accepts a value.
 
 A reachable self-hosted deployment must set its own stable `SECRETS_APP_ID` and
 origin. The hosted identity `secrets` is valid only at its hosted origin or a

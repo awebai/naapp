@@ -253,10 +253,13 @@ process reports instead a body with exactly one field:
 
 It carries none of the six fields: there is no exit status and no output. The
 runner sends it only when it can prove no process was created: the refusal came
-from its local pin, parameter, file or credential checks, from an assignment
-that expired before start, or from a failed process creation. A failure once a
-process may exist is never reported this way; it stays an accepted assignment
-without a report, and §11's timeout and reconciliation resolve it. The runner
+from its local pin, parameter, file or credential checks, or from an assignment
+that expired before it asked for a process. A failed process creation is not
+proof, since the job may already have been executed when it is reported. Such a
+failure, and any other once a process may exist, is never reported this way; it
+stays an accepted assignment without a report, and §11's timeout and
+reconciliation resolve it. The service refuses the body with
+`400 runner_result_invalid` for a dispatch whose `started` it has recorded. The runner
 keeps its finer local cause for its operator and reports `runner_unavailable`
 for any cause the list does not name. A body that mixes this field with result
 fields, or names another code, is `400 runner_result_invalid`. A runner that

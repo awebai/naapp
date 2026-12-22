@@ -1451,6 +1451,12 @@ class RunDispatch:
         A dispatch already swept or settled keeps its state and takes the
         report as late evidence. The released credential's pins go either way.
         """
+        if await tx.fetch_value(
+            "SELECT started_at IS NOT NULL FROM {{tables.run_deliveries}} WHERE dispatch_id=$1",
+            original.dispatch_id,
+        ):
+            # The runner already said a process exists; it cannot now deny it.
+            raise RunnerRefused("runner_result_invalid")
         receipt = {
             **tool_results.refused(code, request_id=original.request_id),
             "request_ref": original.intent_id,

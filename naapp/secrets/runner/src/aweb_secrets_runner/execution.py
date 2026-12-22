@@ -247,7 +247,8 @@ async def _execute_prepared(
         await _stop(process, child)
         raise
     except (OSError, ValueError):
-        raise RefusedBeforeStart("job_start_failed") from None
+        # Not provably before start: the loop can fail after it exec'd the job.
+        raise Refused("job_start_failed") from None
     observer = asyncio.create_task(_started(started, process.get_pid())) if started else None
     timed_out = False
     try:

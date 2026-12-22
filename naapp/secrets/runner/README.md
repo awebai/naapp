@@ -281,15 +281,21 @@ and alert on repeated refusals. A restart never makes an uncertain assignment sa
 to run again. `runner_unavailable` is retried internally with bounded backoff;
 other refusals stop the worker, with one exception.
 
-A job refused after its assignment was accepted and before any process was
-created does not stop the worker. It prints `<dispatch> refused before start:
-<code>`, reports the refusal and goes on; the member sees that run refused and
-nothing needs reconciling. The codes are those of the local pin, parameter,
-file and credential checks (`job_not_allowed`, `params_invalid`,
-`credential_invalid`, `config_changed`, `file_pin_mismatch`, `path_permissions`,
-`runner_runtime_unavailable`), `assignment_expired` when the assignment ran out
-during those checks, and `job_start_failed`. Repair the cause as the table says
-for the same code; every later run of that job is refused until you do.
+A job refused after its assignment was accepted and provably before any
+process was created does not stop the worker. It prints `<dispatch> refused
+before start: <code>`, reports the refusal and goes on; the member sees that
+run refused and nothing needs reconciling. For any job this covers
+`job_not_allowed` and `params_invalid` from the local pin and parameter checks.
+For an exec job it also covers the local file and credential checks
+(`credential_invalid`, `config_changed`, `file_pin_mismatch`,
+`path_permissions`, `runner_runtime_unavailable`) and `assignment_expired` when
+the assignment ran out during them. Repair the cause as the table says for the
+same code; every later run of that job is refused until you do.
+
+Everything else still stops the worker and leaves the attempt to reconcile:
+`job_start_failed`, and for an OCI job every refusal after those first two
+checks, including `config_changed`, `runner_runtime_unavailable` and
+`assignment_expired`.
 
 | Exit / code | Operator action |
 | --- | --- |
@@ -301,11 +307,12 @@ for the same code; every later run of that job is refused until you do.
 | `1` / `runner_busy` | Check the existing worker/workspace owner. Do not delete identity, lock or journal state. |
 | `1` / `runtime_config_invalid`, `config_changed`, `file_pin_mismatch`, `oci_state_invalid`, `oci_image_invalid`, `oci_environment_unsupported`, `runner_runtime_unavailable` | Repair the operator-provisioned paths, permissions, memory storage or approved pins, then rerun `doctor`. Never inject runtime defaults or silently rewrite a job pin. |
 | `1` / `runner_unknown`, `runner_unregistered` | Check owner-side runner status. Registration/rotation needs the owner-issued code and the documented identity procedure. |
-| `1` / `assignment_expired` | The assignment expired before it was accepted: check the runner's clock, and reconcile that attempt before retrying new work. No exit report was fabricated. |
-| printed, no exit / `params_invalid`, `credential_invalid`, `job_not_allowed`, `job_start_failed` | Check the attempted job, its local pin and the runtime. The run was reported refused; there is nothing to reconcile. |
+| `1` / `assignment_expired` | The assignment expired before it was accepted, or while an OCI job was prepared: check the runner's clock, and reconcile that attempt before retrying new work. No exit report was fabricated. |
+| printed, no exit / `params_invalid`, `job_not_allowed`, and for an exec job `credential_invalid` | Check the attempted job and its local pin. The run was reported refused; there is nothing to reconcile. |
+| `1` / `credential_invalid` for an OCI job | Check the original attempted job and local pin; reconcile that attempt before retrying new work. No exit report was fabricated. |
 | `1` / `state_permissions`, `journal_unavailable`, `journal_version_unsupported`, `identity_unavailable` | Restore the same UID, private state access and compatible runner installation. Preserve the journal and identity; do not reset or relabel them. |
 | `1` / `assignment_invalid`, `assignment_binding_mismatch`, `assignment_wrong_runner`, `runner_response_invalid` | Check the pinned service and original request with the service operator. Do not weaken verification or log the body. |
-| `1` / `job_cleanup_failed`, `oci_prepare_failed`, `oci_execution_failed`, `oci_supervisor_failed` | Establish that the original local processes stopped, repair the runtime and reconcile the original attempt before new work. |
+| `1` / `job_start_failed`, `job_cleanup_failed`, `oci_prepare_failed`, `oci_execution_failed`, `oci_supervisor_failed` | Establish that the original local processes stopped, repair the runtime and reconcile the original attempt before new work. |
 | `1` / `runner_dispatch_unknown`, `runner_result_conflict` while flushing | Preserve the pending bytes and original dispatch for service-side reconciliation. Reports flush before claims, so this refusal blocks new work. There is no discard command; do not hand-edit SQLite or mark an unacknowledged result as acknowledged. |
 | `1` / another fixed refusal | Investigate the printed code against the original command/dispatch; preserve state and avoid a rapid restart loop. |
 

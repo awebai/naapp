@@ -602,6 +602,31 @@ async def test_a_refusal_before_start_settles_the_run_and_frees_the_runner(uses)
     assert (await context.service.claim(context.signed("/runner/v1/claim"))).status == 204
 
 
+async def test_a_refusal_before_start_contradicting_a_reported_start_is_refused(uses):
+    context = await setup(uses)
+    _, _, wire = await context.assigned()
+    dispatch_ref = wire["assignment"]["dispatch_id"]
+    target = f"/runner/v1/dispatches/{dispatch_ref}"
+    assert (
+        await context.service.started(dispatch_ref, context.signed(target + "/started"))
+    ).status == 204
+    before = await envelopes(uses.world.db)
+    with pytest.raises(RunnerRefused) as refused:
+        await context.service.result(
+            dispatch_ref, context.signed(target + "/result", REFUSED_BEFORE_START)
+        )
+    assert refused.value.code == "runner_result_invalid"
+    db = uses.world.db
+    assert await db.fetch_value("SELECT state FROM {{tables.dispatches}}") == "dispatching"
+    assert await db.fetch_value("SELECT report_sha256 FROM {{tables.run_deliveries}}") is None
+    assert await envelopes(db) == before
+    # The real exit is still accepted afterwards.
+    assert (
+        await context.service.result(dispatch_ref, context.signed(target + "/result", report()))
+    ).status == 204
+    assert await db.fetch_value("SELECT state FROM {{tables.dispatches}}") == "completed"
+
+
 async def test_a_late_refusal_before_start_does_not_settle_an_unknown_outcome(uses):
     context = await setup(uses)
     _, _, wire = await context.assigned()

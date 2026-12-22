@@ -566,6 +566,91 @@ async def test_late_result_records_once_without_overwriting_unknown_winner(uses)
     ]
 
 
+REFUSED_BEFORE_START = canonical({"refused_before_start": "params_invalid"})
+
+
+def use_actions(events):
+    return [e["payload"]["action"] for e in events if e["hook"] == "post-secret-use-hook"]
+
+
+async def test_a_refusal_before_start_settles_the_run_and_frees_the_runner(uses):
+    context = await setup(uses)
+    _, _, wire = await context.assigned()
+    dispatch_ref = wire["assignment"]["dispatch_id"]
+    target = f"/runner/v1/dispatches/{dispatch_ref}/result"
+    db = uses.world.db
+    assert await db.fetch_value("SELECT count(*) FROM {{tables.run_redaction_pins}}") > 0
+    for _ in range(2):
+        reply = await context.service.result(
+            dispatch_ref, context.signed(target, REFUSED_BEFORE_START)
+        )
+        assert reply.status == 204
+    assert await db.fetch_value("SELECT state FROM {{tables.dispatches}}") == "refused"
+    assert await db.fetch_value("SELECT count(*) FROM {{tables.run_redaction_pins}}") == 0
+    events = await envelopes(db)
+    assert use_actions(events)[-1] == "refused"
+    assert [
+        e["payload"]["refusal_code"] for e in events if e["payload"].get("action") == "refused"
+    ] == ["params_invalid"]
+    # The first report stands: the runner cannot now claim the job ran.
+    with pytest.raises(RunnerRefused) as conflict:
+        await context.service.result(dispatch_ref, context.signed(target, report()))
+    assert conflict.value.code == "runner_result_conflict"
+    assert await db.fetch_value("SELECT state FROM {{tables.dispatches}}") == "refused"
+    assert await envelopes(db) == events
+    # Nothing is left to reconcile: the runner is idle, not blocked.
+    assert (await context.service.claim(context.signed("/runner/v1/claim"))).status == 204
+
+
+async def test_a_refusal_before_start_contradicting_a_reported_start_is_refused(uses):
+    context = await setup(uses)
+    _, _, wire = await context.assigned()
+    dispatch_ref = wire["assignment"]["dispatch_id"]
+    target = f"/runner/v1/dispatches/{dispatch_ref}"
+    assert (
+        await context.service.started(dispatch_ref, context.signed(target + "/started"))
+    ).status == 204
+    before = await envelopes(uses.world.db)
+    with pytest.raises(RunnerRefused) as refused:
+        await context.service.result(
+            dispatch_ref, context.signed(target + "/result", REFUSED_BEFORE_START)
+        )
+    assert refused.value.code == "runner_result_invalid"
+    db = uses.world.db
+    assert await db.fetch_value("SELECT state FROM {{tables.dispatches}}") == "dispatching"
+    assert await db.fetch_value("SELECT report_sha256 FROM {{tables.run_deliveries}}") is None
+    assert await envelopes(db) == before
+    # The real exit is still accepted afterwards.
+    assert (
+        await context.service.result(dispatch_ref, context.signed(target + "/result", report()))
+    ).status == 204
+    assert await db.fetch_value("SELECT state FROM {{tables.dispatches}}") == "completed"
+
+
+async def test_a_late_refusal_before_start_does_not_settle_an_unknown_outcome(uses):
+    context = await setup(uses)
+    _, _, wire = await context.assigned()
+    dispatch_ref = wire["assignment"]["dispatch_id"]
+    async with uses.world.db.transaction() as tx:
+        await tx.execute(
+            "UPDATE {{tables.dispatches}} SET sweep_after=clock_timestamp()-interval '1 second'"
+        )
+    assert await context.service.sweep() == 1
+    reply = await context.service.result(
+        dispatch_ref,
+        context.signed(f"/runner/v1/dispatches/{dispatch_ref}/result", REFUSED_BEFORE_START),
+    )
+    assert reply.status == 204
+    row = await uses.world.db.fetch_one(
+        "SELECT state,jsonb_array_length(late_results) AS count FROM {{tables.dispatches}}"
+    )
+    assert row["state"] == "outcome_unknown" and row["count"] == 1
+    assert "refused" not in use_actions(await envelopes(uses.world.db))
+    with pytest.raises(RunnerRefused) as blocked:
+        await context.service.claim(context.signed("/runner/v1/claim"))
+    assert blocked.value.code == "runner_reconciliation_required"
+
+
 async def test_two_distinct_slots_wait_for_all_approvals_and_release_in_original_order(uses):
     import secrets
 

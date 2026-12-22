@@ -53,7 +53,14 @@ async def test_http_body_vectors(uses, case):
         assert state is None
         return
 
-    assert state == ("completed" if endpoint == "result" and accepted else "dispatching")
+    settled = expected.get("state", "completed")
+    assert state == (settled if endpoint == "result" and accepted else "dispatching")
+    refusals = await db.fetch_all(
+        "SELECT payload FROM {{tables.broker_use_events}} WHERE action='refused'"
+    )
+    assert [json.loads(row["payload"])["refusal_code"] for row in refusals] == (
+        [expected["refusal_code"]] if "refusal_code" in expected else []
+    )
     delivery = await db.fetch_one("SELECT started_at, report_sha256 FROM {{tables.run_deliveries}}")
     assert (delivery["started_at"] is not None) == (endpoint == "started" and accepted)
     assert delivery["report_sha256"] == (digest if endpoint == "result" and accepted else None)

@@ -23,9 +23,9 @@
       "/manifests/v3.json": "44c7f52c59258cc45ddb920e27f9679c45f480a2b9bb3f7fe762e53d610a9216"
     },
     "tasks": {
-      "/.well-known/aweb-app-versions.json": "1ca0721012014b2e62e70487e3fd6ada19f3b2166b1617f96d21456e76ea1273",
-      "/aweb-app.json": "190fbbf724dd6f0da6930967efb3dc9a11aa6114fa6643a265d0caad3eac2bd1",
-      "/manifests/v2.json": "190fbbf724dd6f0da6930967efb3dc9a11aa6114fa6643a265d0caad3eac2bd1"
+      "/.well-known/aweb-app-versions.json": "69137c084dd78da0a7767176a35c36953bed5693d14ffc7fe0cde3ff22f768c1",
+      "/aweb-app.json": "0bd99212bd34abce1d317867ddc22999d35c27a9c169fafe119590ac6788d125",
+      "/manifests/v2.json": "0bd99212bd34abce1d317867ddc22999d35c27a9c169fafe119590ac6788d125"
     }
   },
   "recorded_from": "folio: aweb d8ee9ed31ad275da7cab3a3cade0006e06587f02, in its own aweb environment; library: naapp, after its manifest declared the grant-read key (every installation re-pins); logs: naapp 2726d99c7, after its v3 manifest gained the session action; secrets: naapp, after its manifest stopped advertising propose-change and activity (every installation re-pins); tasks: naapp, after its app.version became 0.1.1 (every installation re-pins)"

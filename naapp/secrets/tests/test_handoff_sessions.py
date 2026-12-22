@@ -275,7 +275,6 @@ async def journey(world, request, human_member_cache_seconds) -> AsyncIterator[J
             passkeys=original.passkeys,
             directory=original.directory,
             fence=original.fence,
-            verifier=original.verifier,
             installation=original.installation,
             credential_audit=original.credential_audit,
             member=partial(

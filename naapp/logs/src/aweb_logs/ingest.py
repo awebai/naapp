@@ -36,8 +36,12 @@ from aweb_naapp.runtime.hook_resolver import (
     HookTeamServerNotAllowed,
     OwnHookBinding,
 )
-from aweb_naapp.runtime.manifest_hooks import bounded_body
-from aweb_naapp.runtime.team_auth import CachedTeamFacts, raw_request_target, refusal_code
+from aweb_naapp.runtime.team_auth import (
+    CachedTeamFacts,
+    bounded_body,
+    raw_request_target,
+    refusal_code,
+)
 from awid.log import canonical_server_origin
 from awid.team_certificate import decode_team_certificate
 from fastapi import HTTPException, Request

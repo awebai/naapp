@@ -78,6 +78,9 @@ logger = logging.getLogger(__name__)
 TEAM_AUTH_ENVELOPE_V2 = 2
 # The envelope contract allows at most five minutes; a larger configured window is clamped.
 MAX_TIMESTAMP_SKEW_SECONDS = 300
+# A signed tool request body is read up to this bound before its signature
+# is checked (NaappSettings.team_auth_max_request_bytes).
+DEFAULT_MAX_BODY_BYTES = 8 << 20
 # AWID team facts are reused for at most a minute; a longer configured TTL is clamped.
 MAX_TEAM_FACTS_TTL_SECONDS = 60
 _B64URL_NO_PADDING = re.compile(r"^[A-Za-z0-9_-]+$")
@@ -789,6 +792,21 @@ async def require_active_certificate(
     return facts
 
 
+async def bounded_body(request: Request, maximum: int) -> None:
+    """Consume at most the configured bound, leaving Starlette's body cache.
+
+    An early/oversize/disconnected request has no complete body and therefore
+    no attributable event. Never drain it to make it attributable.
+    """
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > maximum:
+            raise HTTPException(status_code=413, detail={"code": "request_too_large"})
+        body.extend(chunk)
+    # Request.body() and later parameter parsing use this same immutable body.
+    request._body = bytes(body)
+
+
 async def authenticate_request(
     request: Request,
     *,
@@ -798,10 +816,12 @@ async def authenticate_request(
     did_aw_profile: DidAwProfile = DidAwProfile.REQUIRE,
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
     standing: MemberStanding | None = None,
+    max_body_bytes: int = DEFAULT_MAX_BODY_BYTES,
 ) -> Principal:
     """The member who signed ``request``. Past the standing cutover
     (``standing``), only a member whose registry statement its applied feed
-    admits."""
+    admits. The body is read only up to ``max_body_bytes``, before any
+    signature is checked: a larger one is refused with 413."""
     auth_header = request.headers.get("Authorization") or request.headers.get("authorization") or ""
     if not auth_header:
         raise refusal(401, "authorization_missing", "The Authorization header is required")
@@ -830,6 +850,7 @@ async def authenticate_request(
         # Checked here, like the other required headers, so the verifier's
         # untyped error never has to be read for it.
         raise refusal(401, "signed_payload_missing", "X-AWEB-Signed-Payload is required")
+    await bounded_body(request, max_body_bytes)
     body = await request.body()
     request.state.cached_body = body
     request.state.body_sha256 = hashlib.sha256(body).hexdigest()

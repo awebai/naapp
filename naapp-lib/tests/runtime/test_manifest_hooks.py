@@ -20,7 +20,7 @@ from aweb_naapp.hooks.envelope import verify
 from aweb_naapp.runtime.authorization import Authorization, Grant
 from aweb_naapp.runtime.clock import seconds_to_ns
 from aweb_naapp.runtime.hook_resolver import HookResolutionUnavailable
-from aweb_naapp.runtime.manifest_hooks import bounded_body
+from aweb_naapp.runtime.team_auth import bounded_body
 from tests.hooks.test_producer import TEAM
 from tests.runtime.test_hook_production import INSTALLATION, MANIFEST_HOOK, runtime
 from tests.runtime.test_served_manifest import HOSTED_ORIGIN, _key_file

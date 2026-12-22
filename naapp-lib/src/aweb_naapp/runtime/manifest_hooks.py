@@ -30,21 +30,6 @@ class ManifestEvidence:
     trace_id: str | None
 
 
-async def bounded_body(request: Request, maximum: int) -> None:
-    """Consume at most the configured bound, leaving Starlette's body cache.
-
-    An early/oversize/disconnected request has no complete body and therefore
-    no attributable event. Never drain it to make it attributable.
-    """
-    body = bytearray()
-    async for chunk in request.stream():
-        if len(body) + len(chunk) > maximum:
-            raise HTTPException(status_code=413, detail={"code": "request_too_large"})
-        body.extend(chunk)
-    # Request.body() and later parameter parsing use this same immutable body.
-    request._body = bytes(body)
-
-
 def prepare(
     request: Request,
     *,

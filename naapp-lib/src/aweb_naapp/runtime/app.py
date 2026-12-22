@@ -111,7 +111,7 @@ from aweb_naapp.runtime.installation import (
     InstallationPermit,
     InstallationRefused,
 )
-from aweb_naapp.runtime.manifest_hooks import ManifestEvidence, bounded_body, prepare
+from aweb_naapp.runtime.manifest_hooks import ManifestEvidence, prepare
 from aweb_naapp.runtime.member_standing import MemberStanding, standing_required
 from aweb_naapp.runtime.operator_egress import OperatorEgress
 from aweb_naapp.runtime.principal_status import (
@@ -125,6 +125,7 @@ from aweb_naapp.runtime.team_auth import (
     MembershipProof,
     Principal,
     authenticate_request,
+    bounded_body,
     record_observed_principal,
 )
 from aweb_naapp.runtime.team_grants import AppIdentity, TeamGrantSource
@@ -733,6 +734,7 @@ class NaappRuntime:
             timestamp_skew_seconds=self.settings.timestamp_skew_seconds,
             did_aw_profile=self.settings.did_aw_profile,
             standing=self._member_standing,
+            max_body_bytes=self.settings.team_auth_max_request_bytes,
         )
 
     def member_standing(self) -> MemberStanding | None:

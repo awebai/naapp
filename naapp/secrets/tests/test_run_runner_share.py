@@ -193,3 +193,53 @@ async def test_a_claim_that_loses_a_race_to_an_unknown_outcome_is_refused(uses):
 
     assert refused.value.code == "runner_reconciliation_required"
     assert await dispatching_on_runner(context) == 0
+
+
+async def an_older_generations_run(context, *, unknown):
+    """A run released before the installation moved to a newer generation."""
+    assert (await submit(context, REQUESTER, "mine-0")).body["state"] == "admitted"
+    await context.service.claim(context.signed("/runner/v1/claim"))
+    if unknown:
+        async with context.uses.world.db.transaction() as tx:
+            await tx.execute(
+                "UPDATE {{tables.dispatches}} SET sweep_after=clock_timestamp()-interval '1 second'"
+            )
+        assert await context.service.sweep() == 1
+    context.arguments["fence"].grants.generation += 1
+    context.uses = replace(
+        context.uses,
+        grant=replace(context.uses.grant, generation=context.uses.grant.generation + 1),
+    )
+    await grant_other_member(context)
+    assert (await submit(context, OTHER, "other-1")).body["state"] == "admitted"
+
+
+def counted_opens(context):
+    real_open, opens = context.service._open, []
+
+    async def counting(original):
+        opens.append(original.dispatch_id)
+        return await real_open(original)
+
+    context.service._open = counting
+    return opens
+
+
+@pytest.mark.parametrize(
+    ("unknown", "code", "dispatching"),
+    [(True, "runner_reconciliation_required", 0), (False, "runner_dispatch_state_conflict", 1)],
+)
+async def test_a_runner_held_by_an_older_generations_run_refuses_the_claim(
+    uses, unknown, code, dispatching
+):
+    context = await setup(uses)
+    await an_older_generations_run(context, unknown=unknown)
+    opens = counted_opens(context)
+
+    with pytest.raises(RunnerRefused) as refused:
+        async with asyncio.timeout(5):
+            await context.service.claim(context.signed("/runner/v1/claim"))
+
+    assert refused.value.code == code
+    assert len(opens) <= 1
+    assert await dispatching_on_runner(context) == dispatching

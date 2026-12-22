@@ -34,11 +34,9 @@
     "app-grant-status-v1.json",
     "app-request-credential-v1.json",
     "hook-resolution-v1.json",
+    "page-format-v1.json",
+    "secrets-runner-http-v1.json",
     "task-answer-v1.json"
   ],
-  "rev": "2417f3eceb4e1a106a948e299fb8539cb7500197",
-  "unruled": [
-    "page-format-v1.json",
-    "secrets-runner-http-v1.json"
-  ]
+  "rev": "14d887f31047953a16704db12e73ad56741d13bd"
 }

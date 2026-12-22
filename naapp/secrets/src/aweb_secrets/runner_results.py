@@ -21,9 +21,37 @@ _SAFE_INTEGER = 2**53 - 1
 _FIELDS = {"exit_code", "stdout", "stderr", "truncated", "result_withheld", "redaction_count"}
 
 
+# What a runner may state when it accepted an assignment and started nothing.
+# Its own finer local cause stays on the runner, for its operator.
+REFUSED_BEFORE_START = "refused_before_start"
+REFUSALS_BEFORE_START = frozenset({"job_not_allowed", "params_invalid", "runner_unavailable"})
+
+
 class RunnerResultInvalid(ValueError):
     def __init__(self) -> None:
         super().__init__("runner_result_invalid")
+
+
+def refusal_before_start(raw: bytes) -> str | None:
+    """The refusal code of a report that says no process was started, else None.
+
+    Such a report has that one field and nothing else: no exit status and no
+    output exist to report. Any other body is the six-field result.
+    """
+    try:
+        report = parse_request_json(raw)
+    except (RequestNotCanonical, ValueError, TypeError, RecursionError):
+        return None
+    if not isinstance(report, dict) or REFUSED_BEFORE_START not in report:
+        return None
+    code = report[REFUSED_BEFORE_START]
+    if (
+        set(report) != {REFUSED_BEFORE_START}
+        or not isinstance(code, str)
+        or code not in REFUSALS_BEFORE_START
+    ):
+        raise RunnerResultInvalid()
+    return code
 
 
 @dataclass(frozen=True, repr=False)

@@ -2,10 +2,11 @@
 
 import asyncio
 import signal
+import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
-from .errors import Refused
+from .errors import Refused, RefusedBeforeStart
 from .execution import execute
 from .http import RunnerHTTP
 from .jobs import CredentialInput, RunnerConfig
@@ -14,6 +15,9 @@ from .oci_prepare import RuncPreparation
 from .oci_recovery import recover
 from .protocol import canonical, timestamp, verify_assignment
 from .state import Identity, IdentityStore
+
+# The refusal the service records. The local cause is the operator's to read.
+_REPORTED = {"job_not_allowed": "job_not_allowed", "params_invalid": "params_invalid"}
 
 
 class Worker:
@@ -47,9 +51,11 @@ class Worker:
         """Flush reports, claim once, execute once, then durably report.
 
         Failure retains pending bytes for the next attempt/restart. An accepted
-        assignment whose execution failed or was interrupted stays accepted:
-        never fabricate an exit report, re-open, or run it again. The service's
-        existing timeout/reconciliation path resolves that uncertainty.
+        assignment refused before any process existed is reported as refused,
+        and the worker goes on. One whose execution failed or was interrupted
+        stays accepted: never fabricate an exit report, re-open, or run it
+        again. The service's timeout/reconciliation path resolves that
+        uncertainty.
         """
         await self._flush()
         raw = await self._client.claim()
@@ -76,17 +82,21 @@ class Worker:
         async def started(pid: int) -> None:
             await self._client.started(dispatch_id)
 
-        report = await execute(
-            self._config,
-            job_id=assignment["job_id"],
-            digest=assignment["job_digest"],
-            runner_id=self._runner_id,
-            params=document["params"],
-            credentials=credentials,
-            expires_at=timestamp(assignment["expires_at"]).timestamp(),
-            started=started,
-            runtime=self._runtime,
-        )
+        try:
+            report = await execute(
+                self._config,
+                job_id=assignment["job_id"],
+                digest=assignment["job_digest"],
+                runner_id=self._runner_id,
+                params=document["params"],
+                credentials=credentials,
+                expires_at=timestamp(assignment["expires_at"]).timestamp(),
+                started=started,
+                runtime=self._runtime,
+            )
+        except RefusedBeforeStart as refused:
+            print(f"{dispatch_id} refused before start: {refused.code}", file=sys.stderr)
+            report = {"refused_before_start": _REPORTED.get(refused.code, "runner_unavailable")}
         # Only sanitized output is durable. Canonicalize exactly once, before
         # the first send; subsequent attempts use the saved bytes unchanged.
         self._journal.save_result(dispatch_id, canonical(report))

@@ -396,6 +396,15 @@ def mint_refusal_ref() -> str:
     return "use_" + secrets.token_urlsafe(16)
 
 
+def catalogued_refusal(code: str) -> bool:
+    """Whether a refused event may carry ``code``.
+
+    A refusal is recorded only with a code in the catalogue's refusal_code
+    enum; any other is answered and never handed to the recorder.
+    """
+    return packaged_catalog().hooks[_HOOK].fields["refusal_code"].accepts(code)
+
+
 async def record_use_refusal(
     tx: TransactionManager,
     *,

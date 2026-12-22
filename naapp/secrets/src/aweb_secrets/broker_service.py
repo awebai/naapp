@@ -697,8 +697,9 @@ class BrokerRequests:
                     )
                 )
             if refused is not None:
-                # Configuration/context failures have no catalog refusal code.
-                if refused.code != "release_context_unavailable":
+                # Configuration/context failures and an expired request id
+                # have no catalog refusal code: answered, never recorded.
+                if refused.code not in {"release_context_unavailable", "idempotency_expired"}:
                     # Resolve only the authenticated original association after
                     # the failed savepoint has unwound. Never hash/echo the
                     # caller's request ID into the public signed reference.

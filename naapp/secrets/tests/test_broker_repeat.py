@@ -191,7 +191,9 @@ async def repeated(service, *, within=10.0) -> int:
 async def states(db):
     return {
         str(row["dispatch_id"]): (row["state"], row["continues"])
-        for row in await db.fetch_all("SELECT dispatch_id,state,continues FROM {{tables.dispatches}}")
+        for row in await db.fetch_all(
+            "SELECT dispatch_id,state,continues FROM {{tables.dispatches}}"
+        )
     }
 
 
@@ -337,9 +339,9 @@ async def test_a_repeat_that_became_impossible_is_not_sent_and_erases(
 
             assert len(route.keys) == 1
             assert await states(db) == {original: ("outcome_unknown", None)}
-            assert [r.getMessage() for r in caplog.records if "Refused repeat" in r.getMessage()] == [
-                f"Refused repeat for team {TEAM}: {code}"
-            ]
+            assert [
+                r.getMessage() for r in caplog.records if "Refused repeat" in r.getMessage()
+            ] == [f"Refused repeat for team {TEAM}: {code}"]
         finally:
             route.release.set()
 
@@ -420,9 +422,7 @@ async def test_an_owner_settlement_before_the_repeat_erases_and_wins(db, fence, 
             route.release.set()
 
 
-async def test_past_the_ceiling_nothing_is_repeated_and_the_request_is_erased(
-    db, fence, tmp_path
-):
+async def test_past_the_ceiling_nothing_is_repeated_and_the_request_is_erased(db, fence, tmp_path):
     async with running_upstream(tmp_path) as upstream:
         route = Upstream(upstream)
         try:

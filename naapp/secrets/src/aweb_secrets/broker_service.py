@@ -293,13 +293,47 @@ class _RepeatFence:
     ) -> None:
         self.service, self.broker, self.view = service, broker, view
         self._tx: TransactionManager | None = None
+        self._approval: PreparedDispatch | None = None
+        admission = broker.admission
+        self.authority = (
+            service._approval_authority(broker.principal, admission)
+            if admission.approval_required and service._approval_authority is not None
+            else None
+        )
 
     async def prepare(self, tx: TransactionManager) -> None:
         if self._tx is tx:
             return  # S3 repeats preparation; never take app locks after S3.
-        scope = self.broker.admission.installation
-        await self.service._fence.for_installation(scope).prepare(tx)
+        admission, original = self.broker.admission, self.broker.original_dispatch_id
+        await self.service._fence.for_installation(admission.installation).prepare(tx)
+        approvals = None
+        if admission.approval_required:
+            if self.authority is None or self.service._use_audit is None:
+                raise UseAuditUnavailable()
+            consumed = await self.service._use_audit.dispatch_approvals(tx, original)
+            if len(consumed) != 1:
+                raise UseAuditUnavailable()
+            await self.authority.prepare(tx, consumed)
         await self.broker.prepare(tx)
+        if admission.approval_required:
+            approvals, _ = self.service._approval_services()
+            link = await tx.fetch_one(
+                "SELECT approval_id,request FROM {{tables.use_approvals}} WHERE intent_id=$1"
+                " AND dispatch_id=$2",
+                admission.intent_id,
+                original,
+            )
+            if link is None:
+                raise AdmissionRefused("release_context_unavailable", 503)
+            # The same consumed approval, checked exactly at outcome_unknown:
+            # the repeat obtains no fresh approval and rearms nothing (§11.4).
+            self._approval = await approvals.prepare_continuation(
+                tx,
+                link["approval_id"],
+                json.loads(link["request"]),
+                str(original),
+                authority=self.authority,
+            )
         self._tx = tx
 
     async def check(self, tx: TransactionManager, dispatch: Dispatch) -> None:
@@ -316,6 +350,9 @@ class _RepeatFence:
             view=self.view,
             max_backlog_age=self.service._max_backlog_age,
         )
+        if self._approval is not None:
+            approvals, _ = self.service._approval_services()
+            await approvals.check_dispatch(tx, self._approval)
         await self.broker.check(tx, dispatch)
 
 
@@ -1266,8 +1303,6 @@ class BrokerRequests:
         )
         if intent is None or actor is None:
             raise _RepeatImpossible("release_context_unavailable")
-        if intent["approval_required"]:
-            raise _RepeatImpossible("approval_required")
         try:
             # The recorded member's certificate and signing team key, never
             # current state (§11.4: rotated, revoked or removed refuses).
@@ -1387,6 +1422,9 @@ class BrokerRequests:
             if refused.status == 503:
                 raise _RepeatDeferred(refused.code) from None
             raise _RepeatImpossible(refused.code) from None
+        except ApprovalRefused as refused:
+            # The original approval no longer covers the repeat; it never will.
+            raise _RepeatImpossible(f"approval_{refused.reason.value}") from None
         settlement = self._settle_repeat(use, current.attempts, state, reply, audit)
         if state is State.COMPLETED:
             completing = asyncio.create_task(settlement)
@@ -1404,7 +1442,7 @@ class BrokerRequests:
     async def _settle_repeat(
         self,
         use: _PreparedUse,
-        attempt: int,
+        attempt_no: int,
         state: State,
         reply: ToolReply,
         audit: Mapping[str, Any] | None,
@@ -1416,19 +1454,52 @@ class BrokerRequests:
         reconciled_completed, any other definite status reconciled_failed.
         Not sent, refused or uncertain leaves the original for the owner.
         """
-        async with self._db.transaction() as tx:
-            approval = await self._lock_outcome(tx, use.dispatch_id)
-            committed = await self._settle_locked(
-                tx, use.dispatch_id, state, reply, audit, approval, expected_attempt=attempt
+        settled = None
+        if state is State.COMPLETED and audit is not None:
+            settled = (
+                State.RECONCILED_COMPLETED
+                if 200 <= int(audit["upstream_status_code"]) < 300
+                else State.RECONCILED_FAILED
             )
-            if committed and state is State.COMPLETED and audit is not None:
-                settled = (
-                    State.RECONCILED_COMPLETED
-                    if 200 <= int(audit["upstream_status_code"]) < 300
-                    else State.RECONCILED_FAILED
-                )
-                await self._machine(None).resolve_original(
-                    tx, use.dispatch_id, settled, durable_broker_receipt(reply, audit)
+        async with self._db.transaction() as tx:
+            # The original's approval is locked first, as for any settlement.
+            approval = await self._lock_outcome(tx, use.dispatch_id)
+            original = await original_of(tx, use.dispatch_id)
+            try:
+                async with tx.transaction() as attempt:
+                    if approval is not None and settled is not None:
+                        # As owner settlement does: the consumed approval's
+                        # outcome is reconciled, never rearmed.
+                        approvals, _ = self._approval_services()
+                        await approvals.reconcile(
+                            approval.approval_id,
+                            str(original),
+                            DispatchOutcome(settled.value),
+                            reconciled_by="secrets",
+                            tx=attempt,
+                        )
+                    # The approval's own outcome stays the original's; the
+                    # continuation records only its S3 outcome.
+                    committed = await self._settle_locked(
+                        attempt,
+                        use.dispatch_id,
+                        state,
+                        reply,
+                        audit,
+                        None,
+                        expected_attempt=attempt_no,
+                    )
+                    if not committed:
+                        raise _OutcomeMoved()
+                    if settled is not None:
+                        await self._machine(None).resolve_original(
+                            attempt, use.dispatch_id, settled, durable_broker_receipt(reply, audit)
+                        )
+            except (_OutcomeMoved, ApprovalRefused):
+                # The sweep or the owner got there first: keep this response as
+                # the continuation's evidence only.
+                await self._settle_locked(
+                    tx, use.dispatch_id, state, reply, audit, None, expected_attempt=attempt_no
                 )
 
     async def reconcile(

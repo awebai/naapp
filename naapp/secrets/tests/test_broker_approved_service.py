@@ -359,3 +359,140 @@ async def test_cancelled_approved_sender_recovers_original_b2_and_s3_together(us
             if not sender.done():
                 sender.cancel()
                 await asyncio.gather(sender, return_exceptions=True)
+
+
+async def test_an_approved_uncertain_operation_is_repeated_without_a_fresh_approval(
+    uses, tmp_path
+):
+    import copy
+
+    from aweb_naapp.roles import principal_key
+    from aweb_naapp_testing.owner_acts import INSTALLATION_ID
+
+    from aweb_secrets.grant import GrantRecord
+    from aweb_secrets.operation import OperationTemplate
+    from aweb_secrets.policy import Policy
+    from tests.test_broker_repeat import RETRY, Upstream, repeated
+    from tests.test_operation_record import REFUND
+    from tests.test_use_approvals import POLICY_BODY, SECRET_ID
+
+    async with running_upstream(tmp_path) as upstream:
+        route = Upstream(upstream)
+        try:
+            service, audit, view, submission = await setup(
+                uses, tmp_path, upstream, max_dispatch=timedelta(seconds=3)
+            )
+            after = copy.deepcopy(REFUND)
+            after.update(
+                operation_id="charge",
+                secret_id=SECRET_ID,
+                url={
+                    "host": "upstream.secrets.test",
+                    "port": upstream.port,
+                    "path": "/bearer/charge/{label}",
+                },
+                params={
+                    "label": {
+                        "schema": {"type": "string", "minLength": 1, "maxLength": 64},
+                        "charset": "base64url",
+                        "placement": "path",
+                    }
+                },
+                body={"template": {"amount": 1}},
+                headers={"fixed": {}, "allowed": []},
+                response={
+                    "projection": ["/idempotency_key"],
+                    "max_bytes": 65536,
+                    "content_types": ["application/json"],
+                },
+                outcome_unknown_retry=RETRY,
+            )
+            operation = OperationTemplate.from_after(after)
+            pin = {"operation_id": operation.operation_id, "digest": operation.digest}
+            policy = Policy.from_body({**POLICY_BODY, "operations": [pin], "open_request": False})
+            db = uses.world.db
+            async with db.transaction() as tx:
+                await records.create_operation(tx, INSTALLATION_ID, TEAM, operation)
+                await records.create_policy(tx, INSTALLATION_ID, policy, team_id=TEAM)
+                await records.create_grant(
+                    tx,
+                    INSTALLATION_ID,
+                    TEAM,
+                    GrantRecord.from_after(
+                        {
+                            "v": 1,
+                            "grant_id": "grt_charge01",
+                            "secret_id": SECRET_ID,
+                            "subject": {"principal": principal_key(REQUESTER).principal_did},
+                            "capability": "use",
+                            "operations": [pin],
+                            "open_request": False,
+                            "jobs": [],
+                            "policy_digest": policy.digest,
+                        }
+                    ),
+                )
+            named = MemberSubmission(
+                submission.authorization,
+                RequestBytes(
+                    "POST",
+                    b"/v1/secrets/staging-api/requests",
+                    (b"application/json",),
+                    json.dumps(
+                        {
+                            "request_id": "approved-charge",
+                            "operation": "charge",
+                            "params": {"label": "approved"},
+                        }
+                    ).encode(),
+                ),
+            )
+            pending = await service.submit(secret=SECRET["ref"], submission=named)
+            assert pending.status == 202 and pending.body["state"] == "awaiting_approval"
+            approval_id = await db.fetch_value("SELECT approval_id FROM {{tables.use_approvals}}")
+            [token] = [t for a, t in uses.world.inbox.links["finance@acme.com"] if a == approval_id]
+            options = await uses.approvals.challenge(
+                approval_id, Decision.APPROVE, Assurance.PASSKEY, link_token=token
+            )
+            with audit.prepared_view(view):
+                await uses.approvals.decide(
+                    approval_id,
+                    Decision.APPROVE,
+                    Assurance.PASSKEY,
+                    uses.world.devices["finance@acme.com"].get(dict(options)),
+                    link_token=token,
+                )
+            sent = await service.submit(secret=SECRET["ref"], submission=named)
+            assert sent.body["state"] == "outcome_unknown", (sent.status, sent.body)
+            original = await db.fetch_value("SELECT dispatch_id FROM {{tables.dispatches}}")
+
+            # The producer's clock is this world's; events carry database time.
+            uses.clock.now = datetime.now(UTC) + timedelta(seconds=15)
+            assert await repeated(service) == 1
+
+            assert route.keys == [f"secrets-{original}"] * 2
+            approval = await uses.approvals.get(approval_id)
+            assert approval.state is ApprovalState.CONSUMED
+            assert approval.consumed_operation_id == str(original)
+            assert approval.dispatch_outcome is DispatchOutcome.RECONCILED_COMPLETED
+            assert await db.fetch_value(
+                "SELECT state FROM {{tables.dispatches}} WHERE dispatch_id=$1", original
+            ) == "reconciled_completed"
+            assert await db.fetch_value("SELECT count(*) FROM {{tables.use_approvals}}") == 1
+            assert [
+                e["payload"]["action"]
+                for e in await envelopes(db)
+                if e["hook"] == "post-secret-use-hook"
+            ] == [
+                "approval_requested",
+                "approval_decided",
+                "admitted",
+                "dispatching",
+                "outcome_unknown",
+                "admitted",
+                "dispatching",
+                "completed",
+                "reconciled",
+            ]
+        finally:
+            route.release.set()

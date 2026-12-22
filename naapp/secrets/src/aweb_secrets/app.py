@@ -35,6 +35,7 @@ from aweb_naapp.runtime.installation import (
 from aweb_naapp.runtime.operator_egress import OperatorEgress
 from aweb_naapp.runtime.origins import OriginApps
 from awid.dns_verify import DomainVerifier
+from awid.standing_clock import TimeInterval
 from fastapi import APIRouter, Depends, FastAPI, HTTPException
 from fastapi.routing import APIRoute
 from pgdbm import AsyncDatabaseManager
@@ -142,6 +143,7 @@ def create_app(
     awid_transport: httpx.AsyncBaseTransport | None = None,
     awid_domain_verifier: DomainVerifier | None = None,
     egress: OperatorEgress | None = None,
+    standing_clock: Callable[[], TimeInterval | None] | None = None,
     tool_routers: Sequence[ToolRouter] = (),
     prepare: Prepare | None = None,
     console_routers: Sequence[ConsoleRouter] = (),
@@ -150,6 +152,7 @@ def create_app(
 ) -> SecretsService:
     """The secrets service. ``grants`` is the team-server grant authority,
     ``policy`` secrets' admission policy and ``kms`` its KMS canary.
+    ``standing_clock`` is the qualified time member standing is decided at.
 
     Preparation runs inside the runtime lifespan, once its database is ready.
     All router factories then receive that same runtime; tool factories also
@@ -173,6 +176,7 @@ def create_app(
         awid_domain_verifier=awid_domain_verifier,
         stores=STORES,
         egress=egress,
+        standing_clock=standing_clock,
     )
     checks = {**runtime.health_checks(), "kms": kms}
 

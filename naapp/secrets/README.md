@@ -13,6 +13,10 @@ of the process. Each dispatch reserves its effective response limit before
 sending and holds it through response processing. Exhaustion returns HTTP 503
 `capacity_unavailable` with `Retry-After: 1`; resubmit the original request.
 Reservations never wait for capacity and are released on failure and cancellation.
+One team holds at most `SECRETS_BROKER_TEAM_RESPONSE_BUDGET_BYTES` of the budget
+at once (default 64 MiB, the response ceiling, so a team can always reserve one
+permitted response; at most the process budget, checked at startup). Past its
+share a team gets the same 503, while other teams are still served.
 
 The service (`aweb_secrets.app.create_app`) runs on the shared naapp runtime,
 `aweb_naapp`, as one process on two origins:

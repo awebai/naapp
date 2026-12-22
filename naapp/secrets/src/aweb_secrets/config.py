@@ -11,7 +11,10 @@ from aweb_naapp.runtime.settings import NaappSettings
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import SettingsConfigDict
 
-from aweb_secrets.response_capacity import DEFAULT_RESPONSE_BUDGET_BYTES
+from aweb_secrets.response_capacity import (
+    DEFAULT_RESPONSE_BUDGET_BYTES,
+    DEFAULT_TEAM_RESPONSE_BUDGET_BYTES,
+)
 from aweb_secrets.response_limits import MAX_RESPONSE_BYTES
 
 
@@ -65,10 +68,21 @@ class ServiceSettings(SecretsSettings):
     broker_response_budget_bytes: int = Field(
         default=DEFAULT_RESPONSE_BUDGET_BYTES, ge=MAX_RESPONSE_BYTES
     )
+    broker_team_response_budget_bytes: int = Field(
+        default=DEFAULT_TEAM_RESPONSE_BUDGET_BYTES, ge=MAX_RESPONSE_BYTES
+    )
     sweep_margin_seconds: int = Field(default=5, gt=0)
     sweep_interval_seconds: int = Field(default=15, gt=0)
     runner_assignment_ttl_seconds: int = Field(default=60, ge=1, le=300)
     runner_claim_wait_seconds: int = Field(default=1, ge=0, le=30)
+
+    @model_validator(mode="after")
+    def team_share_within_the_process_budget(self) -> Self:
+        if self.broker_team_response_budget_bytes > self.broker_response_budget_bytes:
+            raise ValueError(
+                "broker_team_response_budget_bytes must not exceed broker_response_budget_bytes"
+            )
+        return self
 
     @model_validator(mode="after")
     def one_custody_provider(self) -> Self:

@@ -825,6 +825,9 @@ requirement.
    available for exact resubmission. The reservation is held through response
    processing and released on success, failure, or cancellation. This byte
    budget bounds concurrently reserved responses, not the process's entire heap.
+   One team holds at most `SECRETS_BROKER_TEAM_RESPONSE_BUDGET_BYTES` of it
+   (default 64 MiB, the response ceiling; at most the process budget), so one
+   team's responses cannot exhaust the budget for every other team.
 
 "Internal" means internal to the secrets deployment's network. Whether such a
 destination is possible at all is an **operator deploy setting**,

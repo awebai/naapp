@@ -281,6 +281,18 @@ async def test_fresh_authenticated_submission_sends_once_and_replays_stored_resu
             raise AssertionError("credential appeared in reply or audit")
 
 
+async def test_every_broker_use_event_names_the_secret_ref_the_member_used(db, fence, tmp_path):
+    async with running_upstream(tmp_path) as upstream:
+        service = await setup(db, fence, tmp_path, upstream)
+        reply = await service.submit(secret=SECRET["ref"], submission=submission(upstream))
+        assert reply.body["state"] == "completed"
+
+        events = await envelopes(db)
+
+        assert [e["payload"]["action"] for e in events] == ["admitted", "dispatching", "completed"]
+        assert {e["payload"].get("secret_ref") for e in events} == {SECRET["ref"]}
+
+
 async def test_changed_effect_with_same_request_id_refuses_without_a_second_send(
     db, fence, tmp_path
 ):

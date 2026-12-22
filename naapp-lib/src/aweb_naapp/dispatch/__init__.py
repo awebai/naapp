@@ -624,15 +624,23 @@ async def _checked(fence: Fence, tx: TransactionManager, current: Dispatch) -> N
 
 async def _held_locks(tx: TransactionManager) -> frozenset[tuple[str, str, str]]:
     """The locks this transaction holds that can block another writer: table
-    and advisory locks, but not plain reads or its own transaction ids."""
+    and advisory locks, but not plain reads or its own transaction ids.
+
+    Index locks are left out. Which indexes a statement locks is the planner's
+    choice (planning locks them all; a cached plan only the one it uses), and
+    every index lock comes after its table's lock in the same mode, which
+    stays in the set."""
     rows = await tx.fetch_all(
         """
-        SELECT locktype, mode,
-               concat_ws(':', relation::regclass::text, classid, objid, objsubid) AS target
-        FROM pg_locks
-        WHERE pid = pg_backend_pid() AND granted
-          AND locktype NOT IN ('virtualxid', 'transactionid')
-          AND mode <> 'AccessShareLock'
+        SELECT l.locktype, l.mode,
+               concat_ws(':', l.relation::regclass::text, l.classid, l.objid, l.objsubid)
+                 AS target
+        FROM pg_locks l
+        LEFT JOIN pg_class c ON l.locktype = 'relation' AND c.oid = l.relation
+        WHERE l.pid = pg_backend_pid() AND l.granted
+          AND l.locktype NOT IN ('virtualxid', 'transactionid')
+          AND l.mode <> 'AccessShareLock'
+          AND c.relkind IS DISTINCT FROM 'i' AND c.relkind IS DISTINCT FROM 'I'
         """
     )
     return frozenset((row["locktype"], row["mode"], row["target"]) for row in rows)

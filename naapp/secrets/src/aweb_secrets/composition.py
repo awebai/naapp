@@ -79,6 +79,7 @@ from aweb_secrets.console_bootstrap import console_bootstrap_router
 from aweb_secrets.console_changes import ConsoleChanges, console_changes_router
 from aweb_secrets.console_forms import console_forms_router
 from aweb_secrets.console_jobs import console_jobs_router
+from aweb_secrets.console_reconciliation import ConsoleReconciliation, console_reconciliation_router
 from aweb_secrets.console_ui import console_ui_router
 from aweb_secrets.console_use_approvals import (
     ConsoleUseApprovals,
@@ -116,6 +117,18 @@ from aweb_secrets.onepassword_reconciliation import BackendReconciler
 from aweb_secrets.owners import OWNER_ROLE, OwnerDirectory, apply_owner_migrations, is_owner_scope
 from aweb_secrets.passkey_context import PasskeyContexts
 from aweb_secrets.passkey_email import PasskeyEmailDelivery
+from aweb_secrets.reconciliation_control_audit import (
+    ReconciliationAudit,
+    apply_reconciliation_migrations,
+)
+from aweb_secrets.reconciliation_policy import (
+    CONTROL_TYPE,
+    POLICY_PREFIX,
+    ReconciliationApprovers,
+    ReconciliationPolicies,
+)
+from aweb_secrets.reconciliation_reads import ReconciliationReads
+from aweb_secrets.reconciliation_service import ReconciliationControls
 from aweb_secrets.response_audit import ResponseKey
 from aweb_secrets.retirement import retire_team
 from aweb_secrets.revisions import bump_config_revision
@@ -140,19 +153,25 @@ class CustodyMode(StrEnum):
 
 
 class _Policies:
-    def __init__(self, changes: ChangeSetPolicies, uses: UsePolicies) -> None:
-        self._changes, self._uses = changes, uses
+    def __init__(
+        self, changes: ChangeSetPolicies, uses: UsePolicies, settlements: ReconciliationPolicies
+    ) -> None:
+        self._changes, self._uses, self._settlements = changes, uses, settlements
 
     async def current(
         self, ref: str, *, tx: TransactionManager | None = None
     ) -> ActionPolicy | None:
+        if ref.split("|", 1)[0] == POLICY_PREFIX:
+            return await self._settlements.current(ref, tx=tx)
         change = await self._changes.current(ref, tx=tx)
         return change if change is not None else await self._uses.current(ref, tx=tx)
 
 
 class _Approvers:
-    def __init__(self, owners: OwnerDirectory, uses: UseApprovers) -> None:
-        self._owners, self._uses = owners, uses
+    def __init__(
+        self, owners: OwnerDirectory, uses: UseApprovers, settlements: ReconciliationApprovers
+    ) -> None:
+        self._owners, self._uses, self._settlements = owners, uses, settlements
 
     async def candidates(
         self,
@@ -161,6 +180,8 @@ class _Approvers:
         *,
         tx: TransactionManager | None = None,
     ) -> list[Approver]:
+        if request.get("type") == CONTROL_TYPE:
+            return await self._settlements.candidates(policy, request, tx=tx)
         provider = self._owners if request.get("type") == CHANGE_TYPE else self._uses
         return await provider.candidates(policy, request, tx=tx)
 
@@ -180,6 +201,7 @@ class _Services:
     values: ConsoleValues
     use_pages: ConsoleUseApprovals
     activity: ConsoleActivity
+    settlement: ConsoleReconciliation
     audit_delivery: ConsoleAuditDelivery
     catalog: Catalog
     broker: BrokerRequests
@@ -218,6 +240,7 @@ async def _compose(
         apply_use_approval_migrations,
         apply_use_context_migrations,
         apply_run_dispatch_migrations,
+        apply_reconciliation_migrations,
     ):
         await migrate(db)
 
@@ -257,7 +280,12 @@ async def _compose(
         max_backlog_age=timedelta(seconds=settings.hook_events_stalled_after_seconds),
         enable_runs=True,
     )
-    audit = SecretsAudit(credentials=credentials, use=use_audit)
+    # Settlement reads the original broker or run record; both stores are migrated.
+    settlement_reads = ReconciliationReads(enable_runs=True)
+    settlement_audit = ReconciliationAudit(
+        reads=settlement_reads, approval=approval, passkeys=shared_passkeys
+    )
+    audit = SecretsAudit(credentials=credentials, use=use_audit, reconciliation=settlement_audit)
     passkeys = Passkeys(
         db,
         rp=RelyingParty(origin=settings.console_origin, name="Secrets"),
@@ -275,8 +303,12 @@ async def _compose(
     owners = OwnerDirectory(passkeys, db)
     approvals = Approvals(
         store=store,
-        policies=_Policies(ChangeSetPolicies(db, owners), UsePolicies(db)),
-        approvers=_Approvers(owners, UseApprovers(db, passkeys, owners)),
+        policies=_Policies(
+            ChangeSetPolicies(db, owners), UsePolicies(db), ReconciliationPolicies(db, owners=owners)
+        ),
+        approvers=_Approvers(
+            owners, UseApprovers(db, passkeys, owners), ReconciliationApprovers(owners=owners)
+        ),
         delivery=ApprovalEmailDelivery(
             mailer=mailer, approval_url=settings.console_origin + "/approvals"
         ),
@@ -428,9 +460,8 @@ async def _compose(
         registrations=registrations,
         after_commit=containment.evict,
         handoffs=handoffs,
-        # Run stores and both typed pages are composed above/below. The
-        # reconciliation stores and page are deliberately not composed here.
-        approval_kind=partial(approval_kind, enable_runs=True, enable_reconciliation=False),
+        # The run and settlement stores are migrated above; their pages are mounted below.
+        approval_kind=partial(approval_kind, enable_runs=True, enable_reconciliation=True),
     )
     opener = UseSecretOpener(
         db,
@@ -496,6 +527,20 @@ async def _compose(
             console=console, approvals=approvals, use_audit=use_audit, registration_view=use_view
         ),
         ConsoleActivity(console=console, reads=ActivityReads()),
+        ConsoleReconciliation(
+            console=console,
+            reads=settlement_reads,
+            controls=ReconciliationControls(
+                reads=settlement_reads,
+                audit=settlement_audit,
+                approvals=approvals,
+                passkeys=passkeys,
+                use_audit=use_audit,
+                broker=broker,
+                runs=runs,
+            ),
+            approvals=approvals,
+        ),
         ConsoleAuditDelivery(
             console=console,
             registrations=registrations,
@@ -671,6 +716,7 @@ def create_service(
             human(lambda s: console_use_approvals_router(services=s.use_pages)),
             human(lambda s: console_run_approvals_router(services=s.use_pages)),
             human(lambda s: console_activity_router(services=s.activity)),
+            human(lambda s: console_reconciliation_router(services=s.settlement)),
             human(lambda s: console_access_router(services=ConsoleAccess(console=s.console))),
             human(lambda s: console_audit_delivery_router(services=s.audit_delivery)),
             human(lambda s: containment_console_router(s.containment, console=s.console)),

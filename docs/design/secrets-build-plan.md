@@ -332,8 +332,9 @@ Paths below abbreviate `naapp-lib/src/aweb_naapp/` as `aweb_naapp/` and
 ### S13. Dispatch wiring and the audit outbox
 
 - **Status: In flight (aweb-acgh.18.14):** the broker and runner dispatch paths,
-  the fence re-check and the outbox events are on main and mounted; console run
-  decisions, reconciliation mounting and the automatic repeat are not.
+  the fence re-check, the outbox events and the owner's settlement of an
+  `outcome_unknown` are on main and mounted; console run decisions and the
+  automatic repeat are not.
 - **Scope:** §11 and §11.5: the broker and runner paths on S3; the fence
   re-check of grant, policy, secret state and version, installation, runner and
   approval; the upstream `Idempotency-Key: secrets-<dispatch_id>`; every
@@ -356,7 +357,6 @@ Paths below abbreviate `naapp-lib/src/aweb_naapp/` as `aweb_naapp/` and
 - **Open (aweb-acgh.18.14):**
   - console run decisions: `decide` refuses a run with `503
     release_context_unavailable` (`aweb_secrets/console_use_approvals/`);
-  - the reconciliation stores and page, which `composition.py` does not compose;
   - the §11.4 automatic repeat's caller;
   - acceptance: the §16 state-machine, idempotency and outbox rows in both
     directions on the real root. Each emitted event validates against the X1

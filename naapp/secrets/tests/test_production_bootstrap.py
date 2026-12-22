@@ -657,8 +657,8 @@ async def test_production_email_dispatch_uses_migrated_and_mounted_providers(roo
     pending = await approval_request(root, kind)
     token = pending.token
     db = service.runtime.db()
-    # Reconciliation is deliberately uncomposed: routing must not query its tables.
-    assert await db.fetch_value("SELECT to_regclass('reconciliation_controls')") is None
+    # Settlement is composed too; a use or run link still routes to its own page.
+    assert await db.fetch_value("SELECT count(*) FROM reconciliation_controls") == 0
     before = await db.fetch_all("SELECT payload,signature FROM outbox_events ORDER BY position")
     for _ in range(2):
         dispatched = await client.post(

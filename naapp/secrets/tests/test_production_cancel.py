@@ -12,7 +12,7 @@ import pytest
 
 from tests.test_production_bootstrap import approval_request
 from tests.test_production_bootstrap import root as root
-from tests.test_production_dispatch import admitted_run, member_replay
+from tests.test_production_dispatch import admitted_run, decide_run, member_replay
 from tests.test_production_settlement import member_post, member_status
 
 
@@ -68,3 +68,17 @@ async def test_an_admitted_run_is_past_cancelling_and_keeps_its_state(root):
 async def test_cancelling_a_request_that_is_not_the_members_finds_nothing(root):
     refused = await cancel(root, uuid4().hex)
     assert refused.status_code == 404
+
+
+async def test_cancelling_after_the_approver_rejected_reports_the_rejection(root):
+    service, *_ = root
+    pending = await decide_run(root, decision="reject")
+    request_id = json.loads(pending.raw)["request_id"]
+
+    refused = await cancel(root, request_id)
+
+    assert refused.status_code == 409
+    assert refused.json()["state"] == "refused" and refused.json()["code"] == "approval_denied"
+    db = service.runtime.db()
+    assert await db.fetch_value("SELECT state FROM dispatches") == "approval_denied"
+    assert await db.fetch_value("SELECT state FROM approvals") == "rejected"

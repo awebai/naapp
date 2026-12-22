@@ -9,8 +9,16 @@ team-auth test in this repository does not prove the gateway's transport.
 Agent contexts expose `list`, `describe`, `request`, `run`, `status`, `cancel`
 and `contain`. `propose-change` and `activity` are surface-only. There is no
 value read, write or export tool in any context. **Open (aweb-acgh.18.18):**
-`cancel`, `propose-change` and `activity` are declared in the manifest but
-answer 501 `not_implemented`; see Composition.
+`propose-change` and `activity` are declared in the manifest but answer 501
+`not_implemented`; see Composition.
+
+`cancel` withdraws the caller's own use or run, named by its `request_id`,
+while it still awaits approval: its approvals are revoked and the reply is
+HTTP 200 with `cancelled`. A request that was admitted or has ended is not
+touched; the reply is HTTP 409 with the same body `status` gives for it. A
+request id the caller does not own is 404 `not_found`. **Open:** withdrawing an
+admitted run that no runner has claimed needs a hook-catalogue entry and is not
+served.
 
 `list` returns only granted refs, kinds, sensitivity, approval requirement and
 destination summaries. Owners may inspect all their installation's metadata.
@@ -95,10 +103,10 @@ outcome-to-exit mapping in `aw`, with no secrets-specific CLI code
 `create_service` in `composition.py` passes three guarded tool-router
 factories to `create_app` (`app.py`), each under the exact runtime B1
 dependency: `metadata_router` (`list`, `describe`), `use_router` (`request`,
-`run`, `status`) and `containment_api_router` (`contain`). Their services are
+`run`, `status`, `cancel`) and `containment_api_router` (`contain`). Their services are
 built after startup and resolved when a request arrives; the catalog uses the
 service's installation fence. Root applies the runner-owned job migrations
 before serving; there is one CURRENT job registry. Every declared tool without
 a composed route gets the explicit 501 `not_implemented` handler.
-**Open (aweb-acgh.18.18):** `cancel`, `propose-change` and `activity` have no
-composed route.
+**Open (aweb-acgh.18.18):** `propose-change` and `activity` have no composed
+route.

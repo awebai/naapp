@@ -449,11 +449,13 @@ Paths below abbreviate `naapp-lib/src/aweb_naapp/` as `aweb_naapp/` and
   `naapp/secrets/docs/tool-surface.md`; the generic interpreter
   `cli/go/internal/appmanifest/interpret.go`.
 - **Review:** R+A, +D1.
-- **Open (aweb-acgh.18.18):** API routes for `cancel`
-  (`POST /v1/requests/{request_id}/cancel`), `propose-change`
+- **Open (aweb-acgh.18.18):** API routes for `propose-change`
   (`POST /v1/changes`) and `activity` (`GET /v1/activity`). The API origin
-  serves only `list`, `describe`, `request`, `run`, `status` and `contain`; the
-  console serves activity on its own origin. The fixed-durable tool guidance;
+  serves `list`, `describe`, `request`, `run`, `status`, `cancel` and `contain`;
+  the console serves activity on its own origin. `cancel` withdraws a request
+  that awaits approval; withdrawing an admitted, unclaimed run is open with the
+  expiry of a run that is never claimed, since both need one hook-catalogue
+  entry. The fixed-durable tool guidance;
   hosted and runner acceptance.
 - **Acceptance:** `aw secrets request` works for a named operation and an open
   request with released `aw` plus X8; `propose-change` and `activity` are not

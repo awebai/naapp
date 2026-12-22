@@ -147,41 +147,55 @@ def test_saved_oci_report_retries_exact_bytes_before_claim_without_reexecution(
     assert list(native.workspace.iterdir()) == []
 
 
-@pytest.mark.parametrize(
-    "defect,code",
-    [
-        ("runtime", "runner_runtime_unavailable"),
-        ("slot", "credential_invalid"),
-        ("expired", "assignment_expired"),
-    ],
-)
-def test_refused_oci_assignment_never_opens_or_reports(service, tmp_path, native, defect, code):
+def test_an_expired_oci_assignment_is_never_journaled_or_reported(service, tmp_path, native):
     identity, config, journal, _, state, document, signed, _ = configured(service, tmp_path, native)
-    runtime = config.runtime()
-    if defect == "runtime":
-        runtime = None
-    elif defect == "slot":
-        document["credentials"][0]["secret_ref"] = "wrong-slot"
-        document["assignment"]["credentials_sha256"] = hashlib.sha256(
-            canonical(document["credentials"])
-        ).hexdigest()
-    else:
-        now = datetime.now(UTC)
-        document["assignment"]["issued_at"] = (now - timedelta(minutes=2)).strftime(
-            "%Y-%m-%dT%H:%M:%SZ"
-        )
-        document["assignment"]["expires_at"] = (now - timedelta(minutes=1)).strftime(
-            "%Y-%m-%dT%H:%M:%SZ"
-        )
+    now = datetime.now(UTC)
+    document["assignment"]["issued_at"] = (now - timedelta(minutes=2)).strftime(
+        "%Y-%m-%dT%H:%M:%SZ"
+    )
+    document["assignment"]["expires_at"] = (now - timedelta(minutes=1)).strftime(
+        "%Y-%m-%dT%H:%M:%SZ"
+    )
     state["raw"] = signed()
 
     async def refused():
         async with RunnerHTTP(identity, ca_file=service["ca_file"]) as client:
-            with pytest.raises(Refused, match=code):
-                await Worker(identity, config, journal, client, runtime=runtime).step()
+            with pytest.raises(Refused, match="assignment_expired"):
+                await Worker(identity, config, journal, client, runtime=config.runtime()).step()
 
     asyncio.run(refused())
     assert state["reports"] == [] and journal.pending_results() == ()
+    assert list(native.workspace.iterdir()) == []
+
+
+@pytest.mark.parametrize("defect", ["runtime", "slot"])
+def test_an_accepted_oci_assignment_refused_before_start_is_reported_and_never_opened(
+    service, tmp_path, native, defect
+):
+    # Refused after acceptance and before any process: the runner reports it
+    # (aweb-aecs.1) and goes on, and nothing is opened in the workspace.
+    identity, config, journal, _, state, document, signed, _ = configured(service, tmp_path, native)
+    runtime = config.runtime()
+    if defect == "runtime":
+        runtime = None
+    else:
+        document["credentials"][0]["secret_ref"] = "wrong-slot"
+        document["assignment"]["credentials_sha256"] = hashlib.sha256(
+            canonical(document["credentials"])
+        ).hexdigest()
+    state["raw"] = signed()
+
+    async def scenario():
+        async with RunnerHTTP(identity, ca_file=service["ca_file"]) as client:
+            worker = Worker(identity, config, journal, client, runtime=runtime)
+            assert await worker.step() is True
+            assert await worker.step() is False
+
+    asyncio.run(scenario())
+    assert [json.loads(report) for report in state["reports"]] == [
+        {"refused_before_start": "runner_unavailable"}
+    ]
+    assert journal.pending_results() == ()
     assert list(native.workspace.iterdir()) == []
 
 

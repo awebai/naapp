@@ -1492,8 +1492,11 @@ class BrokerRequests:
                     if not committed:
                         raise _OutcomeMoved()
                     if settled is not None:
+                        # The original's settlement is the repeat's receipt,
+                        # under the original's reconciled state.
+                        receipt = {**durable_broker_receipt(reply, audit), "state": settled.value}
                         await self._machine(None).resolve_original(
-                            attempt, use.dispatch_id, settled, durable_broker_receipt(reply, audit)
+                            attempt, use.dispatch_id, settled, receipt
                         )
             except (_OutcomeMoved, ApprovalRefused):
                 # The sweep or the owner got there first: keep this response as

@@ -239,6 +239,13 @@ async def test_an_uncertain_opted_in_call_is_repeated_once_with_its_original_key
             assert LABEL not in outbox
             assert await service.repeat() == 0
             assert len(route.keys) == 2
+            again = await service.submit(secret=SECRET["ref"], submission=named(upstream))
+            assert again.status == 200 and again.body["state"] == "reconciled_completed"
+            assert again.body["request_ref"] == reply.body["request_ref"]
+            # A stored receipt is value-free: the repeat's status, no body.
+            assert again.body["result"]["status"] == 200
+            assert again.body["result"]["body"] is None
+            assert len(route.keys) == 2
         finally:
             route.release.set()
 

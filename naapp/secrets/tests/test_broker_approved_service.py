@@ -361,9 +361,7 @@ async def test_cancelled_approved_sender_recovers_original_b2_and_s3_together(us
                 await asyncio.gather(sender, return_exceptions=True)
 
 
-async def test_an_approved_uncertain_operation_is_repeated_without_a_fresh_approval(
-    uses, tmp_path
-):
+async def test_an_approved_uncertain_operation_is_repeated_without_a_fresh_approval(uses, tmp_path):
     import copy
 
     from aweb_naapp.roles import principal_key
@@ -475,9 +473,12 @@ async def test_an_approved_uncertain_operation_is_repeated_without_a_fresh_appro
             assert approval.state is ApprovalState.CONSUMED
             assert approval.consumed_operation_id == str(original)
             assert approval.dispatch_outcome is DispatchOutcome.RECONCILED_COMPLETED
-            assert await db.fetch_value(
-                "SELECT state FROM {{tables.dispatches}} WHERE dispatch_id=$1", original
-            ) == "reconciled_completed"
+            assert (
+                await db.fetch_value(
+                    "SELECT state FROM {{tables.dispatches}} WHERE dispatch_id=$1", original
+                )
+                == "reconciled_completed"
+            )
             assert await db.fetch_value("SELECT count(*) FROM {{tables.use_approvals}}") == 1
             assert [
                 e["payload"]["action"]

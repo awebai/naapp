@@ -53,6 +53,7 @@ from aweb_naapp.runtime.installation import (
 from aweb_naapp.runtime.passkeys import Passkeys
 from aweb_secrets_values import CAPTURE_FIELDS
 from aweb_secrets_values.credential_shapes import CredentialScan
+from fastapi import HTTPException
 from nacl.signing import SigningKey
 from pgdbm import AsyncDatabaseManager
 from pgdbm.core import TransactionManager
@@ -262,6 +263,9 @@ class RunDispatch:
         assignment_ttl: timedelta,
         sweep_margin: timedelta,
         claim_wait: timedelta,
+        claim_ttl: timedelta,
+        control_allowance: timedelta,
+        membership: Callable[..., Awaitable[object]],
         derived_max_ttl_s: int,
         internal_destinations: InternalDestinations,
         reconciler: BackendReconciler | None = None,
@@ -275,6 +279,8 @@ class RunDispatch:
             or not isinstance(service_key, SigningKey)
             or not timedelta(seconds=1) <= assignment_ttl <= timedelta(seconds=300)
             or not timedelta(0) <= claim_wait <= timedelta(seconds=30)
+            or not timedelta(seconds=60) <= claim_ttl <= timedelta(days=1)
+            or control_allowance < timedelta(0)
             or sweep_margin <= timedelta(0)
             or max_backlog_age <= timedelta(0)
         ):
@@ -292,6 +298,8 @@ class RunDispatch:
         self.status = RunStatus(approvals=approvals, use_audit=use_audit)
         self._max_backlog_age, self._assignment_ttl = max_backlog_age, assignment_ttl
         self._sweep_margin, self._claim_wait, self._clock = sweep_margin, claim_wait, clock
+        self._claim_ttl, self._membership = claim_ttl, membership
+        self._control_allowance = control_allowance
         self._planner = RunPlanner(
             fence,
             clock=clock,
@@ -375,10 +383,11 @@ class RunDispatch:
             )
 
     async def cancel(self, *, request_id: str, submission: MemberSubmission) -> ToolReply | None:
-        """Withdraw the caller's own run while it awaits approval.
+        """Withdraw the caller's own run until a runner claims it.
 
-        None when the caller has no run with this request id. A run that was
-        admitted or has ended is not touched: the reply is 409 with its state.
+        None when the caller has no run with this request id. A run a runner
+        has claimed, or one that has ended, is not touched: the reply is 409
+        with its state.
         """
         auth = submission.authorization
         if auth.tool.name != "cancel" or auth.principal.team_id != auth.grant.team_id:
@@ -416,6 +425,11 @@ class RunDispatch:
                         except InvalidTransition:
                             # A concurrent admission won; its state is the answer.
                             pass
+                        current = await machine.get(tx, original.dispatch_id)
+                    if current.state is State.ADMITTED:
+                        # No runner has claimed it: withdraw. A claim that won
+                        # leaves it dispatching, and that state is the answer.
+                        await self._close_unclaimed(tx, original, "run_withdrawn")
                         current = await machine.get(tx, original.dispatch_id)
                     reply = await self._receipt(tx, original, current)
                     await self._fence.check(tx, scope)
@@ -764,6 +778,28 @@ class RunDispatch:
             )
         await self._machine(original).close(tx, original.dispatch_id, _CLOSING[code])
 
+    async def _close_unclaimed(
+        self, tx: TransactionManager, original: OriginalRun, reason: str
+    ) -> bool:
+        """Close an admitted run that no runner has claimed, as runner
+        deregistration does: admitted -> cancelled, audited with the reason's
+        refusal code. False when it is no longer admitted."""
+        approvals = await self._lock_outcomes(tx, original)
+        await run_pin_store.prepare_dispatches(tx, [original.dispatch_id])
+        state = await tx.fetch_value(
+            "SELECT state FROM {{tables.dispatches}} WHERE dispatch_id=$1 FOR UPDATE",
+            original.dispatch_id,
+        )
+        if state != State.ADMITTED:
+            return False
+        await self._approvals.revoke_many(
+            [a.approval_id for a in approvals], revoked_by="secrets", reason=reason, tx=tx
+        )
+        await self._machine(original, cancellation_reason=reason).close(
+            tx, original.dispatch_id, State.CANCELLED
+        )
+        return True
+
     async def _runner_grant(self, parsed: ParsedRequest) -> Grant:
         directory = await runners.runner_scope(self._db, parsed.runner_id)
         if directory is None:
@@ -859,6 +895,20 @@ class RunDispatch:
                     return await self._replay(submission, grant, original)
                 if "secrets:run" not in grant.scopes:
                     raise RunnerRefused("runner_unavailable")
+                requester = original.principal
+                try:
+                    # Certificate membership only; standing joins with aweb-adyx.23.2.
+                    await self._membership(
+                        requester.team_id,
+                        certificate_id=requester.certificate_id,
+                        team_did_key=requester.team_did_key,
+                    )
+                except HTTPException as refused:
+                    if refused.status_code != 403:
+                        raise RunnerRefused("runner_unavailable") from None
+                    return await self._preparation_failed(
+                        submission, grant, original, "member_removed"
+                    )
                 view = await self._registration_view(grant.team_id)
                 try:
                     opened = await self._open(original)
@@ -1073,15 +1123,16 @@ class RunDispatch:
                     expires_at=expires,
                 )
             )
-            # A valid assignment may start just before its signed expiry and
-            # then run for the entire job timeout. Base S3 recovery on that
-            # absolute bound, using its own database clock. Publication and
+            # A valid assignment may start just before its signed expiry, run
+            # for the entire job timeout, and then take the runner's control
+            # allowance before it reports. Base S3 recovery on that absolute bound, using its own database clock. Publication and
             # replay never move this persisted deadline.
             database_now = await tx.fetch_value("SELECT clock_timestamp()")
             machine = self._machine(
                 original,
                 view,
                 max_dispatch=timedelta(seconds=_job(original).after["timeout_s"])
+                + self._control_allowance
                 + max(expires - database_now, timedelta(0)),
             )
             current = await machine.begin_dispatch(tx, original.dispatch_id, fence=fence)
@@ -1523,7 +1574,9 @@ class RunDispatch:
             **tool_results.refused(code, request_id=original.request_id),
             "request_ref": original.intent_id,
         }
-        if await self._record(tx, original, State.NOT_SENT, ToolReply(200, receipt), None, approvals):
+        if await self._record(
+            tx, original, State.NOT_SENT, ToolReply(200, receipt), None, approvals
+        ):
             await self._machine(original, refusal_code=code).refuse(tx, original.dispatch_id)
         await tx.execute(
             "UPDATE {{tables.run_deliveries}} SET report_sha256=$2 WHERE dispatch_id=$1",
@@ -1722,11 +1775,30 @@ class RunDispatch:
             self._clock(),
             limit,
         )
+        swept = 0
+        unclaimed = await self._db.fetch_all(
+            "SELECT c.dispatch_id FROM {{tables.run_contexts}} c JOIN {{tables.dispatches}} d"
+            " USING(dispatch_id) WHERE d.state='admitted' AND d.updated_at<=$1"
+            " ORDER BY d.updated_at,d.dispatch_id LIMIT $2",
+            self._clock() - self._claim_ttl,
+            limit,
+        )
+        for row in unclaimed:
+            try:
+                async with self._db.transaction() as tx:
+                    original = await original_run(tx, row["dispatch_id"])
+                    if original is None:
+                        raise UseAuditUnavailable()
+                    swept += int(await self._close_unclaimed(tx, original, "run_expired"))
+            except (UseAuditUnavailable, ApprovalRefused, HookRefused):
+                _LOG.error(
+                    "run recovery context unavailable",
+                    extra={"dispatch_id": str(row["dispatch_id"])},
+                )
         rows = await self._db.fetch_all(
             "SELECT c.dispatch_id FROM {{tables.run_contexts}} c JOIN {{tables.dispatches}} d USING(dispatch_id) WHERE d.state='dispatching' AND d.sweep_after<=clock_timestamp() ORDER BY d.sweep_after,d.dispatch_id LIMIT $1",
             limit,
         )
-        swept = 0
         for row in rows:
             try:
                 async with self._db.transaction() as tx:

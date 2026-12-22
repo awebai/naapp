@@ -75,6 +75,10 @@ class ServiceSettings(SecretsSettings):
     sweep_interval_seconds: int = Field(default=15, gt=0)
     runner_assignment_ttl_seconds: int = Field(default=60, ge=1, le=300)
     runner_claim_wait_seconds: int = Field(default=1, ge=0, le=30)
+    # How long an admitted run waits for a runner's claim before recovery
+    # closes it. The floor is above the runner's longest retry backoff (30 s)
+    # plus the longest claim wait (30 s).
+    run_claim_ttl_seconds: int = Field(default=900, ge=60, le=86400)
 
     @model_validator(mode="after")
     def team_share_within_the_process_budget(self) -> Self:

@@ -660,6 +660,28 @@ async def test_invalid_observed_value_refusal_uses_the_packaged_catalog(world):
     assert await _appended_hook(world, response) == "post-secret-use-hook"
 
 
+@pytest.mark.parametrize("code", ["run_expired", "run_withdrawn", "member_removed"])
+async def test_a_run_closed_before_claim_is_accepted_with_its_refusal_code(world, code):
+    # Secrets closes an admitted run that no runner claimed with these codes;
+    # Logs at the same head must take them.
+    response = await world.send(
+        world.delivery(
+            "app",
+            payload={
+                "action": "refused",
+                "op_kind": "run_job",
+                "secret_id": "sec_19ab42",
+                "secret_version": 4,
+                "secret_backend": "native",
+                "dispatch_state": "cancelled",
+                "refusal_code": code,
+            },
+        )
+    )
+    assert response.status_code == 200, response.text
+    assert await _appended_hook(world, response) == "post-secret-use-hook"
+
+
 @pytest.mark.parametrize("lookup", list(Lookup))
 def test_each_lookup_refuses_permanently_when_the_team_server_is_refused(lookup):
     # One function decides both lookups' refusals. The provenance lookup meets

@@ -75,6 +75,7 @@ from aweb_secrets.onepassword_reconciliation import BackendReconciler
 from aweb_secrets.response_audit import ResponseKey
 from aweb_secrets.response_capacity import (
     DEFAULT_RESPONSE_BUDGET_BYTES,
+    DEFAULT_TEAM_RESPONSE_BUDGET_BYTES,
     ResponseBudget,
     ResponseCapacityUnavailable,
     ResponseReservation,
@@ -264,6 +265,7 @@ class BrokerRequests:
         derived_max_ttl_s: int,
         internal_destinations: InternalDestinations,
         response_budget_bytes: int = DEFAULT_RESPONSE_BUDGET_BYTES,
+        team_response_budget_bytes: int = DEFAULT_TEAM_RESPONSE_BUDGET_BYTES,
         approvals: Approvals | None = None,
         approval_authority: Callable[[Principal, Admission], DispatchAuthority] | None = None,
         use_audit: UseApprovalAudit | None = None,
@@ -290,7 +292,7 @@ class BrokerRequests:
             producer,
             registration_view,
         )
-        self._response_budget = ResponseBudget(response_budget_bytes)
+        self._response_budget = ResponseBudget(response_budget_bytes, team_response_budget_bytes)
         self._max_backlog_age, self._max_dispatch, self._sweep_margin = (
             max_backlog_age,
             max_dispatch,
@@ -783,7 +785,8 @@ class BrokerRequests:
         submission: MemberSubmission,
         view: RegistrationView | None,
     ) -> ToolReply:
-        with self._response_budget.reservation() as reservation:
+        team_id = submission.authorization.principal.team_id
+        with self._response_budget.reservation(team_id) as reservation:
             return await self._dispatch_reserved(use, submission, view, reservation)
 
     async def _dispatch_reserved(

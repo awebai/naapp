@@ -351,3 +351,34 @@ async def test_one_team_cannot_take_the_whole_response_budget(db, tmp_path):
         finally:
             release.set()
             await asyncio.gather(*senders, return_exceptions=True)
+
+
+@pytest.mark.parametrize(
+    "team_maximum,valid",
+    [(None, True), (128 * MIB, True), (32 * MIB, False), (512 * MIB, False)],
+)
+async def test_the_team_share_is_validated_against_the_process_budget(
+    test_db_factory, tmp_path, monkeypatch, team_maximum, valid
+):
+    from aweb_naapp_testing.smtp import SmtpServer
+
+    from aweb_secrets.config import ServiceSettings
+    from tests.test_composition import settings
+
+    monkeypatch.delenv("SECRETS_BROKER_RESPONSE_BUDGET_BYTES", raising=False)
+    monkeypatch.delenv("SECRETS_BROKER_TEAM_RESPONSE_BUDGET_BYTES", raising=False)
+    database = await test_db_factory.create_db(suffix="team_response_budget")
+    with SmtpServer(tmp_path / "smtp") as smtp:
+        data = settings(database, tmp_path, smtp).model_dump(
+            exclude={"broker_response_budget_bytes", "broker_team_response_budget_bytes"}
+        )
+    if team_maximum is not None:
+        monkeypatch.setenv("SECRETS_BROKER_TEAM_RESPONSE_BUDGET_BYTES", str(team_maximum))
+    if not valid:
+        with pytest.raises(ValueError):
+            ServiceSettings(_env_file=None, **data)
+        return
+    configured = ServiceSettings(_env_file=None, **data)
+    assert configured.broker_team_response_budget_bytes == (
+        64 * MIB if team_maximum is None else team_maximum
+    )

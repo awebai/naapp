@@ -178,6 +178,6 @@ def test_the_tail_of_a_cut_body_never_ends_in_part_of_a_value(cut: int) -> None:
     value = "Q9w8E7r6T5y4U3i2O1p0Zz"
     known = KnownValues()
     known.add("k", value)
-    tail_size = 2 * len(value) - 1  # The hex form is the longest.
+    tail_size = 64  # The hex form (43 bytes less one) rounded up to 64.
     body = b"-" * tail_size + value[:cut].encode()
     assert known.redact_tail(body) == (b"-" * cut, 0)

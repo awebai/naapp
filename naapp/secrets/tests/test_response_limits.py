@@ -188,7 +188,8 @@ async def test_configured_operation_limit_controls_actual_upstream_bytes(
     if truncated:
         assert maximum is not None
         assert result.upstream_bytes == maximum
-        tail_size = 2 * len(upstream.creds.bearer) - 1  # The hex form is the longest.
+        # The hex form is the longest; less one byte, rounded up to 64.
+        tail_size = -(-(2 * len(upstream.creds.bearer) - 1) // 64) * 64
         assert result.body == raw[: maximum - tail_size]
     else:
         assert result.upstream_bytes == len(raw)

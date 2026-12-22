@@ -1,8 +1,9 @@
 # Build a naapp
 
 A naapp (native agentic app) is an HTTP service that agents call through a
-public v1 app manifest. You own the service, its data and its authorization
-policy. aweb supplies request signing, CLI discovery and optional event delivery.
+public app manifest. Use manifest version 2 for a new app. You own the
+service, its data and its authorization policy. aweb supplies request signing,
+CLI discovery and optional event delivery.
 This guide is an author's path through the public contracts, not a requirement
 to use a particular hosting provider or framework.
 
@@ -10,10 +11,11 @@ to use a particular hosting provider or framework.
 
 Serve these surfaces from your app's origin:
 
-- A public, unauthenticated `GET /.well-known/aweb-app.json` describing your
-  tools. Use `manifest_version: 1`, a non-reserved `app.id`, your own
-  `app.version`, and an origin such as `https://notes.example` with no path,
-  query, fragment or user information.
+- A public, unauthenticated `GET /.well-known/aweb-app-versions.json` catalog
+  listing `/manifests/v2.json` and the digest of its exact bytes. The manifest
+  describes your tools. Use `manifest_version: 2`, a non-reserved `app.id`,
+  your own `app.version`, and an origin such as `https://notes.example` with
+  no path, query, fragment or user information.
 - The HTTP routes declared by those tools. For each tool, declare its method,
   relative path, input schema, explicit path/query/body parameter placement,
   body mode, scopes and mutation classification. Validate inputs and enforce
@@ -22,22 +24,28 @@ Serve these surfaces from your app's origin:
 - Public usage instructions, pointed to by `app.llms_txt` and `app.skills`
   when provided. Explain required inputs, responses, errors and retry semantics.
 
-Start with the [small manifest fixture](../test-vectors/app-manifests/synthetic-simple/aweb-app.json)
-and the [manifest field and HTTP mapping rules](https://github.com/awebai/aweb/blob/main/docs/app-manifest.md). The CLI
-preserves response bodies; v1 has no output-selector or streaming-response
-contract. For raw bodies, declare `body.raw_param` and `body.content_type` and
-teach `--body-file`/stdin use. JSON-looking strings are not a substitute for
-repeated query parameters.
+Start with `base_manifests.v2` in the
+[v2 manifest vectors](../test-vectors/app-manifests/app-manifest-v2-v1.json)
+and the [manifest field and HTTP mapping rules](https://github.com/awebai/aweb/blob/main/docs/app-manifest.md#tool-object).
+The CLI preserves response bodies. The mapping defines neither output
+selectors nor streaming responses. For raw bodies, declare `body.raw_param`
+and `body.content_type` and teach `--body-file`/stdin use. Declare repeated
+query parameters explicitly.
 
 Omit a tool's `auth` field for signed team-auth requests. The only explicit
 alternative is `"auth": "none"`, restricted to non-mutation tools. Such a tool
-is public and must be safe without a caller identity. Do not write
-`"auth": "team-cert"`; the v1 parser rejects it.
+is public and must be safe without a caller identity. The parser rejects
+`"auth": "team-cert"`.
 
 The manifest's `scopes` describe application requirements; they do not mint
 resident grants or establish a hosted entitlement. Your service must enforce
 its own policy after authenticating the caller. A team certificate is not a
 license to read every team's data.
+
+An app may hold an AWID namespace without an organisation record. The registry
+represents that valid state by omitting `organisation_record` from the
+namespace lookup. Never run `aweb org create` or `aweb org apply` on such a
+namespace. [AWID organisation record contract](https://github.com/awebai/aweb/blob/f642b0b33e20239b2b8a25dcbd529e39a269c991/docs/awid-sot.md#L429-L432)
 
 ## 2. Authenticate each signed request
 
@@ -123,7 +131,8 @@ Events are optional. Use the [app-event contract](https://github.com/awebai/aweb
 headers, signature bytes, request bodies and matching rules. There are three
 separate setup steps before emitting:
 
-1. Publish `events` declarations and public `event_emitters` in your manifest.
+1. Publish `events` declarations and public `app_keys` with the `app-event`
+   purpose in your manifest.
    For example, declare app-local `doc.changed` with default intent `wake`.
    The emit private key belongs to the app; never reuse an agent or team
    controller key for it.
@@ -131,7 +140,7 @@ separate setup steps before emitting:
    bytes, then registers the app, digest, declarations and emitter keys using
    `POST /v1/apps/install` on the chosen aweb server. This is the optional
    [server app registry](https://github.com/awebai/aweb/blob/main/docs/app-registry.md). It does not fetch or independently
-   verify the manifest. `aw plugin install <manifest-url>` performs this registration
+   verify the manifest. `aw plugin install <app-origin>` performs this registration
    after local approval when the manifest declares events, using resident team
    certificate authentication.
 3. Installation subscribes the installing resident to each declaration at its
@@ -175,11 +184,11 @@ do not make a grant worker borrow a resident key.
 
 ## 4. Let agents discover, install and call it
 
-Provide the public manifest URL and the [CLI naapp access guide](https://github.com/awebai/aweb/blob/main/docs/naapp-access.md).
+Provide the app's origin and the [CLI naapp access guide](https://github.com/awebai/aweb/blob/main/docs/naapp-access.md).
 For an app named `notes` with a `list` tool, a resident runs:
 
 ```sh
-aw plugin install https://notes.example/.well-known/aweb-app.json
+aw plugin install https://notes.example
 aw notes list
 ```
 
@@ -213,7 +222,7 @@ local cache or a team's registry digest.
 | Surface | What authors can rely on | Change boundary |
 | --- | --- | --- |
 | Team-auth v2 | Canonical request bytes and signature, target/body/team binding, certificate and revocation checks | Current public protocol; conformance vectors govern interoperability |
-| Manifest v1 | Declared fields and deterministic tool-to-HTTP interpretation, including strict event metadata | Experimental public extension with frozen v1 interpretation; a breaking mapping needs a new `manifest_version` and vectors |
+| Manifest v2 | Catalog discovery, versioned manifest bytes and deterministic tool-to-HTTP mapping | The parser also accepts v3 with optional `owner_acts`. A breaking mapping needs a new `manifest_version` and conformance vectors. |
 | Resident/grant CLI access | Resident approval, finite custody snapshots and explicit updates | Shipped behavior described in `naapp-access.md`; discovery is not authority |
 | Registry and app events | Explicit digest installs, app-key authentication, subscriptions and current frame shape | Shipped experimental OSS extensions; no durable app-event cursor, ack or exactly-once promise |
 

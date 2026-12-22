@@ -6,7 +6,7 @@
     "canonical-json-v1.json": "5ac1ea7ba988ac197c01263af6b0b0a29c1329b8cef9fcc61d4904d836356483",
     "decision-display-v1.json": "b293da1bab4777b15bf86bffad69e801190d3f01d702362eb8f87749ba030b53",
     "hook-binding-cases-v1.json": "d9b8189423493ce4155bdd0263fb3ca4cc2f77ad3e353584552179dd6acf1458",
-    "hook-catalog-v1.json": "5bfe9b0efa92319105f8868c45303041291541591f249fa3f7065c1fd9675f5f",
+    "hook-catalog-v1.json": "b1ad891711c9ef6ffa27394d38e32de3227af5c750778e8324b4c7759a558283",
     "hook-delivery-credential-v2.json": "fc1d7a09afea44ed41e2c99769bef8c9d14b9def59d6eb52267a99b60381af8c",
     "hook-event-envelope-v1.json": "2a171429be95dca868a3963fbcd601d5459b907e5b47e8f740bb126c072ce1e1",
     "link-capability-v1.json": "0b16caaba9823f41d8bb16660e3f9877d9d5d6343c1601f56a21855e608ce7f9",
@@ -33,7 +33,7 @@
     "hook-resolution-v1.json",
     "task-answer-v1.json"
   ],
-  "rev": "0e13bc98ea1c61670fa1e7da45feceaaf1f851a3",
+  "rev": "2417f3eceb4e1a106a948e299fb8539cb7500197",
   "unruled": [
     "egress-address-v1.json",
     "egress-url-v2.json",

@@ -237,6 +237,14 @@ facts raise 503 with `detail.code=current_membership_unavailable`; propagate
 that retryable failure rather than treating it as revoked authority. The host
 still checks the creator's page/installation permissions separately.
 
+### Request body bound
+
+`authenticate_request` reads a signed request's body only up to
+`team_auth_max_request_bytes` (default 8 MiB, maximum 16 MiB), before any
+signature is checked. A larger body is refused with 413 `request_too_large`
+while it is still being read, without draining the rest. The reader is
+`team_auth.bounded_body`, the same one the manifest-hook bound uses.
+
 ### Member standing
 
 `AWEB_MEMBER_STANDING` is the fleet-wide standing cutover, under the aweb

@@ -226,8 +226,20 @@ def create_app(
         return await answer(lambda: tasks.reopen(number))
 
     @app.post("/v1/tasks/{number}/comments")
-    async def comment_add(number: int, payload: Comment, tasks: Store) -> dict:
-        return await answer(lambda: tasks.comment(number, payload.body))
+    async def comment_add(
+        number: int, request: Request, payload: Annotated[Comment | bytes, Body()], tasks: Store,
+    ) -> dict:
+        if isinstance(payload, Comment):
+            body = payload.body
+        else:
+            media_type = request.headers.get("content-type", "").partition(";")[0].strip().lower()
+            if media_type != "text/plain":
+                raise HTTPException(status_code=422, detail="Send a JSON comment object or a plain-text comment")
+            try:
+                body = payload.decode("utf-8")
+            except UnicodeDecodeError as exc:
+                raise HTTPException(status_code=400, detail="Comment body must be valid UTF-8") from exc
+        return await answer(lambda: tasks.comment(number, body))
 
     @app.get("/v1/tasks/{number}/comments")
     async def comment_list(number: int, tasks: Store) -> list[dict]:

@@ -82,8 +82,8 @@ def test_secret_use_dispositions_and_refusal_codes() -> None:
     fields = CATALOG.hooks["post-secret-use-hook"].fields
     assert fields["disposition"].enum == ("returned", "withheld", "stored_as_secret")
     refusal_codes = fields["refusal_code"].enum
-    assert len(refusal_codes) == 33
-    assert len(set(refusal_codes)) == 33
+    assert len(refusal_codes) == 36
+    assert len(set(refusal_codes)) == 36
     assert {
         "audit_target_unavailable",
         "audit_delivery_stalled",

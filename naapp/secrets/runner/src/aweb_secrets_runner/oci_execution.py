@@ -11,6 +11,8 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+from aweb_secrets_values import RUNNER_CONTROL_ALLOWANCE_S
+
 from .errors import Refused
 from .execution import _execute_prepared
 from .jobs import CredentialInput, RunnerConfig, _open_job
@@ -96,7 +98,7 @@ async def execute_oci(
                 ),
                 # This is control/cleanup allowance, not the job execution
                 # budget. The independent helper enforces the original n.
-                timeout_s=job.timeout_s + 125,
+                timeout_s=job.timeout_s + RUNNER_CONTROL_ALLOWANCE_S,
                 cwd=str(bundle.directory),
                 env={},
             )

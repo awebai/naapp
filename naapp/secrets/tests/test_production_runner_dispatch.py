@@ -124,3 +124,33 @@ async def test_approved_production_run_reaches_signed_sealed_assignment_and_memb
         await db.fetch_value("SELECT report_sha256 FROM run_deliveries")
         == hashlib.sha256(raw).digest()
     )
+
+
+async def test_a_removed_members_admitted_run_is_not_released(root, registry, monkeypatch):
+    import time
+
+    service, client, configured, member, *_ = root
+    db = service.runtime.db()
+    request = await admitted_run(root)
+    await registry.revoke(member.certificate_id, team_id=member.team_id)
+    # Past the freshness window of the membership facts seen at admission.
+    real_monotonic_ns = time.monotonic_ns
+    monkeypatch.setattr(time, "monotonic_ns", lambda: real_monotonic_ns() + 61_000_000_000)
+    origin = configured.public_origin
+
+    claimed = await client.post(
+        origin + "/runner/v1/claim",
+        content=b"{}",
+        headers=runner_headers(request, origin, "/runner/v1/claim"),
+    )
+
+    assert claimed.status_code != 200
+    assert (
+        await db.fetch_value("SELECT count(*) FROM run_deliveries WHERE assignment IS NOT NULL")
+        == 0
+    )
+    assert await db.fetch_value("SELECT state FROM dispatches") == "refused"
+    refused = await db.fetch_all(
+        "SELECT payload->>'refusal_code' AS code FROM broker_use_events WHERE action='refused'"
+    )
+    assert [row["code"] for row in refused] == ["member_removed"]

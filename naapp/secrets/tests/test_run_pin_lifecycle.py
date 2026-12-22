@@ -148,6 +148,7 @@ async def test_original_database_deadline_expiring_during_a_wait_withholds(uses,
     context = await setup(uses, job_timeout_s=1)
     context.arguments["assignment_ttl"] = timedelta(seconds=2)
     context.arguments["sweep_margin"] = timedelta(milliseconds=100)
+    context.arguments["control_allowance"] = timedelta(0)
     _, _, wire = await context.assigned()
     db = uses.world.db
     deadline = await db.fetch_value("SELECT deadline FROM {{tables.run_redaction_pins}}")
@@ -297,6 +298,7 @@ async def test_reopen_budget_does_not_restart_after_a_delayed_real_preflight(use
     context = await setup(uses, job_timeout_s=1)
     context.arguments["assignment_ttl"] = timedelta(seconds=2)
     context.arguments["sweep_margin"] = timedelta(milliseconds=100)
+    context.arguments["control_allowance"] = timedelta(0)
     _, _, wire = await context.assigned()
     db, loop = uses.world.db, asyncio.get_running_loop()
     timing = await db.fetch_one(

@@ -172,7 +172,7 @@ MANIFEST: dict[str, Any] = {
         },
         {
             "name": "cancel",
-            "description": "Cancel your own request while it is not yet admitted.",
+            "description": "Cancel your own request while it awaits approval, or a run until a runner claims it.",
             "method": "POST",
             "path": "/v1/requests/{request_id}/cancel",
             "scopes": ["secrets:use"],

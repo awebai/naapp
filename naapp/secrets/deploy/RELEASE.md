@@ -6,6 +6,13 @@ ordinary candidate gate and full Secrets gate. Packaging proofs or recognition
 of a tag alone do not establish that qualification. The
 [OSS release procedure](../../../docs/release.md) remains authoritative.
 
+## Logs before Secrets
+
+Logs accepts only the hook catalogue it was built with. From the amendment of
+hook catalogue v1 that added the refusal codes `run_expired`, `run_withdrawn`
+and `member_removed` (aweb-aeir) on, upgrade Logs with Secrets, or before it,
+from the same naapp commit. A Secrets release must never deliver to an older Logs.
+
 ## Artifacts and versions
 
 Use the existing tag parser, candidate creator, publisher and qualification

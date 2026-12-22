@@ -49,6 +49,7 @@ from aweb_naapp.runtime.owner_act_delivery import OwnerActEffectResult
 from aweb_naapp.runtime.owner_act_router import OwnerActLimiter, mount_owner_act_routes
 from aweb_naapp.runtime.passkeys import Passkeys, RelyingParty
 from aweb_naapp.signing_key import read_signing_key_file
+from aweb_secrets_values import RUNNER_CONTROL_ALLOWANCE_S
 from awid.dns_verify import DomainVerifier
 from awid.standing_clock import TimeInterval
 from fastapi import APIRouter, Request
@@ -515,6 +516,9 @@ async def _compose(
         origin=settings.public_origin,
         assignment_ttl=timedelta(seconds=settings.runner_assignment_ttl_seconds),
         claim_wait=timedelta(seconds=settings.runner_claim_wait_seconds),
+        claim_ttl=timedelta(seconds=settings.run_claim_ttl_seconds),
+        control_allowance=timedelta(seconds=RUNNER_CONTROL_ALLOWANCE_S),
+        membership=runtime.check_current_member,
     )
     containment.deregister_runner = runs.deregister_runner
     return _Services(

@@ -200,8 +200,8 @@ def test_truncated_known_prefix_never_reaches_the_report(tmp_path):
 
 
 def test_truncated_output_keeps_complete_utf8_characters(tmp_path):
-    # The Basic composite adds a colon, so its hex form is ten bytes long.
-    path, body = configuration(tmp_path, 'print("headé.........")', output_max=14)
+    # The discarded tail is 64 bytes, so the cut falls inside the é.
+    path, body = configuration(tmp_path, 'print("headé" + "." * 80)', output_max=69)
     report = run_job(path, body, credential="xyzw")
     assert report["stdout"] == "head" and not report["result_withheld"]
     assert report["redaction_count"] == 0 and report["truncated"]

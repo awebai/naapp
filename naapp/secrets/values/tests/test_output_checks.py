@@ -22,7 +22,7 @@ def test_a_truncated_body_discards_the_same_number_of_bytes_for_ordinary_suffixe
     known = KnownValues()
     known.add("fixture", "xyzw")
 
-    for body in (b"retained_______", b"retained-------"):
+    for body in (b"retained" + b"_" * 64, b"retained" + b"-" * 64):
         assert known.redact_tail(body) == (b"retained", 0)
     assert KnownValues().redact_tail(b"unchanged") == (b"unchanged", 0)
 

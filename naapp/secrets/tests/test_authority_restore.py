@@ -1,0 +1,139 @@
+"""A restored content database never serves authority removed after its backup
+(aweb-acyp head 5a; design note sections 6.1, 8.4 and 10).
+
+Each case takes a backup of the tables the act changes, makes the act through
+the code that makes it in production, puts the backup back, and runs the
+ledger's reapply, as the next start does. Before the fix the removed
+authority comes back.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import AsyncIterator
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from aweb_naapp.restore_ledger import RestoreLedger
+
+from aweb_secrets.custody.restore import CustodyLedger
+from tests.restore_support import backup, restore
+from tests.test_change_sets import (
+    ALICE,
+    CAROL,
+    World,
+    build_world,
+    by_member,
+    change_set,
+    draft,
+    enrol_owner,
+    new_secret,
+    sealed_value,
+)
+from tests.test_containment_service import act, service
+from tests.test_production_bootstrap import root as root
+from tests.test_use_approval_lineage import seed
+from tests.test_use_approvals import uses as _uses
+
+uses = _uses
+
+
+@pytest.fixture
+async def world(
+    change_set_databases, test_db_factory, tmp_path, passkey_origin
+) -> AsyncIterator[World]:
+    """The change-set world, recording to a restore ledger of its own."""
+    db, registry_db = change_set_databases
+    ledger = RestoreLedger(
+        db, await test_db_factory.create_db(suffix="authority_ledger"), name="custody ledger"
+    )
+    custody_ledger = CustodyLedger(ledger, max_backup_age=timedelta(days=30))
+    await ledger.migrate()
+    async with build_world(
+        db, registry_db, tmp_path, origin=passkey_origin, custody_ledger=custody_ledger
+    ) as built:
+        built.restore = ledger
+        yield built
+
+
+async def test_a_restore_never_serves_a_revoked_grant(uses):
+    db = uses.world.db
+    grant_id = await seed(uses)
+    svc = await service(uses)
+    taken = await backup(db, "grants")
+    await act(svc, uses, "revoke-grant", grant_id)
+
+    await restore(db, taken)
+    revoked = "SELECT revoked_at IS NOT NULL FROM {{tables.grants}} WHERE grant_id = $1"
+    assert not await db.fetch_value(revoked, grant_id)
+    await uses.world.restore.reapply()
+
+    assert await db.fetch_value(revoked, grant_id)
+
+
+@pytest.mark.parametrize("closing", ["expired", "cancelled"])
+async def test_a_restore_never_reopens_a_closed_change_set(world, closing):
+    await enrol_owner(world, ALICE, "alice@acme.com")
+    sealed = await sealed_value(world)
+    change = change_set(drafter=by_member(CAROL), changes=new_secret(sealed))
+    await draft(world, change, sealed=[sealed])
+    taken = await backup(world.db, "change_sets")
+    if closing == "expired":
+        assert await world.change_sets.expire(now=datetime.now(UTC) + timedelta(hours=2)) == 1
+    else:
+        async with world.custody.transaction() as tx:
+            await world.change_sets.cancel(
+                tx, change["change_id"], cancelled_by=CAROL.principal_did
+            )
+
+    await restore(world.db, taken)
+    state = "SELECT state FROM {{tables.change_sets}} WHERE change_id = $1"
+    assert await world.db.fetch_value(state, change["change_id"]) == "pending"
+    await world.restore.reapply()
+
+    assert await world.db.fetch_value(state, change["change_id"]) == closing
+
+
+async def test_a_restore_never_reopens_an_applied_change_set(world):
+    from tests.test_change_sets import confirm, decide
+
+    await enrol_owner(world, ALICE, "alice@acme.com")
+    sealed = await sealed_value(world)
+    change = change_set(drafter=by_member(CAROL), changes=new_secret(sealed))
+    approval_id = await draft(world, change, sealed=[sealed])
+    await decide(world, approval_id, "alice@acme.com")
+    taken = await backup(world.db, "change_sets")
+    await confirm(world, change)
+
+    await restore(world.db, taken)
+    state = "SELECT state FROM {{tables.change_sets}} WHERE change_id = $1"
+    assert await world.db.fetch_value(state, change["change_id"]) == "pending"
+    await world.restore.reapply()
+
+    assert await world.db.fetch_value(state, change["change_id"]) == "applied"
+
+
+@pytest.mark.parametrize("kind", ["use", "run"])
+async def test_a_restore_never_reopens_a_cancelled_request(root, production_ledger, kind):
+    """Through the production root: the member's cancel of a request awaiting
+    approval stays a cancel after a restore."""
+    from aweb_secrets.composition import reductions
+    from tests.test_composition import _manager
+    from tests.test_production_bootstrap import approval_request
+    from tests.test_production_cancel import cancel
+
+    service, _, configured, *_ = root
+    db = service.runtime.db()
+    pending = await approval_request(root, kind)
+    taken = await backup(db, "dispatches")
+    cancelled = await cancel(root, json.loads(pending.raw)["request_id"])
+    assert cancelled.status_code == 200, cancelled.text
+
+    await restore(db, taken)
+    assert await db.fetch_value("SELECT state FROM {{tables.dispatches}}") == "awaiting_approval"
+    async with _manager(production_ledger, configured.db_schema) as ledger_db:
+        # The next start's reapply, with the production root's registrations.
+        restore_ledger, _, _ = reductions(db, ledger_db, configured)
+        await restore_ledger.reapply()
+
+    assert await db.fetch_value("SELECT state FROM {{tables.dispatches}}") == "cancelled"

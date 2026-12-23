@@ -458,3 +458,50 @@ async def test_a_kind_states_its_unconfirmed_behaviour_when_it_registers(test_db
     _, _, restore = await _ledger(test_db_factory)
     with pytest.raises(TypeError):
         restore.reducer("no-unconfirmed", _delete_row)  # type: ignore[call-arg]
+
+
+async def test_reapply_applies_no_entry_it_could_not_settle(test_db_factory):
+    content, ledger, restore = await _ledger(test_db_factory)
+    await content.execute(ROWS)
+    await content.execute("INSERT INTO {{tables.rows}} VALUES (1, 'live')")
+    await _crash_mid_commit(content, ledger, 1)
+    # The ledger refuses the settlement once.
+    await ledger.execute("""
+        CREATE FUNCTION {{tables.refuse_settle}}() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN RAISE EXCEPTION 'settlement refused'; END $$;
+        CREATE TRIGGER refuse_settle BEFORE UPDATE ON {{tables.restore_entries}}
+            FOR EACH ROW EXECUTE FUNCTION {{tables.refuse_settle}}();
+    """)
+    gate = RestoreGate()
+    gate.register(restore.reapply)
+    with pytest.raises(Exception, match="settlement refused"):
+        await gate.reapply()
+    assert not gate.ready
+    assert [r for r, _ in (await _snapshot(content))[0]] == [1]
+    assert await ledger.fetch_value(f"SELECT state FROM {ENTRIES}") == "pending"
+
+
+async def test_an_entry_recorded_after_the_settlement_is_not_applied(test_db_factory):
+    """A writer that records once reapply's settlement has released its lock
+    (another process, during a rolling deploy) and is then refused leaves its
+    old row: reapply applies only what it settled. The writer here is the
+    ledger itself, recording a pending entry with the settlement's update,
+    for content that never changes."""
+    content, ledger, restore = await _ledger(test_db_factory)
+    await content.execute(ROWS)
+    await content.execute("INSERT INTO {{tables.rows}} VALUES (1, 'live'), (2, 'b')")
+    await _crash_mid_commit(content, ledger, 2)  # gives the settlement an update
+    await ledger.execute("""
+        CREATE FUNCTION {{tables.late_writer}}() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+            INSERT INTO {{tables.restore_entries}} (kind, key, record, state)
+            VALUES ('row-deleted', '{"id": 1}', '{}', 'pending');
+            RETURN NULL;
+        END $$;
+        CREATE TRIGGER late_writer AFTER UPDATE ON {{tables.restore_entries}}
+            FOR EACH STATEMENT EXECUTE FUNCTION {{tables.late_writer}}();
+    """)
+
+    await restore.reapply()
+
+    assert [r for r, _ in (await _snapshot(content))[0]] == [1, 2]

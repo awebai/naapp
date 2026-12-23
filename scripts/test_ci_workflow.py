@@ -64,6 +64,17 @@ class Workflow(unittest.TestCase):
         recipe = makefile.split('\nlint-scripts:', 1)[1].split('\n\n', 1)[0]
         self.assertIn('ruff check --select F,E9 scripts', recipe)
 
+    def test_the_scripts_job_refuses_an_edit_to_a_released_migration(self):
+        job = workflow()['jobs']['scripts']
+        self.assertNotIn('if', job)
+        checkout = next(step for step in job['steps'] if step.get('uses', '').startswith('actions/checkout'))
+        self.assertEqual(checkout['with']['fetch-depth'], '0')
+        self.assertEqual(checkout['with']['fetch-tags'], 'true')
+        self.assertIn('make check-migrations', [step.get('run', '') for step in job['steps']])
+        makefile = (WORKFLOWS.parents[1] / 'Makefile').read_text()
+        recipe = makefile.split('\ncheck-migrations:', 1)[1].split('\n\n', 1)[0]
+        self.assertIn('python3 scripts/check_migrations.py', recipe)
+
     def test_every_run_builds_locks_and_keeps_the_pypi_release_files(self):
         self.assertIn('release-files', ALWAYS)
         job = workflow()['jobs']['release-files']

@@ -395,87 +395,46 @@ def release_lane(package: str, version: str) -> dict[str, bytes]:
             f"{name}-{version}.tar.gz": f"{name} sdist".encode()}
 
 
-def ci_run(sha: str, *, run_id: int = 7, event: str = "push", branch: str = "main",
-           status: str = "completed", conclusion: str = "success", jobs=None) -> dict:
-    """A CI run as release_candidate.ci_runs reports it."""
-    if jobs is None:
-        jobs = [("Select the affected packages", "success"), ("Secrets lint and tests", "success"),
-                ("naapp CI", "success")]
-    return {"id": run_id, "head_sha": sha, "event": event, "head_branch": branch, "status": status,
-            "conclusion": conclusion, "html_url": f"https://github.com/awebai/naapp/actions/runs/{run_id}",
-            "jobs": [{"name": name, "conclusion": result} for name, result in jobs]}
+def receipt(root: Path, source: str = "HEAD", archive: str = "c" * 64) -> list[str]:
+    """Dispatch's receipt of a full-check run of ``source``: its commit, its tree and the archive's sha256."""
+    return [command(root, "git", "rev-parse", f"{source}^{{commit}}"),
+            command(root, "git", "rev-parse", f"{source}^{{tree}}"), archive]
 
 
-class QualifyingRunTest(unittest.TestCase):
-    """A commit qualifies by one CI run of exactly that commit in which every job succeeded."""
+class ReceiptTest(unittest.TestCase):
+    """A commit qualifies by Dispatch's receipt of the full check on that exact commit and tree."""
 
-    SHA = "a" * 40
+    def test_a_receipt_of_the_commit_and_its_tree_qualifies(self):
+        root = repository(self)
+        source = command(root, "git", "rev-parse", "HEAD")
+        cited = CANDIDATE.receipt_of(root, source, receipt(root))
+        self.assertEqual(cited, {"commit": source, "tree": command(root, "git", "rev-parse", "HEAD^{tree}"),
+                                 "archive": "c" * 64})
 
-    def test_a_green_push_run_on_main_qualifies(self):
-        green = ci_run(self.SHA)
-        self.assertEqual(CANDIDATE.qualifying_run([green], self.SHA), green)
-
-    def test_a_green_manual_run_of_the_commit_qualifies(self):
-        manual = ci_run(self.SHA, event="workflow_dispatch", branch="qualify")
-        self.assertEqual(CANDIDATE.qualifying_run([manual], self.SHA), manual)
-
-    def test_a_qualifying_run_is_found_among_others(self):
-        green = ci_run(self.SHA, run_id=9)
-        runs = [ci_run(self.SHA, run_id=8, status="completed", conclusion="cancelled"),
-                ci_run("b" * 40, run_id=10), green]
-        self.assertEqual(CANDIDATE.qualifying_run(runs, self.SHA), green)
-
-    def test_runs_that_do_not_qualify_are_refused_with_their_reasons(self):
+    def test_a_receipt_of_another_commit_or_tree_does_not_qualify(self):
+        root = repository(self)
+        source = command(root, "git", "rev-parse", "HEAD")
+        commit, tree, archive = receipt(root)
+        command(root, "git", "commit", "-q", "--allow-empty", "-m", "same tree, other commit")
+        other_commit = command(root, "git", "rev-parse", "HEAD")
+        set_version(root, "naapp/logs", "0.2.0")
+        command(root, "git", "commit", "-qam", "other tree")
+        other_tree = command(root, "git", "rev-parse", "HEAD^{tree}")
         cases = {
-            "no CI run": [],
-            "another commit": [ci_run("b" * 40)],
-            "pull_request run on feature": [ci_run(self.SHA, event="pull_request", branch="feature")],
-            "push run on feature": [ci_run(self.SHA, branch="feature")],
-            "in_progress": [ci_run(self.SHA, status="in_progress", conclusion="")],
-            "failure": [ci_run(self.SHA, conclusion="failure")],
-            "Logs lint and tests skipped": [ci_run(self.SHA, jobs=[("Logs lint and tests", "skipped"),
-                                                                     ("naapp CI", "success")])],
-            "no naapp CI job": [ci_run(self.SHA, jobs=[("Logs lint and tests", "success")])],
+            f"is for {other_commit}": [other_commit, tree, archive],
+            f"tree {other_tree}": [commit, other_tree, archive],
+            "commit 'abc' is not 40": ["abc", tree, archive],
+            "archive sha256": [commit, tree, "C" * 64],
+            "the commit, the tree and the archive sha256": [commit, tree],
         }
-        for reason, runs in cases.items():
+        for reason, fields in cases.items():
             with self.subTest(reason=reason):
-                with self.assertRaises(CANDIDATE.CandidateRefusal) as refused:
-                    CANDIDATE.qualifying_run(runs, self.SHA)
-                message = str(refused.exception)
-                self.assertIn(f"no CI run qualifies {self.SHA}", message)
-                if runs and runs[0]["head_sha"] == self.SHA:
-                    self.assertIn(reason, message)
-
-    def test_runs_are_read_from_the_ci_workflow_with_their_jobs(self):
-        stub = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, stub)
-        listed = {"workflow_runs": [{key: value for key, value in ci_run(self.SHA).items() if key != "jobs"}]}
-        jobs = {"jobs": [{"name": "naapp CI", "conclusion": "success", "steps": []}]}
-        (stub / "gh").write_text(
-            "#!/usr/bin/env python3\n"
-            "import json, sys\n"
-            "argv = sys.argv[1:]\n"
-            "open(sys.argv[0] + '.calls', 'a').write(json.dumps(argv) + '\\n')\n"
-            "if argv[:2] == ['repo', 'view']:\n"
-            "    print('awebai/naapp')\n"
-            "elif argv[1].endswith('/jobs?per_page=100'):\n"
-            f"    print({json.dumps(json.dumps(jobs))})\n"
-            "else:\n"
-            f"    print({json.dumps(json.dumps(listed))})\n"
-        )
-        (stub / "gh").chmod(0o755)
-        with patch.dict(os.environ, {"PATH": f"{stub}{os.pathsep}{os.environ['PATH']}"}):
-            runs = CANDIDATE.ci_runs(ROOT, self.SHA)
-        self.assertEqual(runs, [ci_run(self.SHA, jobs=[("naapp CI", "success")])])
-        calls = [json.loads(line) for line in (stub / "gh.calls").read_text().splitlines()]
-        self.assertEqual(calls[1:], [
-            ["api", f"repos/awebai/naapp/actions/workflows/ci.yml/runs?head_sha={self.SHA}&per_page=100"],
-            ["api", "repos/awebai/naapp/actions/runs/7/jobs?per_page=100"],
-        ])
+                with self.assertRaisesRegex(CANDIDATE.CandidateRefusal, re.escape(reason)):
+                    CANDIDATE.receipt_of(root, source, fields)
 
 
 class CandidateContractTest(unittest.TestCase):
-    """Tags are created only on a commit of main that a fully green CI run tested."""
+    """Tags are created only on a commit of main that the full check passed on merak."""
 
     def candidate(self) -> Path:
         root = repository(self)
@@ -487,34 +446,36 @@ class CandidateContractTest(unittest.TestCase):
         command(root, "git", "fetch", "-q", "origin")
         return root
 
-    def test_a_qualified_commit_is_tagged_with_its_run(self):
+    def test_a_qualified_commit_is_tagged_with_its_receipt(self):
         root = self.candidate()
         source = command(root, "git", "rev-parse", "HEAD")
+        cited = receipt(root)
         set_version(root, "naapp/logs", "0.2.0")
         command(root, "git", "commit", "-qam", "later")
         command(root, "git", "push", "-q", "origin", "main")
         printed = io.StringIO()
         with redirect_stdout(printed):
-            tagged = CANDIDATE.create_candidate(root, ["logs-v0.1.0"], source,
-                                                runs=lambda _root, sha: [ci_run(sha)])
+            tagged = CANDIDATE.create_candidate(root, ["logs-v0.1.0"], cited, source)
         self.assertEqual(tagged, source)
         self.assertIn(f"candidate PASSED: {source}", printed.getvalue())
         self.assertEqual(command(root, "git", "rev-parse", "logs-v0.1.0^{commit}"), source)
-        self.assertIn(f"CI run https://github.com/awebai/naapp/actions/runs/7 passed every job for {source}.",
-                      command(root, "git", "tag", "-l", "-n9", "logs-v0.1.0"))
+        message = command(root, "git", "tag", "-l", "--format=%(contents)", "logs-v0.1.0")
+        for field in cited:
+            self.assertIn(field, message)
 
-    def test_an_unqualified_commit_gets_no_tag(self):
+    def test_a_commit_without_its_receipt_gets_no_tag(self):
         root = self.candidate()
-        with self.assertRaisesRegex(CANDIDATE.CandidateRefusal, "no CI run qualifies"):
-            CANDIDATE.create_candidate(root, ["logs-v0.1.0"],
-                                       runs=lambda _root, sha: [ci_run(sha, conclusion="failure")])
+        command(root, "git", "commit", "-q", "--allow-empty", "-m", "later")
+        command(root, "git", "push", "-q", "origin", "main")
+        with self.assertRaisesRegex(CANDIDATE.CandidateRefusal, "the receipt is for"):
+            CANDIDATE.create_candidate(root, ["logs-v0.1.0"], receipt(root, "HEAD~1"))
         self.assertEqual(command(root, "git", "tag", "--list"), "")
 
     def test_a_commit_not_on_main_gets_no_tag(self):
         root = self.candidate()
         command(root, "git", "commit", "-q", "--allow-empty", "-m", "unpushed")
         with self.assertRaisesRegex(CANDIDATE.CandidateRefusal, "is not on origin/main"):
-            CANDIDATE.create_candidate(root, ["logs-v0.1.0"], runs=lambda _root, sha: [ci_run(sha)])
+            CANDIDATE.create_candidate(root, ["logs-v0.1.0"], receipt(root))
         self.assertEqual(command(root, "git", "tag", "--list"), "")
 
     def test_the_manifests_are_read_at_the_source_commit_not_the_checkout(self):
@@ -528,7 +489,7 @@ class CandidateContractTest(unittest.TestCase):
         root = self.candidate()
         refused = subprocess.run(
             [sys.executable, str(ROOT / "scripts/release_candidate.py"), "--source", "no-such-commit",
-             "logs-v0.1.0"],
+             "--receipt", *receipt(root), "logs-v0.1.0"],
             cwd=root, env=fixture_env(), capture_output=True, text=True,
         )
         self.assertEqual(refused.returncode, 1, refused.stdout + refused.stderr)
@@ -538,31 +499,31 @@ class CandidateContractTest(unittest.TestCase):
 
 
     def built_files(self, files: dict[str, bytes]):
-        """A download of a run's release-files artifact, recording the run it read."""
-        downloads = []
+        """A build of the release files, recording the commit it built."""
+        builds = []
 
-        def download(_root: Path, run_id: int, directory: Path) -> None:
-            downloads.append(run_id)
+        def build(_root: Path, source_sha: str, directory: Path) -> None:
+            builds.append(source_sha)
             for name, data in files.items():
                 (directory / name).write_bytes(data)
             FILES.write_sums(directory)
-        return downloads, download
+        return builds, build
 
     def files_directory(self) -> Path:
         path = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, path)
         return path / "release-files"
 
-    def test_a_pypi_tag_locks_its_lanes_files_from_the_qualifying_run(self):
+    def test_a_pypi_tag_locks_its_lanes_files_built_from_the_qualified_commit(self):
         root = self.candidate()
         support = release_lane("aweb-naapp-journey-support", "0.1.0")
-        downloads, download = self.built_files({**support, **release_lane("aweb-naapp", "0.1.0")})
+        builds, build = self.built_files({**support, **release_lane("aweb-naapp", "0.1.0")})
         files = self.files_directory()
         printed = io.StringIO()
         with redirect_stdout(printed):
-            CANDIDATE.create_candidate(root, ["secrets-v0.1.0", "logs-v0.1.0"], files=files,
-                                       runs=lambda _root, sha: [ci_run(sha, run_id=11)], download=download)
-        self.assertEqual(downloads, [11])
+            CANDIDATE.create_candidate(root, ["secrets-v0.1.0", "logs-v0.1.0"], receipt(root), files=files,
+                                       build=build)
+        self.assertEqual(builds, [command(root, "git", "rev-parse", "HEAD")])
         locked = {name: hashlib.sha256(data).hexdigest() for name, data in support.items()}
         self.assertEqual(sorted(path.name for path in (files / "secrets-v0.1.0").iterdir()), sorted(support))
         self.assertFalse((files / "logs-v0.1.0").exists())
@@ -574,10 +535,10 @@ class CandidateContractTest(unittest.TestCase):
     def test_a_pypi_tag_without_a_files_directory_gets_no_tag(self):
         root = self.candidate()
         with self.assertRaisesRegex(CANDIDATE.CandidateRefusal, "pass --files"):
-            CANDIDATE.create_candidate(root, ["secrets-v0.1.0"], runs=lambda _root, sha: [ci_run(sha)])
+            CANDIDATE.create_candidate(root, ["secrets-v0.1.0"], receipt(root))
         self.assertEqual(command(root, "git", "tag", "--list"), "")
 
-    def test_release_files_that_are_not_what_the_run_locked_get_no_tag(self):
+    def test_release_files_that_are_not_what_the_build_locked_get_no_tag(self):
         root = self.candidate()
         cases = {
             "has sha256": lambda directory: (
@@ -587,44 +548,50 @@ class CandidateContractTest(unittest.TestCase):
         }
         for reason, damage in cases.items():
             with self.subTest(reason=reason):
-                _downloads, download = self.built_files(release_lane("aweb-naapp-journey-support", "0.1.0"))
+                _builds, build = self.built_files(release_lane("aweb-naapp-journey-support", "0.1.0"))
 
-                def damaged(root_: Path, run_id: int, directory: Path) -> None:
-                    download(root_, run_id, directory)
+                def damaged(root_: Path, source_sha: str, directory: Path) -> None:
+                    build(root_, source_sha, directory)
                     damage(directory)
                     if reason != "has sha256":
                         FILES.write_sums(directory)
                 with self.assertRaisesRegex(VERSIONS.VersionRefusal, reason):
-                    CANDIDATE.create_candidate(root, ["secrets-v0.1.0"], files=self.files_directory(),
-                                               runs=lambda _root, sha: [ci_run(sha)], download=damaged)
+                    CANDIDATE.create_candidate(root, ["secrets-v0.1.0"], receipt(root),
+                                               files=self.files_directory(), build=damaged)
                 self.assertEqual(command(root, "git", "tag", "--list"), "")
 
     def test_a_release_files_directory_that_exists_for_any_tag_creates_none(self):
         root = self.candidate()
-        _downloads, download = self.built_files({**release_lane("aweb-naapp-journey-support", "0.1.0"),
+        _builds, build = self.built_files({**release_lane("aweb-naapp-journey-support", "0.1.0"),
                                                  **release_lane("aweb-secrets-values", "0.1.0rc1"),
                                                  **release_lane("aweb-secrets-runner", "0.1.0rc1")})
         files = self.files_directory()
         (files / "secrets-v0.1.0").mkdir(parents=True)
         with self.assertRaisesRegex(CANDIDATE.CandidateRefusal, "secrets-v0.1.0 already exists"):
-            CANDIDATE.create_candidate(root, ["aweb-secrets-runner-v0.1.0rc1", "secrets-v0.1.0"], files=files,
-                                       runs=lambda _root, sha: [ci_run(sha)], download=download)
+            CANDIDATE.create_candidate(root, ["aweb-secrets-runner-v0.1.0rc1", "secrets-v0.1.0"], receipt(root),
+                                       files=files, build=build)
         self.assertFalse((files / "aweb-secrets-runner-v0.1.0rc1").exists())
         self.assertEqual(command(root, "git", "tag", "--list"), "")
 
-    def test_the_release_files_are_the_qualifying_runs_artifact(self):
-        stub = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, stub)
-        (stub / "gh").write_text(
-            "#!/usr/bin/env python3\n"
-            "import json, sys\n"
-            "open(sys.argv[0] + '.calls', 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n"
-        )
-        (stub / "gh").chmod(0o755)
-        with patch.dict(os.environ, {"PATH": f"{stub}{os.pathsep}{os.environ['PATH']}"}):
-            CANDIDATE.download_release_files(ROOT, 42, stub / "files")
-        self.assertEqual(json.loads((stub / "gh.calls").read_text()),
-                         ["run", "download", "42", "--name", "release-files", "--dir", str(stub / "files")])
+    def test_the_release_files_are_built_from_the_qualified_commit_not_the_checkout(self):
+        builder = "import pathlib, subprocess, sys\n" \
+            "out = pathlib.Path(sys.argv[sys.argv.index('--out') + 1])\n" \
+            "head = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=pathlib.Path(__file__).parent," \
+            " capture_output=True, text=True, check=True).stdout.strip()\n" \
+            "(out / 'built-at').write_text(head + ' ' + sys.argv[1])\n"
+        root = repository(self)
+        (root / "scripts").mkdir()
+        (root / "scripts/release_files.py").write_text(builder)
+        command(root, "git", "add", ".")
+        command(root, "git", "commit", "-qm", "builder")
+        source = command(root, "git", "rev-parse", "HEAD")
+        (root / "scripts/release_files.py").write_text("raise SystemExit('the checkout built it')\n")
+        command(root, "git", "commit", "-qam", "later")
+        out = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, out)
+        CANDIDATE.build_release_files(root, source, out)
+        self.assertEqual((out / "built-at").read_text(), f"{source} build")
+        self.assertEqual(command(root, "git", "worktree", "list", "--porcelain").count("worktree "), 1)
 
 
 class CustomerReleaseContractTest(unittest.TestCase):

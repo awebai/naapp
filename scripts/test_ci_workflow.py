@@ -1,4 +1,5 @@
 """The CI workflow and its required check agree on every job and package."""
+import re
 import unittest
 from pathlib import Path
 
@@ -91,6 +92,30 @@ class Workflow(unittest.TestCase):
             for event, settings in (triggers.items() if isinstance(triggers, dict) else ()):
                 with self.subTest(workflow=path.name, event=event):
                     self.assertFalse({'paths', 'paths-ignore'} & set(settings or {}))
+
+    def test_the_test_workflow_starts_only_by_hand(self):
+        self.assertEqual(set(workflow()['on']), {'workflow_dispatch'})
+
+    def test_the_publishing_workflows_keep_their_triggers(self):
+        def triggers(name):
+            return yaml.load((WORKFLOWS / name).read_text(), Loader=yaml.BaseLoader)['on']
+        self.assertEqual(triggers('pypi-release.yml'), {'release': {'types': ['published']}})
+        image = triggers('service-image-release.yml')
+        self.assertEqual(set(image), {'push', 'workflow_dispatch'})
+        self.assertEqual(set(image['push']), {'tags'})
+
+    def test_the_full_check_runs_every_check_of_the_test_workflow(self):
+        makefile = (WORKFLOWS.parents[1] / 'Makefile').read_text()
+        recipe = makefile.split('\nrelease-checks:', 1)[1].split('\n\n', 1)[0]
+        full_check = set(re.findall(r'\$\(MAKE\) ([\w-]+)', recipe))
+        for name, job in workflow()['jobs'].items():
+            if name in ('plan', 'result'):
+                continue
+            for step in job['steps']:
+                for target in re.findall(r'\bmake ([\w-]+)', step.get('run', '')):
+                    with self.subTest(job=name, target=target):
+                        self.assertIn(target, full_check)
+        self.assertIn('python3 scripts/release_files.py build --out', recipe)
 
     def test_every_job_runs_make_targets_at_the_repository_root(self):
         for name, job in workflow()['jobs'].items():

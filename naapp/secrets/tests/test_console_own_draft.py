@@ -62,6 +62,17 @@ async def test_the_drafting_owner_confirms_in_place(root):
     assert await _state(root) == "applied"
 
 
+async def test_no_link_is_mailed_for_the_owners_own_draft(root):
+    _, _, _, _, _, smtp, *_ = root
+    owner = await enrolled_owner(root)
+    before = [r for r in smtp.received if r.rcpt_tos == [owner.body["contact"]]]
+
+    await _draft(root, owner)
+
+    after = [r for r in smtp.received if r.rcpt_tos == [owner.body["contact"]]]
+    assert after == before
+
+
 async def test_the_session_cookie_without_the_owners_passkey_cannot_confirm(root):
     _, client, configured, *_ = root
     owner = await enrolled_owner(root)

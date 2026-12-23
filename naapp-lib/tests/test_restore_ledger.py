@@ -263,20 +263,9 @@ async def _crash_mid_commit(
     """Kill the actor before its content commit, or with ``after_commit`` just
     after it, before the ledger hears that it committed."""
     await content.execute(HOLD_COMMIT)
-    actor = await asyncio.create_subprocess_exec(
-        # -P: the tests directory must not shadow the standard library.
-        sys.executable, "-P", str(Path(__file__).with_name("restore_crash_actor.py")),
-        content.config.get_dsn(), ledger.config.get_dsn(), content.config.schema_name, str(row_id),
-        kind,
-    )
+    actor = await _actor(content, ledger, row_id, kind)
     try:
-        async def held() -> bool:
-            return bool(await content.fetch_value(
-                "SELECT count(*) FROM pg_stat_activity"
-                " WHERE application_name = 'restore-crash-actor' AND wait_event = 'PgSleep'"
-            ))
-
-        await _until(held)
+        await _until(lambda: _held(content))
         assert await ledger.fetch_value(
             f"SELECT state FROM {ENTRIES} ORDER BY seq DESC LIMIT 1"
         ) == "pending"
@@ -318,6 +307,22 @@ async def _crash_mid_commit(
     await content.execute("DROP TRIGGER hold_commit ON {{tables.rows}}")
     await content.execute("DROP TABLE {{tables.release_commit}}")
     await content.execute("DROP FUNCTION {{tables.hold_commit}}()")
+
+
+async def _actor(content, ledger, row_id: int, kind: str):
+    return await asyncio.create_subprocess_exec(
+        # -P: the tests directory must not shadow the standard library.
+        sys.executable, "-P", str(Path(__file__).with_name("restore_crash_actor.py")),
+        content.config.get_dsn(), ledger.config.get_dsn(), content.config.schema_name, str(row_id),
+        kind,
+    )
+
+
+async def _held(content) -> bool:
+    return bool(await content.fetch_value(
+        "SELECT count(*) FROM pg_stat_activity"
+        " WHERE application_name = 'restore-crash-actor' AND wait_event = 'PgSleep'"
+    ))
 
 
 async def held_any(content) -> bool:
@@ -379,7 +384,7 @@ async def test_a_crash_after_the_content_commit_is_confirmed_by_its_marker(test_
     assert [r for r, _ in (await _snapshot(content))[0]] == [2]
 
 
-async def test_a_failed_content_commit_abandons_its_entries(test_db_factory):
+async def test_a_commit_that_raises_leaves_its_entries_for_reapply_to_settle(test_db_factory):
     content, ledger, restore = await _ledger(test_db_factory)
     await content.execute(ROWS)
     await content.execute(
@@ -391,9 +396,62 @@ async def test_a_failed_content_commit_abandons_its_entries(test_db_factory):
             restore.defer(tx, "row-deleted", {"id": 1}, {})
             await _delete_row(tx, {"id": 1}, {})
             await tx.execute("INSERT INTO {{tables.once}} VALUES (1), (1)")
-    assert await ledger.fetch_value(f"SELECT state FROM {ENTRIES}") == "abandoned"
+    # A raised commit is no proof that nothing committed: the entry stays
+    # pending, and reapply settles it by its marker (here none: abandoned).
+    assert await ledger.fetch_value(f"SELECT state FROM {ENTRIES}") == "pending"
     await restore.reapply()
+    assert await ledger.fetch_value(f"SELECT state FROM {ENTRIES}") == "abandoned"
     assert [r for r, _ in (await _snapshot(content))[0]] == [1]
+
+
+async def test_reapply_waits_for_a_writer_in_its_commit(test_db_factory):
+    content, ledger, restore = await _ledger(test_db_factory)
+    await content.execute(ROWS)
+    await content.execute("INSERT INTO {{tables.rows}} VALUES (1, 'a'), (2, 'b')")
+    await content.execute(HOLD_COMMIT)
+    actor = await _actor(content, ledger, 1, "row-deleted")
+    try:
+        await _until(lambda: _held(content))
+        reapplying = asyncio.create_task(restore.reapply())
+
+        async def waiting() -> bool:
+            return bool(await content.fetch_value(
+                "SELECT count(*) FROM pg_stat_activity"
+                " WHERE datname = current_database() AND wait_event = 'advisory'"
+            ))
+
+        await _until(waiting)
+        await content.execute("INSERT INTO {{tables.release_commit}} VALUES (TRUE)")
+        await asyncio.wait_for(reapplying, 20)
+    finally:
+        actor.kill()
+        await actor.wait()
+    assert await ledger.fetch_value(f"SELECT state FROM {ENTRIES}") == "confirmed"
+    assert [r for r, _ in (await _snapshot(content))[0]] == [2]
+
+
+async def test_an_unconfirmed_entry_stays_unconfirmed_across_restores(test_db_factory):
+    content, ledger, restore = await _ledger(test_db_factory)
+    kept = []
+
+    async def keep(tx, key, record) -> None:
+        kept.append(key["id"])
+
+    restore.reducer("row-kept", _delete_row, unconfirmed=keep)
+    await content.execute(ROWS)
+    await content.execute("INSERT INTO {{tables.rows}} VALUES (1, 'a'), (2, 'b'), (3, 'c')")
+    backup = await _snapshot(content)
+    await _delete(restore, content, 2)
+    await _crash_mid_commit(content, ledger, 1, kind="row-kept")
+
+    for _ in range(2):
+        await _restore(content, backup)
+        await restore.reapply()
+
+    assert kept == [1, 1]
+    assert await ledger.fetch_value(
+        f"SELECT state FROM {ENTRIES} WHERE kind = 'row-kept'"
+    ) == "unconfirmed"
 
 
 async def test_a_kind_states_its_unconfirmed_behaviour_when_it_registers(test_db_factory):

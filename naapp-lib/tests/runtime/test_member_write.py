@@ -1,8 +1,9 @@
 """The member check runs before commit and a refusal rolls the write back."""
 
 import pytest
-from aweb_naapp.runtime.member_standing import member_write
 from fastapi import HTTPException
+
+from aweb_naapp.runtime.member_standing import member_write
 
 
 @pytest.mark.parametrize("allowed", [True, False])

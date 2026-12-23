@@ -164,3 +164,56 @@ async def test_a_store_refuses_a_ledger_of_another_database(test_db_factory):
     with pytest.raises(ValueError, match="content database"):
         PgApprovalStore(db, reductions=Reductions(restore, max_backup_age=timedelta(days=30)))
     PgApprovalStore(db, reductions=NO_RESTORE_LEDGER)
+
+
+async def test_two_stores_share_one_ledger_and_each_has_its_entries_reduced(test_db_factory):
+    """Two approvals stores in different schemas of one database, on one
+    shared pool (pgdbm's production pattern: no per-manager config), record
+    to one ledger; each one's reductions are applied in its own schema.
+    naapp-review F1 on #167."""
+    from pgdbm import AsyncDatabaseManager, DatabaseConfig
+
+    seed = await test_db_factory.create_db(suffix="approvals", schema="app")
+    pool = await AsyncDatabaseManager.create_shared_pool(
+        DatabaseConfig(connection_string=seed.config.get_dsn())
+    )
+    try:
+        first_db = AsyncDatabaseManager(pool=pool, schema="app")
+        second_db = AsyncDatabaseManager(pool=pool, schema="app_two")
+        await second_db.execute('CREATE SCHEMA IF NOT EXISTS "app_two"')
+        restore = RestoreLedger(
+            first_db, await test_db_factory.create_db(suffix="approvals_ledger"), name="approvals ledger"
+        )
+        await restore.migrate()
+        reductions = Reductions(restore, max_backup_age=timedelta(days=30))
+        worlds = [await build_world(db, reductions=reductions) for db in (first_db, second_db)]
+        # The same manager again is the same registration, not an error.
+        PgApprovalStore(first_db, reductions=reductions)
+
+        pending = [(await mint(world))[1] for world in worlds]
+        approval_tables = TABLES[:3]
+        taken = [
+            {t: await world.store.db.fetch_all(f"SELECT * FROM {{{{tables.{t}}}}}") for t in approval_tables}
+            for world in worlds
+        ]
+        for world, approval in zip(worlds, pending, strict=True):
+            await world.approvals.revoke(approval.approval_id, revoked_by="owner-1")
+        for world, backup in zip(worlds, taken, strict=True):
+            async with world.store.db.transaction() as tx:
+                await tx.execute("SET LOCAL session_replication_role = replica")
+                for table in reversed(approval_tables):
+                    await tx.execute(f"DELETE FROM {{{{tables.{table}}}}}")
+                for table in approval_tables:
+                    for row in backup[table]:
+                        columns = list(row.keys())
+                        marks = ", ".join(f"${i}" for i in range(1, len(columns) + 1))
+                        await tx.execute(
+                            f"INSERT INTO {{{{tables.{table}}}}} ({', '.join(columns)}) VALUES ({marks})",
+                            *row.values(),
+                        )
+        await restore.reapply()
+
+        for world, approval in zip(worlds, pending, strict=True):
+            assert await _state(world, approval.approval_id) == ("revoked", True, True)
+    finally:
+        await pool.close()

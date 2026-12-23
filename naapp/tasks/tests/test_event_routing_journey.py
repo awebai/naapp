@@ -202,7 +202,7 @@ async def test_each_teams_event_reaches_only_its_own_mounted_server(
     await _create_task(journey, journey.teams["b"], "Theirs")
 
     await _until(store_b.blocks_a_write)
-    await held.enter_async_context(_Held(journey.runtime.db(), "outbox_deliveries"))
+    outbox = await held.enter_async_context(_Held(journey.runtime.db(), "outbox_deliveries"))
     await store_b.release()
 
     async def both_delivered() -> bool:
@@ -216,9 +216,21 @@ async def test_each_teams_event_reaches_only_its_own_mounted_server(
         targets = [seen.request_line.split(" ")[1] for seen in coordination.site.tls.seen]
         assert "/api/v1/events/app" in targets
         assert all(target.startswith("/api/") for target in targets), targets
-    delivered = await journey.runtime.db().fetch_all(
-        "SELECT target_id, state FROM {{tables.outbox_deliveries}}"
-    )
+
+    # A server stores the event before it answers; the drain records the
+    # delivery once the answer is back.
+    await outbox.release()
+
+    async def deliveries() -> list[Any]:
+        return await journey.runtime.db().fetch_all(
+            "SELECT target_id, state FROM {{tables.outbox_deliveries}}"
+        )
+
+    async def both_recorded() -> bool:
+        return [row["state"] for row in await deliveries()] == ["delivered", "delivered"]
+
+    await _until(both_recorded)
+    delivered = await deliveries()
     assert [(row["target_id"], row["state"]) for row in delivered] == [
         ("app-events:team-server", "delivered"),
         ("app-events:team-server", "delivered"),

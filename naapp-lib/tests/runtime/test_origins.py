@@ -27,6 +27,11 @@ def _apps() -> tuple[FastAPI, FastAPI, list[str]]:
         seen.append("agent")
         return {"cookie": request.headers.get("cookie"), "cookies": dict(request.cookies)}
 
+    @agent.get("/live")
+    async def agent_live(request: Request) -> dict[str, Any]:
+        seen.append("agent-live")
+        return {"cookies": dict(request.cookies)}
+
     @agent.get("/v1/sets-cookie")
     async def agent_sets_cookie(response: Response) -> dict[str, str]:
         response.set_cookie("session", "agent-session")
@@ -119,6 +124,29 @@ async def test_a_request_for_another_host_is_misdirected(host: str) -> None:
     assert response.status_code == 421
     assert response.json()["code"] == "unknown_origin"
     assert seen == []
+
+
+@pytest.mark.parametrize(
+    "host",
+    ["svc-abcd.onrender.com", "console.example", "10.0.0.7:10000", ""],
+    ids=["platform-host", "human-origin", "internal-address", "empty"],
+)
+async def test_any_host_gets_the_agent_apps_live_probe_and_nothing_else(host: str) -> None:
+    # A platform health check names a host of its choosing (Render: one of the
+    # service's custom domains, or its onrender.com host before one is
+    # verified). /live checks nothing and carries no credential.
+    agent, human, seen = _apps()
+    app = split_origins(agent, human, agent_origin=AGENT, human_origin=HUMAN)
+    async with _client(app, AGENT) as client:
+        live = await client.get("/live", headers={"Host": host, "Cookie": "__Host-console=s"})
+        misdirected = await client.get("/v1/echo", headers={"Host": host})
+        not_get = await client.post("/live", headers={"Host": host})
+    assert live.status_code == 200
+    assert live.json() == {"cookies": {}}
+    if host != "console.example":
+        assert misdirected.status_code == 421
+        assert not_get.status_code == 421
+    assert seen == ["agent-live"]
 
 
 async def test_a_host_matches_with_or_without_its_default_port_and_in_any_case() -> None:

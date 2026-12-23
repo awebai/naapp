@@ -3,8 +3,8 @@ it served as a separate deployment rather than in the test's own process.
 
 :func:`running_production_registry` serves it in its own process, from the
 locked project ``PRODUCTION_AWID_PROJECT`` names (in this repository,
-``scripts/test-egress/production-awid``, pinned to the same aweb
-one-organisation commit as every naapp project), on a schema of its own in the test's
+``scripts/test-egress/production-awid``, locked to the same PyPI AWID release
+as the other projects), on a schema of its own in the test's
 PostgreSQL. It yields the same :class:`awid_service.testing.Registry` the
 in-process registry gives: seeding writes go to the release's own tables (the
 same 001-011 schema), and its ``transport`` carries each request over real HTTP

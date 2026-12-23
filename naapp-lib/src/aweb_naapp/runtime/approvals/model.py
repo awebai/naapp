@@ -268,7 +268,10 @@ class SessionPresentation:
     """The second way to present a decision: the app has authenticated a
     current session on its own origin for this approver scope and subject.
     It locates only the requester's own candidate; the fresh assertion over
-    the frozen request is still the authority, and no link is used."""
+    the frozen request is still the authority, and no link is used.
+
+    The app builds it only from a session it authenticated itself on its own
+    human origin, never from request content: this library cannot check that."""
 
     scope: str
     subject: str

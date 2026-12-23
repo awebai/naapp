@@ -86,3 +86,15 @@ async def test_the_session_never_replaces_the_assertion(world: World):
 
     assert await refusal(forged) in (Refusal.AUTHENTICATION_FAILED, Refusal.APPROVER_MISMATCH)
     assert (await world.approvals.get(approval.approval_id)).state is ApprovalState.PENDING
+
+
+async def test_a_session_is_refused_where_the_policy_forbids_requester_approval(world: World):
+    # Four-eyes rests on this: once the policy excludes the requester, their
+    # session locates a candidate who may not decide.
+    approval = await _own(world)
+    world.policies.set(policy(allow_requester_approval=False))
+
+    refused = await refusal(_decide(world, approval, session=OWN))
+
+    assert refused in (Refusal.PRESENTATION_MISMATCH, Refusal.NO_ELIGIBLE_APPROVER)
+    assert (await world.approvals.get(approval.approval_id)).state is ApprovalState.PENDING

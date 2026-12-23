@@ -29,3 +29,14 @@ reader.
 Re-freezing in place is unavailable once any environment holds those records
 or readers. If the pre-deployment condition above is false, this extension
 requires `destination/2` instead.
+
+## The team subject (aweb-aejx)
+
+`grant/1`'s `subject` gains a third form, `{"team": "<team_id>"}`: every member
+admitted with a current certificate of the installation's team. The field set
+of every shape is unchanged; only the values `subject` accepts widen. Every
+existing case is byte-identical, including covered bytes and digests;
+regeneration appends one positive case (`team-grant`) and three refusals (a
+template naming the team, a team that is not a team id, two subjects at once).
+An older strict reader refuses a team subject, so the widening fails closed
+there rather than granting anything.

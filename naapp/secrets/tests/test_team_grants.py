@@ -81,18 +81,28 @@ async def _to_the_team(root, kind: str = "use", **policy_changes):
     return pending, policy
 
 
-async def _agent(root, name: str, *, team_id: str | None = None) -> Member:
-    """An ephemeral agent: a fresh key, a certificate naming no did:aw."""
+async def _agent(root, name: str, *, other_team: bool = False) -> Member:
+    """An ephemeral agent: a fresh key, a certificate naming no did:aw. With
+    ``other_team``, of a second team in the installing team's namespace."""
     _, client, _, member, *_ = root
-    same_team = team_id is None
-    agent = Member(
-        team_id=member.team_id if same_team else team_id,
-        **({"team_key": member.team_key} if same_team else {}),
-        certificate_id=name,
-        alias=name,
-        extra_cert_fields={"lifetime": "ephemeral"},
-    )
-    await client.owner_fixture_registry.add_certificate(
+    registry = client.owner_fixture_registry
+    if other_team:
+        agent = Member(
+            team_id="strangers:" + member.team_id.split(":", 1)[1],
+            certificate_id=name,
+            alias=name,
+            extra_cert_fields={"lifetime": "ephemeral"},
+        )
+        await registry.add_team(agent.team_id, agent.team_did_key)
+    else:
+        agent = Member(
+            team_id=member.team_id,
+            team_key=member.team_key,
+            certificate_id=name,
+            alias=name,
+            extra_cert_fields={"lifetime": "ephemeral"},
+        )
+    await registry.add_certificate(
         agent.certificate(), team_key=agent.team_key
     )
     return agent
@@ -142,12 +152,14 @@ async def test_a_member_with_no_grant_of_its_own_uses_a_team_credential(root):
 async def test_a_member_of_another_team_is_refused(root):
     await _to_the_team(root)
     before = await _intent_grants(root)
-    stranger = await _agent(root, "stranger-1", team_id="other.aweb.ai:agents")
+    stranger = await _agent(root, "stranger-1", other_team=True)
     path, body = _use()
 
     reply = await _post(root, stranger, path, body)
 
-    assert reply.status_code in (401, 403), reply.text
+    # Its team installed no Secrets, so the app cannot verify an installation for
+    # it and fails closed before reading any grant.
+    assert reply.status_code in (401, 403, 503), reply.text
     assert await _intent_grants(root) == before
 
 

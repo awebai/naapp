@@ -256,11 +256,16 @@ async def _revoke_links(tx: TransactionManager, approval_ids: list[str], at: dat
 
 class _PgLockedApproval:
     def __init__(
-        self, tx: TransactionManager, approval: Approval | None, reductions: Reductions
+        self,
+        tx: TransactionManager,
+        approval: Approval | None,
+        reductions: Reductions,
+        schema: str,
     ) -> None:
         self.transaction = tx
         self.approval = approval
         self._reductions = reductions
+        self._schema = schema
 
     async def _update(self, assignments: str, *args: Any) -> Approval:
         assert self.approval is not None
@@ -301,7 +306,7 @@ class _PgLockedApproval:
             await self._reductions.record(
                 self.transaction,
                 REJECTED,
-                {"approval_id": self.approval.approval_id},
+                {"approval_id": self.approval.approval_id, "schema": self._schema},
                 {
                     "decided_scope": decided_by.scope,
                     "decided_subject": decided_by.subject,
@@ -340,7 +345,7 @@ class _PgLockedApproval:
         await self._reductions.record(
             self.transaction,
             REVOKED,
-            {"approval_id": self.approval.approval_id},
+            {"approval_id": self.approval.approval_id, "schema": self._schema},
             {},
             from_state=self.approval.state.value,
         )
@@ -388,14 +393,16 @@ class PgApprovalStore:
             raise ValueError("the restore ledger must reduce this store's content database")
         self.db = db
         self._reductions = reductions
+        self._schema = db.schema or "public"
         # Each is a pure reduction (it replaces nothing): its unconfirmed
         # reducer is the reducer.
+        reductions.bind(MIGRATION_MODULE, db)
         for kind, function in (
             (REVOKED, _reduce_revoked),
             (REJECTED, _reduce_rejected),
             (CANDIDATE_RETIRED, _reduce_candidate_retired),
         ):
-            reduce = partial(function, db)
+            reduce = partial(function, reductions)
             reductions.register(kind, reduce, unconfirmed=reduce)
 
     async def migrate(self) -> None:
@@ -588,7 +595,7 @@ class PgApprovalStore:
                     "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
                     f"{MIGRATION_MODULE}:{approval.request_sha256}",
                 )
-            yield _PgLockedApproval(t, approval, self._reductions)
+            yield _PgLockedApproval(t, approval, self._reductions, self._schema)
 
     async def lock_many(self, approval_ids: Sequence[str], tx: TransactionManager) -> None:
         """Hold existing approval rows in ID order until the caller's transaction ends."""
@@ -634,7 +641,7 @@ class PgApprovalStore:
             await self._reductions.record(
                 tx,
                 CANDIDATE_RETIRED,
-                {"approval_id": row["approval_id"], "subject": subject},
+                {"approval_id": row["approval_id"], "subject": subject, "schema": self._schema},
                 {},
                 from_state="candidate",
             )
@@ -660,7 +667,11 @@ class PgApprovalStore:
         )
         for row in live:
             await self._reductions.record(
-                tx, REVOKED, {"approval_id": row["approval_id"]}, {}, from_state=row["state"]
+                tx,
+                REVOKED,
+                {"approval_id": row["approval_id"], "schema": self._schema},
+                {},
+                from_state=row["state"],
             )
         rows = await tx.fetch_all(
             f"UPDATE {{{{tables.approvals}}}} SET revoked_at = $2, "
@@ -696,8 +707,12 @@ async def _revoke_links_of(db: AsyncDatabaseManager, tx: TransactionManager, app
 
 
 async def _reduce_revoked(
-    db: AsyncDatabaseManager, tx: TransactionManager, key: Mapping[str, Any], record: Mapping[str, Any]
+    reductions: Reductions,
+    tx: TransactionManager,
+    key: Mapping[str, Any],
+    record: Mapping[str, Any],
 ) -> None:
+    db = reductions.manager(MIGRATION_MODULE, key["schema"])
     states = revocable_from(record["from_state"])
     await _run(
         db,
@@ -713,8 +728,12 @@ async def _reduce_revoked(
 
 
 async def _reduce_rejected(
-    db: AsyncDatabaseManager, tx: TransactionManager, key: Mapping[str, Any], record: Mapping[str, Any]
+    reductions: Reductions,
+    tx: TransactionManager,
+    key: Mapping[str, Any],
+    record: Mapping[str, Any],
 ) -> None:
+    db = reductions.manager(MIGRATION_MODULE, key["schema"])
     # Pending is an approval's first state: only a pending row can be rejected.
     await _run(
         db,
@@ -732,8 +751,12 @@ async def _reduce_rejected(
 
 
 async def _reduce_candidate_retired(
-    db: AsyncDatabaseManager, tx: TransactionManager, key: Mapping[str, Any], record: Mapping[str, Any]
+    reductions: Reductions,
+    tx: TransactionManager,
+    key: Mapping[str, Any],
+    record: Mapping[str, Any],
 ) -> None:
+    db = reductions.manager(MIGRATION_MODULE, key["schema"])
     await _run(
         db,
         tx,

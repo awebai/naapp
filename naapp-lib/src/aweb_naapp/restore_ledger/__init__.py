@@ -284,11 +284,15 @@ class RestoreLedger:
             )
 
     async def seen(self, tx: TransactionManager, seq: int) -> None:
-        """Mark ``seq`` applied, in the content transaction that applied it."""
-        await tx.execute(
-            "INSERT INTO {{tables.restore_high_water}} (singleton, seq) VALUES (TRUE, $1)"
-            " ON CONFLICT (singleton) DO UPDATE"
-            " SET seq = greatest({{tables.restore_high_water}}.seq, EXCLUDED.seq)",
+        """Mark ``seq`` applied, in the content transaction that applied it,
+        in this ledger's content schema whatever schema ``tx`` renders: a
+        component may hand its own manager's view of the connection."""
+        await tx.connection.execute(
+            self.content.prepare_query(
+                "INSERT INTO {{tables.restore_high_water}} (singleton, seq) VALUES (TRUE, $1)"
+                " ON CONFLICT (singleton) DO UPDATE"
+                " SET seq = greatest({{tables.restore_high_water}}.seq, EXCLUDED.seq)"
+            ),
             seq,
         )
 
@@ -434,6 +438,23 @@ class Reductions:
             raise ValueError("max_backup_age must be positive")
         self.restore, self._age = restore, max_backup_age
         self._registered: dict[str, tuple[str, str]] = {}
+        self._managers: dict[tuple[str, str], AsyncDatabaseManager] = {}
+
+    def bind(self, component: str, manager: AsyncDatabaseManager) -> None:
+        """Make ``manager`` the one that renders ``component``'s reductions
+        recorded from its schema."""
+        self._managers[(component, manager.schema or "public")] = manager
+
+    def manager(self, component: str, schema: str) -> AsyncDatabaseManager:
+        """The manager that renders ``component``'s reductions recorded from
+        ``schema``. None bound for it refuses: reapply cannot reduce a schema
+        no component of this start serves."""
+        try:
+            return self._managers[(component, schema)]
+        except KeyError:
+            raise RestoreRefused(
+                f"no {component} store in schema {schema} to reduce its recorded entries"
+            ) from None
 
     @property
     def content(self) -> AsyncDatabaseManager:
@@ -478,6 +499,10 @@ class Reductions:
 class _RecordsNothing(Reductions):
     def __init__(self) -> None:
         self._registered = {}
+        self._managers = {}
+
+    def bind(self, component: str, manager: AsyncDatabaseManager) -> None:
+        return None
 
     @property
     def content(self) -> AsyncDatabaseManager:
@@ -498,11 +523,8 @@ NO_RESTORE_LEDGER: Reductions = _RecordsNothing()
 
 
 def _name(function: Any) -> str:
-    """A reducer's identity: its module-level function, and the schema of the
-    manager a ``functools.partial`` binds it to, so two components rendering
-    different schemas never share one registration."""
+    """A reducer's identity, in memory only: its module-level function. A
+    component binds its manager per schema with :meth:`Reductions.bind`, and its
+    reducers find the one for each entry's recorded schema."""
     inner = getattr(function, "func", function)
-    bound = getattr(function, "args", ())
-    config = getattr(bound[0], "config", None) if bound else None
-    schema = f"@{getattr(config, 'schema', None)}" if config is not None else ""
-    return f"{inner.__module__}.{inner.__qualname__}{schema}"
+    return f"{inner.__module__}.{inner.__qualname__}"

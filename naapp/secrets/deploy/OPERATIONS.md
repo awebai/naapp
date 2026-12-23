@@ -305,8 +305,11 @@ Set both before deploying the new image:
    older than the pruning.
    - **Compose:** set `SECRETS_MAX_BACKUP_AGE_SECONDS` in the env file.
      `compose.secrets.yaml` refuses to start without it.
-   - **Helm:** set it as the value `secrets.maxBackupAgeSeconds`, rendered to
-     the same environment variable.
+   - **Helm:** render it to the same environment variable from the chart's
+     values. The team deployment's descriptor (aweb
+     `deploy/team/descriptors/secrets.md`) names Secrets' values; it gains
+     `secrets.maxBackupAgeSeconds` and the ledger file mount with this
+     release, as does its vendored `deploy/team/services/compose.secrets.yaml`.
 
 The first start on the new release migrates the ledger database and finds
 nothing to reapply. Nothing earlier is recorded in it: destroys made before

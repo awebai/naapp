@@ -938,6 +938,45 @@ async def test_a_check_that_only_reads_what_prepare_locked_is_accepted(
     assert (await _state(installations, machine, dispatch_id)).state is State.DISPATCHING
 
 
+async def test_a_check_that_replans_a_prepared_read_is_accepted(
+    db: AsyncDatabaseManager, machine: Dispatches
+) -> None:
+    """aweb-aeit: planning a locking read locks every index of its table.
+
+    prepare runs a read whose plan this connection has cached, which locks the
+    table and the one index the plan uses. Another session's ANALYZE (in a long
+    run, autoanalyze) invalidates that plan, so check's same read is planned
+    again and the planner locks the table's other index too. That is the same
+    table lock prepare took, not a lock the check adds.
+    """
+    await db.execute(
+        "CREATE TABLE {{tables.members}} (member_id TEXT PRIMARY KEY, team_id TEXT NOT NULL)"
+    )
+    await db.execute("CREATE INDEX members_by_team ON {{tables.members}} (team_id)")
+    await db.execute("INSERT INTO {{tables.members}} VALUES ('member-1', 'team-1')")
+    read = "SELECT 1 FROM {{tables.members}} WHERE member_id = $1 FOR SHARE"
+
+    async def prepare(tx: TransactionManager) -> None:
+        await tx.execute(read, "member-1")
+        await db.execute("ANALYZE {{tables.members}}")
+
+    async def check(tx: TransactionManager, dispatch: Dispatch) -> None:
+        await tx.execute(read, "member-1")
+
+    dispatch_id = await _admitted(db, machine)
+    async with db.acquire() as conn:
+        warm = TransactionManager(conn, db)
+        # Five custom plans, then the cached generic plan (plan_cache_mode auto).
+        for _ in range(6):
+            await warm.execute(read, "member-1")
+        async with conn.transaction():
+            tx = TransactionManager(conn, db)
+            await machine.begin_dispatch(
+                tx, dispatch_id, fence=CallFence(check=check, prepare=prepare)
+            )
+    assert (await _state(db, machine, dispatch_id)).state is State.DISPATCHING
+
+
 def _installation_fence(*, mode: str, hold: float = 0.0) -> CallFence:
     """An installation fence: prepare locks the team's row (FOR UPDATE when
     admitting, FOR SHARE when dispatching), check reads it under S3's locks."""

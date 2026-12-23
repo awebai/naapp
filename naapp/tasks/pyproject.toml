@@ -7,7 +7,7 @@ license = { text = "MIT" }
 authors = [{ name = "aweb.ai", email = "hello@aweb.ai" }]
 requires-python = ">=3.12"
 dependencies = [
-  "aweb-naapp[runtime]>=0.6.0",
+  "aweb-naapp[runtime]>=0.7.0",
   "uvicorn[standard]>=0.35.0",
 ]
 

@@ -177,7 +177,11 @@ iterating, not for review.
 The tests need PostgreSQL, as pgdbm's test fixtures configure it, a Redis of
 the run's own at `REDIS_URL`, the production AWID environment (`make
 production-awid-sync` at the repository root, with the Python the tests use)
-and the pinned Playwright Chromium for the browser tests.
+and the pinned Playwright Chromium for the browser tests. On a shared
+PostgreSQL cluster run one whole package at a time, or use a private cluster
+through `TEST_DB_HOST` and `TEST_DB_PORT`: a whole run needs tens of
+connections at once (naapp-lib's README gives its measured peak; this
+package's is not measured).
 
 Custody ingests structured values using `encode_value(kind, fields)`; the broker
 uses `decode_value(kind, opened.reveal())`. Both live in `aweb_secrets.custody`

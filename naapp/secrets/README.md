@@ -165,6 +165,10 @@ make lint
 make test
 ```
 
+`make lint` also refuses a test module that `candidate-gate/secrets-shards.json`
+does not place in exactly one shard. Place a new module by the manifest's
+`new_module_allocation` rule.
+
 The tests need PostgreSQL, as pgdbm's test fixtures configure it.
 
 Custody ingests structured values using `encode_value(kind, fields)`; the broker

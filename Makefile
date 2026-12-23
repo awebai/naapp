@@ -160,7 +160,6 @@ release-checks:
 	$(MAKE) lint-scripts
 	$(MAKE) test-scripts
 	$(MAKE) check-library-aatk
-	$(MAKE) check-secrets-shards
 	$(MAKE) test PACKAGES="$(ALL_PACKAGES)"
 	$(MAKE) aw
 	$(MAKE) e2e-folio

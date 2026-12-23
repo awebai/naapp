@@ -702,9 +702,6 @@ jobs:
       - name: Lint and type-check
         run: make lint
 
-      - name: Check that every test module is in exactly one shard
-        run: make check-secrets-shards
-
       - name: Run unit and contract tests in every shard
         env:
           AWEB_SECRETS_SHARD_SERVICES: >-

@@ -175,7 +175,7 @@ def _authority(authority: str) -> tuple[str, IPAddress | None, int]:
             raise _refuse("host") from error
         if ipv6.scope_id is not None:
             raise _refuse("host")
-        return ipv6.compressed, ipv6, _port(port_text[1:] if port_text else None)
+        return ipv6_text(ipv6), ipv6, _port(port_text[1:] if port_text else None)
     host, colon, port_text = authority.partition(":")
     host, ip = canonical_host(host)
     return host, ip, _port(port_text if colon else None)
@@ -187,6 +187,15 @@ def _port(text: str | None) -> int:
     if not _PORT.match(text) or int(text) > 65535:
         raise _refuse("port")
     return int(text)
+
+
+def ipv6_text(address: IPv6Address) -> str:
+    """An IPv6 address's canonical text (RFC 5952): zero runs compressed by
+    the standard library, and an IPv4-mapped address in the mixed notation of
+    section 5, written here because CPython's own text for it differs between
+    patch releases."""
+    mapped = address.ipv4_mapped
+    return f"::ffff:{mapped}" if mapped is not None else address.compressed
 
 
 def canonical_host(host: str) -> tuple[str, IPAddress | None]:

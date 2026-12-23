@@ -23,10 +23,14 @@ def test_the_packaged_catalog_is_the_public_vector() -> None:
 def test_an_installed_wheel_loads_the_catalog_without_a_checkout(tmp_path: Path) -> None:
     # Build with the locked hatchling in this environment, not an isolated one
     # that would fetch the backend: the test then runs offline on a cold cache.
+    # --python names this interpreter, so a caller's UV_PYTHON (a pinned
+    # system interpreter, without hatchling) cannot redirect the build.
     subprocess.run(
         [
             "uv",
             "build",
+            "--python",
+            sys.executable,
             "--wheel",
             "--no-build-isolation",
             "--out-dir",

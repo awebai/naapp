@@ -19,6 +19,7 @@ from fastapi import Request
 from fastapi.responses import JSONResponse
 
 from aweb_secrets import records
+from aweb_secrets.broker_repeat import sealed_value
 from aweb_secrets.custody import Custody, LocalKeyFileProvider, SealContext
 from aweb_secrets.grant import GrantRecord
 from aweb_secrets.operation import OperationTemplate
@@ -276,6 +277,35 @@ async def test_a_retained_sealed_request_needs_the_key_that_sealed_it(db, fence,
             replacement.write_text(os.urandom(32).hex() + "\n")
             replacement.chmod(0o600)
             assert not (await Custody(LocalKeyFileProvider(replacement), db).health()).ok
+        finally:
+            route.release.set()
+
+
+async def test_a_rotation_rewraps_a_retained_sealed_request(db, fence, tmp_path):
+    """The sealed request moves to the new custody key with the other carriers
+    (aweb-acyp); the new key opens the same request bytes."""
+    async with running_upstream(tmp_path) as upstream:
+        route = Upstream(upstream)
+        try:
+            await uncertain(db, fence, tmp_path, upstream)
+            old = LocalKeyFileProvider(tmp_path / "custody-key")
+            new_file = tmp_path / "new-custody-key"
+            new_file.write_text(os.urandom(32).hex() + "\n")
+            new_file.chmod(0o600)
+            new = LocalKeyFileProvider(new_file)
+            [row] = await db.fetch_all("SELECT * FROM {{tables.broker_repeat_requests}}")
+            request = await Custody(old, db).repeat_requests.open(
+                INSTALLATION, TEAM, row["dispatch_id"], sealed_value(row)
+            )
+
+            assert await Custody(new, db, previous=old).rotate() == 2
+
+            [moved] = await db.fetch_all("SELECT * FROM {{tables.broker_repeat_requests}}")
+            assert moved["key_id"] == new.key_id
+            reopened = await Custody(new, db).repeat_requests.open(
+                INSTALLATION, TEAM, moved["dispatch_id"], sealed_value(moved)
+            )
+            assert reopened.reveal() == request.reveal()
         finally:
             route.release.set()
 

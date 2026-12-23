@@ -796,6 +796,9 @@ class Custody:
     async def health(self) -> Health:
         """Probe the provider and refuse incompatible retained ciphertext.
 
+        Every carrier counts: secret versions and the backend credential, run
+        redaction keys and sealed repeat requests.
+
         The local provider reads its key once. After restart, a valid but
         different key can round-trip a fresh canary while every old value is
         unreadable. Include inert candidates and private backend credentials;
@@ -809,13 +812,27 @@ class Custody:
         except CustodyUnavailable as exc:
             return Health(ok=False, reason=str(exc))
         provider = self._provider
-        if isinstance(
-            provider, (LocalKeyFileProvider, AwsKmsProvider)
-        ) and await self._db.fetch_value(
-            "SELECT EXISTS (SELECT 1 FROM {{tables.sealed_versions}} "
-            "WHERE key_id <> $1 AND ($2 OR key_id LIKE 'local:%'))",
-            provider.key_id,
-            isinstance(provider, LocalKeyFileProvider),
-        ):
-            return Health(ok=False, reason="retained ciphertext requires another custody key")
+        if not isinstance(provider, (LocalKeyFileProvider, AwsKmsProvider)):
+            return Health(ok=True)
+        for table in await self._carriers():
+            if await self._db.fetch_value(
+                f"SELECT EXISTS (SELECT 1 FROM {{{{tables.{table}}}}} "
+                "WHERE key_id <> $1 AND ($2 OR key_id LIKE 'local:%'))",
+                provider.key_id,
+                isinstance(provider, LocalKeyFileProvider),
+            ):
+                return Health(ok=False, reason="retained ciphertext requires another custody key")
         return Health(ok=True)
+
+    async def _carriers(self) -> list[str]:
+        """Every table holding ciphertext under the custody key (design §5.2).
+
+        The sealed requests' table belongs to the dispatch migrations; a
+        database without it holds none."""
+        carriers = ["sealed_versions", "run_redaction_pins"]
+        if await self._db.fetch_value(
+            "SELECT to_regclass($1) IS NOT NULL",
+            self._db.prepare_query("{{tables.broker_repeat_requests}}"),
+        ):
+            carriers.append("broker_repeat_requests")
+        return carriers

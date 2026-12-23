@@ -219,7 +219,8 @@ migration. Do not recommend those actions as rotation commands.
 For local custody, `/ready` and `/health` also check that every retained sealed
 version names the key loaded by the process. A restart with a different valid
 key therefore reports the `kms` check as an error even when a fresh canary
-round-trips. Inert candidates and private backend credentials count too.
+round-trips. Inert candidates, private backend credentials, run redaction keys
+and sealed repeat requests count too.
 Restore the original key and restart; do not delete or reseal stored rows to
 make the check pass. Replacing the mounted file alone does not change the key
 already held by a running process. An empty live ciphertext store can pass

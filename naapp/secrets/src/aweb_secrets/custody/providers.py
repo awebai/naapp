@@ -12,7 +12,14 @@ from typing import Any
 from aweb_naapp.key_file import KeyFileError, read_key_file
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from .sealing import DataKey, additional_data
+from .sealing import (
+    CustodyUnavailable,
+    DataKey,
+    KeyProvider,
+    SealContext,
+    SealedValue,
+    additional_data,
+)
 
 _KEY_HEX = re.compile(rb"[0-9a-fA-F]{64}\n?")
 _NONCE_BYTES = 12
@@ -49,6 +56,10 @@ class LocalKeyFileProvider:
             raise ValueError("sealed under another key-encryption key")
         nonce, ciphertext = wrapped[:_NONCE_BYTES], wrapped[_NONCE_BYTES:]
         return self._kek.decrypt(nonce, ciphertext, additional_data(context))
+
+    def wrap_data_key(self, data_key: bytes, context: Mapping[str, str]) -> tuple[bytes, str]:
+        nonce = os.urandom(_NONCE_BYTES)
+        return nonce + self._kek.encrypt(nonce, data_key, additional_data(context)), self.key_id
 
 
 class AwsKmsProvider:
@@ -97,3 +108,43 @@ class AwsKmsProvider:
             CiphertextBlob=wrapped, KeyId=key_id, EncryptionContext=dict(context)
         )
         return bytes(response["Plaintext"])
+
+    def wrap_data_key(self, data_key: bytes, context: Mapping[str, str]) -> tuple[bytes, str]:
+        response = self.client.encrypt(
+            KeyId=self.key_id, Plaintext=data_key, EncryptionContext=dict(context)
+        )
+        return response["CiphertextBlob"], response["KeyId"]
+
+    def re_encrypt(self, wrapped: bytes, key_id: str, context: Mapping[str, str]) -> tuple[bytes, str]:
+        """A data key wrapped by another KMS key, wrapped by this one inside KMS:
+        the data key never leaves KMS, and the context binds both sides."""
+        response = self.client.re_encrypt(
+            CiphertextBlob=wrapped,
+            SourceKeyId=key_id,
+            SourceEncryptionContext=dict(context),
+            DestinationKeyId=self.key_id,
+            DestinationEncryptionContext=dict(context),
+        )
+        return response["CiphertextBlob"], response["KeyId"]
+
+
+def rewrap(
+    source: KeyProvider, target: KeyProvider, context: SealContext, sealed: SealedValue
+) -> SealedValue:
+    """``sealed`` with its data key wrapped by ``target`` in place of ``source``.
+
+    The value's nonce and ciphertext are unchanged, and the data key stays
+    bound to ``context``. Between two KMS keys KMS re-encrypts it itself;
+    otherwise the data key is unwrapped here for the one call, as for an open."""
+    bound = context.bound()
+    try:
+        if isinstance(source, AwsKmsProvider) and isinstance(target, AwsKmsProvider):
+            wrapped, key_id = target.re_encrypt(sealed.wrapped_key, sealed.key_id, bound)
+        else:
+            data_key = source.decrypt_data_key(sealed.wrapped_key, sealed.key_id, bound)
+            wrapped, key_id = target.wrap_data_key(data_key, bound)
+    except Exception as exc:
+        raise CustodyUnavailable(f"rewrapping failed: {type(exc).__name__}") from None
+    return SealedValue(
+        key_id=key_id, wrapped_key=wrapped, nonce=sealed.nonce, ciphertext=sealed.ciphertext
+    )

@@ -1,5 +1,5 @@
-# The checks CI runs, for any runner: the workflow in .github/workflows/ci.yml
-# calls only these targets. PACKAGES narrows a run to the packages a change
+# The repository's checks, for any runner: release-checks runs them all, and
+# the workflow in .github/workflows/ci.yml calls only these targets. PACKAGES narrows a run to the packages a change
 # affects (scripts/affected_packages.py); by default it is every package.
 
 ALL_PACKAGES := naapp-lib naapp/folio naapp/library naapp/logs naapp/secrets naapp/secrets/runner naapp/secrets/values naapp/tasks
@@ -152,26 +152,47 @@ check-secrets-shards:
 	uv sync --frozen --project naapp/secrets
 	$(MAKE) -C naapp/secrets check-shards
 
-# Everything CI runs, for every package, on one host. It needs PostgreSQL and
-# Redis for the suites and Docker for the journeys, as the CI jobs have them.
+# The full check: everything ci.yml runs, for every package, on one host. A
+# release needs it green on merak at the exact commit (docs/release.md). SHA
+# names that commit, for the image smokes, and DATABASE_URL a PostgreSQL the
+# image smokes and Library's dev server start against. The host needs
+# PostgreSQL (max_prepared_transactions above 0, for Tasks) with its client of
+# the same major version, Redis, Docker, Node 22, the network for the syncs,
+# and the release tags for check-migrations.
 release-checks:
+	@test -n "$(SHA)" || { echo "SHA is required" >&2; exit 2; }
+	@test -n "$(DATABASE_URL)" || { echo "DATABASE_URL is required" >&2; exit 2; }
 	$(MAKE) sync PACKAGES="$(ALL_PACKAGES)"
+	$(MAKE) browsers PACKAGES="$(ALL_PACKAGES)"
+	$(MAKE) renderer-deps
 	$(MAKE) lint PACKAGES="$(ALL_PACKAGES)"
 	$(MAKE) lint-scripts
 	$(MAKE) test-scripts
+	$(MAKE) check-migrations
 	$(MAKE) check-library-aatk
+	python3 scripts/release_files.py build --out "$$(mktemp -d)"
 	$(MAKE) test PACKAGES="$(ALL_PACKAGES)"
+	$(MAKE) test-renderer
 	$(MAKE) aw
+	$(MAKE) rehearse-secrets-graph
+	keys=$$(mktemp -d) && chmod 0755 "$$keys" && printf '%064d' 2 | tr 0 2 > "$$keys/grant.hex" && \
+		chmod 0644 "$$keys/grant.hex" && LIBRARY_DATABASE_URL="$(DATABASE_URL)" \
+		LIBRARY_APP_KEY_FILES="{\"library:grant-read-1\": \"$$keys/grant.hex\"}" $(MAKE) check-library-dev
+	IMAGE_SMOKE_SHA="$(SHA)" IMAGE_SMOKE_DATABASE_URL="$(DATABASE_URL)" $(MAKE) image-smoke-folio
+	IMAGE_SMOKE_SHA="$(SHA)" IMAGE_SMOKE_DATABASE_URL="$(DATABASE_URL)" $(MAKE) image-smoke-library
+	IMAGE_SMOKE_SHA="$(SHA)" IMAGE_SMOKE_DATABASE_URL="$(DATABASE_URL)" $(MAKE) image-smoke-tasks
 	$(MAKE) e2e-folio
 	$(MAKE) e2e-library
 	$(MAKE) e2e-secrets
 	$(MAKE) e2e-tasks
 
-# Tags SOURCE (default HEAD), a commit of origin/main that a fully green CI run
-# tested (docs/release.md).
+# Tags SOURCE (default HEAD), a commit of origin/main that the full check passed
+# on merak, citing Dispatch's RECEIPT of that run: '<commit> <tree> <archive
+# sha256>' (docs/release.md).
 release-candidate:
 	@test -n "$(TAGS)" || { echo "TAGS is required" >&2; exit 2; }
-	python3 scripts/release_candidate.py $(if $(SOURCE),--source $(SOURCE)) $(if $(FILES),--files $(FILES)) $(TAGS)
+	@test -n "$(RECEIPT)" || { echo "RECEIPT is required" >&2; exit 2; }
+	python3 scripts/release_candidate.py --receipt $(RECEIPT) $(if $(SOURCE),--source $(SOURCE)) $(if $(FILES),--files $(FILES)) $(TAGS)
 
 release-publish:
 	@test -n "$(TAG)" || { echo "TAG is required" >&2; exit 2; }

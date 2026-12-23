@@ -142,11 +142,10 @@ def test_ci_gate_policy_contract_rejects_semantic_weakening(semantic_group: str)
         _assert_gate_policy_contract(readme.replace(semantic_group, "", 1))
 
 
-def test_ci_runs_every_make_gate_on_main_pull_request_and_manual_retry() -> None:
+def test_ci_runs_every_make_gate_when_started_by_hand() -> None:
     workflow = _workflow()
 
-    assert set(workflow["on"]) == {"push", "pull_request", "workflow_dispatch"}
-    assert workflow["on"]["push"] == {"branches": ["main"]}
+    assert set(workflow["on"]) == {"workflow_dispatch"}
     commands = _commands("library", "library-e2e")
     for target in ("lint", "check-library-aatk", "test", "e2e-library"):
         assert f"make {target}" in commands

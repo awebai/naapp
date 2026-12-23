@@ -28,9 +28,12 @@ def free_port() -> int:
 def main() -> int:
     app = sys.argv[1]
     port = free_port()
+    inherited_options = {"MAKEFLAGS", "MFLAGS", "MAKELEVEL", "MAKEOVERRIDES"}
+    env = {name: value for name, value in os.environ.items() if name not in inherited_options}
     server = subprocess.Popen(
         ["make", "run", f"API_PORT={port}"],
         cwd=Path("naapp") / app,
+        env=env,
         start_new_session=True,
     )
     try:

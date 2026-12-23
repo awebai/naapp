@@ -24,6 +24,14 @@ from manifest_config import TEST_GRANT_SEED_HEX
 from pgdbm import AsyncDatabaseManager, AsyncMigrationManager, DatabaseConfig
 from pgdbm.testing import AsyncTestDatabase, DatabaseTestConfig
 
+
+@pytest.fixture
+def isolated_make_env() -> dict[str, str]:
+    """A Make invocation under test is independent of the suite's parent Make."""
+    inherited_options = {"MAKEFLAGS", "MFLAGS", "MAKELEVEL", "MAKEOVERRIDES"}
+    return {name: value for name, value in os.environ.items() if name not in inherited_options}
+
+
 _MIGRATIONS = Path(__file__).resolve().parent.parent / "src" / "library" / "migrations"
 
 

@@ -26,7 +26,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from uuid import UUID
 
-from aweb_naapp.runtime.db import require_separate_database
+from aweb_naapp.restore_ledger import require_separate_database
 from pgdbm import AsyncDatabaseManager, AsyncMigrationManager
 
 MIGRATIONS_PATH = Path(__file__).resolve().parent / "purge_ledger_migrations"

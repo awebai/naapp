@@ -20,6 +20,12 @@ that publishes two packages requires both manifests at the tag version:
 manifests must have equal versions, with the runner requiring exactly that
 values version.
 
+A migration released by a tag never changes. Migrations apply forward at
+startup and pgdbm refuses a store whose applied file changed, so every later
+head carries the `.sql` files of the latest `secrets-v`, `logs-v` and
+`aweb-naapp-v` tags unchanged, and a change is a new migration. CI's scripts
+job enforces it (`make check-migrations`, `scripts/check_migrations.py`).
+
 The [customer Secrets/Logs/runner procedure](../naapp/secrets/deploy/RELEASE.md)
 uses these same entry points. Neither an image recipe nor these tag mappings
 alone qualifies a customer release or a target platform.

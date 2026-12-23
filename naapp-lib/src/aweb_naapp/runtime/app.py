@@ -47,6 +47,12 @@ from uuid import UUID
 import httpx
 from awid.dns_verify import DomainVerifier
 from awid.external_authority import TXTOutcomeResolver, canonical_registry_origin
+from awid.identity_observation import (
+    IdentityBinding,
+    IdentityKindObservation,
+    observe_identity_binding,
+    observe_identity_kind,
+)
 from awid.registry import RegistryClient
 from awid.standing_clock import QualifiedClock, TimeInterval
 from awid.team_key_acts import TeamKeyPinStore
@@ -737,6 +743,25 @@ class NaappRuntime:
             identity_registry=self._registry_client,
             max_body_bytes=self.settings.team_auth_max_request_bytes,
         )
+
+    async def identity_kind(
+        self, principal: Principal, *, identity_client: RegistryClient | None = None
+    ) -> IdentityKindObservation:
+        """Observe the authenticated caller's own kind and its registry evidence.
+
+        A stable ID is freshly bound to the signer before reading kind. The SDK
+        preserves unknown and unavailable outcomes and the age of cached kind
+        evidence. A caller-owned cached client can be supplied. Otherwise use
+        the lifespan's registry client. This observation grants no app role.
+        """
+        registry = identity_client if identity_client is not None else self.registry_client()
+        if principal.did_aw:
+            binding = await observe_identity_binding(
+                registry, did_key=principal.did_key, did_aw=principal.did_aw
+            )
+        else:
+            binding = IdentityBinding(did_key=principal.did_key)
+        return await observe_identity_kind(registry, binding)
 
     def member_standing(self) -> MemberStanding | None:
         """Member standing past the cutover; None before it."""

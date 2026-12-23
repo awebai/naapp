@@ -119,19 +119,19 @@ class RestoreLedger:
         ``opened`` is a content transaction opened elsewhere (a fence's or a
         service's); by default one of the content database's own. After the
         body's last step, before the commit, every reduction :meth:`defer`
-        collected is recorded to the ledger and marked seen in this
-        transaction. A body that raises records nothing, so a refused act
-        leaves no reduction for a restart to apply. The commit itself is the
-        one remaining window: a crash after the ledger record and before the
-        content commit completes the reduction at the next start."""
+        collected is recorded to the ledger in one ledger transaction, all or
+        none, and marked seen in this transaction. A body that raises records
+        nothing, so a refused act leaves no reduction for a restart to apply.
+        The content commit is the one remaining window: if it fails after the
+        ledger commit, the next start applies the recorded reductions, though
+        whatever else the body did is lost with the content transaction."""
         async with opened if opened is not None else self.content.transaction() as tx:
             pending: list[tuple[str, dict[str, Any], dict[str, Any], datetime | None]] = []
             self._pending[id(tx)] = pending
             try:
                 yield tx
-                for kind, key, record, horizon in pending:
-                    seq = await self.record(kind, key, record, recoverable_until=horizon)
-                    await self.seen(tx, seq)
+                if pending:
+                    await self.seen(tx, await self._record_all(pending))
             finally:
                 del self._pending[id(tx)]
 
@@ -171,6 +171,23 @@ class RestoreLedger:
             json.dumps(dict(record), sort_keys=True),
             recoverable_until,
         )
+        return int(seq)
+
+    async def _record_all(
+        self, pending: list[tuple[str, dict[str, Any], dict[str, Any], datetime | None]]
+    ) -> int:
+        """Commit every pending reduction in one ledger transaction; the last sequence."""
+        seq = 0
+        async with self.ledger.transaction() as ledger_tx:
+            for kind, key, record, horizon in pending:
+                seq = await ledger_tx.fetch_value(
+                    "INSERT INTO {{tables.restore_entries}} (kind, key, record, recoverable_until)"
+                    " VALUES ($1, $2::jsonb, $3::jsonb, $4) RETURNING seq",
+                    kind,
+                    json.dumps(key, sort_keys=True),
+                    json.dumps(record, sort_keys=True),
+                    horizon,
+                )
         return int(seq)
 
     async def seen(self, tx: TransactionManager, seq: int) -> None:

@@ -209,3 +209,18 @@ async def test_a_ledger_transaction_can_wrap_a_transaction_opened_elsewhere(test
         restore.defer(tx, "row-deleted", {"id": 1}, {})
         await _delete_row(tx, {"id": 1}, {})
     assert await ledger.fetch_value(f"SELECT count(*) FROM {ENTRIES}") == 1
+
+
+async def test_a_transactions_reductions_are_recorded_all_or_none(test_db_factory):
+    content, ledger, restore = await _ledger(test_db_factory)
+    await content.execute(ROWS)
+    await content.execute("INSERT INTO {{tables.rows}} VALUES (1, 'a'), (2, 'b')")
+    # The second reduction cannot be stored (its key is not JSON), so neither
+    # is recorded and the content transaction does not commit.
+    with pytest.raises(TypeError):
+        async with restore.transaction() as tx:
+            restore.defer(tx, "row-deleted", {"id": 1}, {})
+            restore.defer(tx, "row-deleted", {"id": object()}, {})
+            await _delete_row(tx, {"id": 1}, {})
+    assert await ledger.fetch_value(f"SELECT count(*) FROM {ENTRIES}") == 0
+    assert [r for r, _ in (await _snapshot(content))[0]] == [1, 2]

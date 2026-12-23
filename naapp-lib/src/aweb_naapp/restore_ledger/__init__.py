@@ -196,7 +196,9 @@ class RestoreLedger:
         reducer is its reducer may: a caller that then fails cannot have
         replaced anything. Others defer in :meth:`transaction`."""
         reducers = self._reducers.get(kind)
-        if reducers is not None and reducers[0] is not reducers[1]:
+        if reducers is None:
+            raise ValueError(f"{kind} has no reducer registered")
+        if reducers[0] is not reducers[1]:
             raise ValueError(f"{kind} is not a pure reduction: defer it in a transaction")
         seq = await self.ledger.fetch_value(
             "INSERT INTO {{tables.restore_entries}} (kind, key, record, recoverable_until)"

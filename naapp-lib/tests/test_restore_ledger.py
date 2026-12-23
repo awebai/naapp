@@ -148,15 +148,21 @@ async def test_a_ledger_older_than_the_content_database_is_refused(test_db_facto
 
 
 async def test_a_record_of_a_kind_without_a_reducer_is_refused(test_db_factory):
-    _, _, restore = await _ledger(test_db_factory)
-    await restore.record("unknown-kind", {"id": 1}, {})
+    _, ledger, restore = await _ledger(test_db_factory)
+    # Written by another version of the app, with a kind this one lacks.
+    await ledger.execute(
+        f"INSERT INTO {ENTRIES} (kind, key, record) VALUES ('unknown-kind', '{{}}', '{{}}')"
+    )
     with pytest.raises(RestoreRefused, match="no reducer"):
         await restore.reapply()
 
 
 async def test_a_refused_reapply_leaves_the_content_database_unready(test_db_factory):
-    _, _, restore = await _ledger(test_db_factory)
-    await restore.record("unknown-kind", {"id": 1}, {})
+    _, ledger, restore = await _ledger(test_db_factory)
+    # Written by another version of the app, with a kind this one lacks.
+    await ledger.execute(
+        f"INSERT INTO {ENTRIES} (kind, key, record) VALUES ('unknown-kind', '{{}}', '{{}}')"
+    )
     gate = RestoreGate()
     gate.register(restore.reapply)
     with pytest.raises(RestoreRefused):
@@ -225,6 +231,8 @@ async def test_only_a_pure_reduction_is_recorded_at_once(test_db_factory):
     with pytest.raises(ValueError, match="pure reduction"):
         await restore.record("replacing", {"id": 1}, {})
     assert await restore.record("row-deleted", {"id": 1}, {}) > 0
+    with pytest.raises(ValueError, match="no reducer"):
+        await restore.record("unregistered", {"id": 1}, {})
 
 
 async def test_a_transactions_reductions_are_recorded_all_or_none(test_db_factory):

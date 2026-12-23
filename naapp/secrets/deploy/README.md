@@ -38,6 +38,7 @@ environment variables only; it does not load a checkout's `.env`.
 | `SECRETS_AWID_REGISTRY_URL` | Customer registry origin, matching the namespace's `_awid` TXT `registry=` selection. |
 | `SECRETS_KMS_KEY_ID`, `SECRETS_KMS_REGION` | Recommended custody: customer AWS KMS key and region. Give the runtime's AWS role the required key operations; no static AWS keys in the image. |
 | `SECRETS_CUSTODY_KEY_FILE` | Mounted local custody key, allowed in production and lab deployments. Configure exactly one of this or KMS. Keep the file private to the Secrets service account. |
+| `SECRETS_PREVIOUS_CUSTODY_KEY_FILE`, `SECRETS_PREVIOUS_KMS_KEY_ID` | Only during a custody-key rotation: the key being rotated away from, at most one of the two. It opens what it wrapped while the service rewraps every value under the configured key; remove it once the log says the rotation is complete. A previous KMS key uses `SECRETS_KMS_REGION`, the one Region a KMS-to-KMS rotation needs; when the current key is a local file and that variable is unset, the AWS SDK's default Region applies. See OPERATIONS.md. |
 | `SECRETS_SECRET_REQUEST_KEY_FILE` | Independent mounted request-sealing key. |
 | `SECRETS_SECRET_PARAMS_KEY_FILE` | Independent mounted parameter-sealing key. |
 | `SECRETS_RESPONSE_KEY_FILE` | Independent mounted response-sealing key. |

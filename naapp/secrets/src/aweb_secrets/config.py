@@ -52,6 +52,10 @@ class ServiceSettings(SecretsSettings):
     custody_key_file: Path | None = None
     kms_key_id: str | None = None
     kms_region: str | None = None
+    # A custody-key rotation's previous key-encryption key (aweb-acyp): it
+    # only opens what it wrapped until every carrier is rewrapped.
+    previous_custody_key_file: Path | None = None
+    previous_kms_key_id: str | None = None
     secret_request_key_file: Path
     secret_params_key_file: Path
     response_key_file: Path
@@ -112,4 +116,8 @@ class ServiceSettings(SecretsSettings):
     def one_custody_provider(self) -> Self:
         if (self.custody_key_file is None) == (self.kms_key_id is None):
             raise ValueError("configure exactly one of custody_key_file and kms_key_id")
+        if self.previous_custody_key_file is not None and self.previous_kms_key_id is not None:
+            raise ValueError(
+                "configure at most one of previous_custody_key_file and previous_kms_key_id"
+            )
         return self

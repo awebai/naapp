@@ -210,6 +210,30 @@ resurrected destroyed data, not merely that PostgreSQL accepts a dump.
 
 ## Custody and signing-key rotation
 
+**Mechanism.** Configure the new key as the custody key and the old one as the
+previous key (`SECRETS_PREVIOUS_CUSTODY_KEY_FILE` or
+`SECRETS_PREVIOUS_KMS_KEY_ID`), then restart. The service seals under the new
+key, opens under either, and its recovery pass rewraps every carrier's data
+key under the new key: secret versions, the backend credential, run redaction
+keys and sealed repeat requests. Ciphertext is untouched; between two KMS keys
+KMS re-encrypts the data key itself, with `ReEncrypt`. A KMS-to-KMS rotation
+therefore needs both keys in one Region and, for the service's role, also
+across accounts: `kms:ReEncryptFrom` on the old key, and `kms:ReEncryptTo`
+and `kms:DescribeKey` on the new key (besides its usual `GenerateDataKey`,
+`Encrypt` and `Decrypt`). Without them every row fails closed and the
+rotation does not advance. Rotations from or to a local key file rewrap in
+process, which needs only `kms:Decrypt` on an old KMS key. The previous key is
+never asked to seal, so it can be held to decrypt-only.
+
+Progress is in the service log, value-free: `custody rotation pending: N rows
+(carrier counts)` on each recovery pass while rows remain, and once
+`custody rotation complete: no stored row names the previous key`. `custody rotation failed:
+<exception type>` means a pass could not rewrap; the rows stay where they
+were and readiness is unchanged. Once the log says the rotation is complete,
+remove the previous key and restart: from then on a restart with only the old
+key is not ready. Backups taken before the rotation still need the old key;
+keep it, offline and decrypt-only, as the retirement rules below say.
+
 **Gap: no customer custody-key rotation procedure is qualified.** Keep old key
 material until a reviewed migration/re-wrap and recovery policy accounts for
 every dependent record and retained backup. Replacing the configured local

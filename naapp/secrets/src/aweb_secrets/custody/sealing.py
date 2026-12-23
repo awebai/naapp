@@ -65,6 +65,8 @@ class DataKey:
 class KeyProvider(Protocol):
     """Generates data keys under one key-encryption key, wraps and unwraps them."""
 
+    key_id: str
+
     def generate_data_key(self, context: Mapping[str, str]) -> DataKey: ...
 
     def decrypt_data_key(

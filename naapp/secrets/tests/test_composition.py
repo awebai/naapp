@@ -266,3 +266,59 @@ async def test_default_hook_guard_adds_deployment_denials_without_broker_network
             with pytest.raises(EgressRefused) as refused:
                 guard.addresses.check([ip_address(address)])
             assert refused.value.code == "destination_address_denied"
+
+
+async def test_the_production_root_rotates_custody_to_the_new_key(
+    test_db_factory, registry, tmp_path, monkeypatch
+):
+    """aweb-acyp's rotation cell through the production root: with the previous
+    key configured the service rewraps every value and stays ready; then a
+    restart with only the old key is not ready and the new key serves."""
+    from aweb_secrets.custody import Custody, LocalKeyFileProvider
+    from tests.custody.conftest import initial_record, value_bytes
+
+    monkeypatch.setenv("APP_ENV", "production")
+    database = await test_db_factory.create_db(suffix="secrets_rotation_root")
+    with SmtpServer(tmp_path / "smtp", password=secrets.token_urlsafe(32)) as smtp:
+        old = settings(database, tmp_path, smtp)
+        service = create_service(old, awid_transport=registry.transport)
+        async with service.api_app.router.lifespan_context(service.api_app):
+            db = service.runtime.db()
+            async with db.transaction() as tx:
+                await Custody(LocalKeyFileProvider(old.custody_key_file), db).sealer.ingest(
+                    tx,
+                    installation_id="installation-1",
+                    team_id="team-1",
+                    secret_id="sec_rotate01",
+                    value=value_bytes(b"rotated"),
+                    initial=initial_record("sec_rotate01"),
+                )
+
+        new_key = tmp_path / "new-custody-key"
+        new_key.write_text(secrets.token_hex(32), encoding="ascii")
+        new_key.chmod(0o600)
+        new = LocalKeyFileProvider(new_key)
+        rotating = old.model_copy(
+            update={
+                "custody_key_file": new_key,
+                "previous_custody_key_file": old.custody_key_file,
+                "sweep_interval_seconds": 1,
+            }
+        )
+
+        async def ready(configured) -> int:
+            service = create_service(configured, awid_transport=registry.transport)
+            async with service.api_app.router.lifespan_context(service.api_app):
+                db = service.runtime.db()
+                async with asyncio.timeout(15):
+                    while configured is rotating and await db.fetch_value(
+                        "SELECT count(*) FROM {{tables.sealed_versions}} WHERE key_id <> $1",
+                        new.key_id,
+                    ):
+                        await asyncio.sleep(0.05)
+                async with httpx.AsyncClient(transport=httpx.ASGITransport(service)) as client:
+                    return (await client.get(API + "/ready")).status_code
+
+        assert await ready(rotating) == 200
+        assert await ready(old) == 503
+        assert await ready(old.model_copy(update={"custody_key_file": new_key})) == 200

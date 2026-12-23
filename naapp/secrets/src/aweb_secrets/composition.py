@@ -101,11 +101,9 @@ from aweb_secrets.credential_governance import (
 )
 from aweb_secrets.custody import (
     AwsKmsProvider,
-    BackendCredentialOpener,
     Custody,
     KeyProvider,
     LocalKeyFileProvider,
-    SecretOpener,
     apply_custody_migrations,
 )
 from aweb_secrets.custody.opening import UseSecretOpener
@@ -219,6 +217,7 @@ async def _compose(
     committer: UseCommitter,
     response_key: ResponseKey,
     run_dispatch: Callable[..., RunDispatch],
+    previous: KeyProvider | None = None,
 ) -> _Services:
     db = runtime.db()
     fence = runtime.installation_fence()
@@ -405,7 +404,7 @@ async def _compose(
         standing_guard=runtime.standing_guard,
         requester_parent=requester_parent(runtime.registry_client()),
     )
-    custody = Custody(provider, db)
+    custody = Custody(provider, db, previous=previous)
     tokens = ProcessTokenCache()
 
     async def governance(tx: TransactionManager, *, team_id, **event):
@@ -466,8 +465,8 @@ async def _compose(
     )
     opener = UseSecretOpener(
         db,
-        native=SecretOpener(provider, db),
-        credential_opener=BackendCredentialOpener(provider, db),
+        native=custody.opener,
+        credential_opener=custody.backend_credential_opener,
     )
     reconciler = BackendReconciler(
         db=db, custody=custody, containment=containment, fence=fence
@@ -572,6 +571,10 @@ async def _recover(services: _Services, stop: asyncio.Event, interval: int) -> N
                 # repeat: these steps recover persisted work.
                 _LOG.error("dispatch recovery unavailable")
         try:
+            await services.custody.rotate()
+        except Exception as exc:
+            _LOG.error("custody rotation failed: %s", type(exc).__name__)
+        try:
             await asyncio.wait_for(stop.wait(), timeout=interval)
         except TimeoutError:
             pass
@@ -598,6 +601,8 @@ def create_service(
     }
     if settings.custody_key_file is not None:
         key_files["custody_key_file"] = settings.custody_key_file
+    if settings.previous_custody_key_file is not None:
+        key_files["previous_custody_key_file"] = settings.previous_custody_key_file
     material = set()
     for name, path in key_files.items():
         # All these loaders use the shared 64-hex key-file format. They still
@@ -613,6 +618,13 @@ def create_service(
         provider = AwsKmsProvider(key_id=settings.kms_key_id, region_name=settings.kms_region)
     else:
         raise ValueError("custody provider is required")
+    previous: KeyProvider | None = None
+    if settings.previous_custody_key_file is not None:
+        previous = LocalKeyFileProvider(settings.previous_custody_key_file)
+    elif settings.previous_kms_key_id:
+        previous = AwsKmsProvider(
+            key_id=settings.previous_kms_key_id, region_name=settings.kms_region
+        )
     custody_mode = {
         LocalKeyFileProvider: CustodyMode.LOCAL_KEY_FILE,
         AwsKmsProvider: CustodyMode.KMS,
@@ -655,7 +667,8 @@ def create_service(
     async def prepare(runtime):
         nonlocal active
         active = await _compose(
-            runtime, settings, provider, mailer, committer, response_key, run_dispatch
+            runtime, settings, provider, mailer, committer, response_key, run_dispatch,
+            previous,
         )
         stop = asyncio.Event()
         recovery = asyncio.create_task(_recover(active, stop, settings.sweep_interval_seconds))

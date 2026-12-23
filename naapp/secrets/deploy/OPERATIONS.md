@@ -210,6 +210,17 @@ resurrected destroyed data, not merely that PostgreSQL accepts a dump.
 
 ## Custody and signing-key rotation
 
+**Mechanism.** Configure the new key as the custody key and the old one as the
+previous key (`SECRETS_PREVIOUS_CUSTODY_KEY_FILE` or
+`SECRETS_PREVIOUS_KMS_KEY_ID`), then restart. The service seals under the new
+key, opens under either, and its recovery pass rewraps every carrier's data
+key under the new key: secret versions, the backend credential, run redaction
+keys and sealed repeat requests. Ciphertext is untouched; between two KMS keys
+KMS re-encrypts the data key itself. Once no stored row names the old key,
+remove the previous key and restart: from then on a restart with only the old
+key is not ready. Backups taken before the rotation still need the old key;
+keep it, offline and decrypt-only, as the retirement rules below say.
+
 **Gap: no customer custody-key rotation procedure is qualified.** Keep old key
 material until a reviewed migration/re-wrap and recovery policy accounts for
 every dependent record and retained backup. Replacing the configured local

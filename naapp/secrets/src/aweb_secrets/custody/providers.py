@@ -89,6 +89,15 @@ class AwsKmsProvider:
             )
         self.key_id = key_id
         self.client = client
+        self._arn: str | None = None
+
+    @property
+    def arn(self) -> str:
+        """The key's ARN, which KMS records as the key id of what it wraps;
+        the configured id may be an alias."""
+        if self._arn is None:
+            self._arn = self.client.describe_key(KeyId=self.key_id)["KeyMetadata"]["Arn"]
+        return self._arn
 
     def __repr__(self) -> str:
         return f"AwsKmsProvider(key_id={self.key_id!r})"
@@ -148,3 +157,38 @@ def rewrap(
     return SealedValue(
         key_id=key_id, wrapped_key=wrapped, nonce=sealed.nonce, ciphertext=sealed.ciphertext
     )
+
+
+class RotatingProvider:
+    """The new key-encryption key, with the previous one kept to open what it
+    wrapped until every carrier is rewrapped (aweb-acyp).
+
+    New data keys are wrapped by ``current``. A wrapped data key opens under
+    the provider it names: a local key by its own id, a KMS key by any KMS
+    provider, since KMS reads the key from the ciphertext's key id."""
+
+    def __init__(self, current: KeyProvider, previous: KeyProvider) -> None:
+        self.current, self.previous = current, previous
+        self.key_id = current.key_id
+
+    def __repr__(self) -> str:
+        return f"RotatingProvider(current={self.current!r}, previous={self.previous!r})"
+
+    def generate_data_key(self, context: Mapping[str, str]) -> DataKey:
+        return self.current.generate_data_key(context)
+
+    def wrap_data_key(self, data_key: bytes, context: Mapping[str, str]) -> tuple[bytes, str]:
+        return self.current.wrap_data_key(data_key, context)
+
+    def decrypt_data_key(self, wrapped: bytes, key_id: str, context: Mapping[str, str]) -> bytes:
+        return self.opening(key_id).decrypt_data_key(wrapped, key_id, context)
+
+    def opening(self, key_id: str) -> KeyProvider:
+        for provider in (self.current, self.previous):
+            if isinstance(provider, LocalKeyFileProvider) and provider.key_id == key_id:
+                return provider
+        if not key_id.startswith("local:"):
+            for provider in (self.current, self.previous):
+                if isinstance(provider, AwsKmsProvider):
+                    return provider
+        raise ValueError("sealed under a key-encryption key this service does not hold")

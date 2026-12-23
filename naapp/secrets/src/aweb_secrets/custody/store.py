@@ -47,9 +47,9 @@ from aweb_secrets import run_pin_store
 from aweb_secrets.client_assertion import CertificateCredential
 from aweb_secrets.secret import SecretRecord, sealed_shape
 
-from .providers import AwsKmsProvider, LocalKeyFileProvider
-from .repeat_requests import RepeatRequests
-from .run_pins import RunPins
+from .providers import AwsKmsProvider, LocalKeyFileProvider, RotatingProvider, rewrap
+from .repeat_requests import RepeatRequests, request_context
+from .run_pins import RunPins, key_context
 from .sealing import (
     CustodyUnavailable,
     KeyProvider,
@@ -346,7 +346,19 @@ class StagedOnePasswordReference:
 class Custody:
     """The native envelope-encrypted store of one deployment."""
 
-    def __init__(self, provider: KeyProvider, db: AsyncDatabaseManager) -> None:
+    def __init__(
+        self,
+        provider: KeyProvider,
+        db: AsyncDatabaseManager,
+        *,
+        previous: KeyProvider | None = None,
+    ) -> None:
+        """``previous`` is the key-encryption key a rotation moves away from:
+        it only opens what it wrapped, until :meth:`rotate` has rewrapped
+        every carrier under ``provider``."""
+        self._current, self._previous = provider, previous
+        if previous is not None:
+            provider = RotatingProvider(provider, previous)
         self._provider = provider
         self._db = db
         self.sealer = SecretSealer(provider)
@@ -807,22 +819,86 @@ class Custody:
         also refuse KMS rows; KMS-to-KMS identifiers retain the provider's own
         decrypt semantics (a configured alias need not equal its returned ARN).
         """
+        providers = [p for p in (self._current, self._previous) if p is not None]
         try:
-            await asyncio.to_thread(seal_canary, self._provider)
+            for provider in providers:
+                await asyncio.to_thread(seal_canary, provider)
         except CustodyUnavailable as exc:
             return Health(ok=False, reason=str(exc))
-        provider = self._provider
-        if not isinstance(provider, (LocalKeyFileProvider, AwsKmsProvider)):
+        if not all(isinstance(p, (LocalKeyFileProvider, AwsKmsProvider)) for p in providers):
             return Health(ok=True)
+        local_keys = [p.key_id for p in providers if isinstance(p, LocalKeyFileProvider)]
+        kms = any(isinstance(p, AwsKmsProvider) for p in providers)
         for table in await self._carriers():
             if await self._db.fetch_value(
                 f"SELECT EXISTS (SELECT 1 FROM {{{{tables.{table}}}}} "
-                "WHERE key_id <> $1 AND ($2 OR key_id LIKE 'local:%'))",
-                provider.key_id,
-                isinstance(provider, LocalKeyFileProvider),
+                "WHERE NOT (key_id = ANY($1::text[]) OR ($2 AND key_id NOT LIKE 'local:%')))",
+                local_keys,
+                kms,
             ):
                 return Health(ok=False, reason="retained ciphertext requires another custody key")
         return Health(ok=True)
+
+    async def rotate(self, *, batch: int = 200) -> int:
+        """Rewrap every carrier's data keys from the previous key to the
+        current one; the number rewrapped. Values already under the current
+        key, and rows changed or erased meanwhile, are left as they are."""
+        if self._previous is None:
+            return 0
+        current = self._current
+        if isinstance(current, AwsKmsProvider):
+            arn = await asyncio.to_thread(lambda: current.arn)
+            stale, argument = "(key_id LIKE 'local:%' OR key_id <> $1)", arn
+        else:
+            stale, argument = "key_id <> $1", current.key_id
+        moved = 0
+        for carrier in await self._carriers():
+            select, key, context = _ROTATION[carrier]
+            after: tuple[Any, ...] = ()
+            while True:
+                columns = [c.strip() for c in key.split(",")]
+                resume = ""
+                if after:
+                    marks = ", ".join(f"${i}" for i in range(2, 2 + len(after)))
+                    resume = f" AND ({key}) > ({marks})"
+                rows = await self._db.fetch_all(
+                    f"{select} WHERE {stale}{resume} ORDER BY {key} LIMIT {batch}",
+                    argument,
+                    *after,
+                )
+                for row in rows:
+                    moved += await self._rewrap_row(carrier, columns, row, context(row))
+                if len(rows) < batch:
+                    break
+                after = tuple(rows[-1][c] for c in columns)
+        return moved
+
+    async def _rewrap_row(
+        self, carrier: str, columns: list[str], row: Any, context: SealContext
+    ) -> int:
+        assert isinstance(self._provider, RotatingProvider)
+        sealed = SealedValue(
+            key_id=row["key_id"],
+            wrapped_key=bytes(row["wrapped_key"]),
+            nonce=bytes(row["nonce"]),
+            ciphertext=bytes(row["ciphertext"]),
+        )
+        try:
+            source = self._provider.opening(sealed.key_id)
+        except ValueError:
+            raise CustodyUnavailable("retained ciphertext requires another custody key") from None
+        moved = await asyncio.to_thread(rewrap, source, self._current, context, sealed)
+        where = " AND ".join(f"{c} = ${i}" for i, c in enumerate(columns, start=5))
+        updated = await self._db.fetch_value(
+            f"UPDATE {{{{tables.{carrier}}}}} SET key_id = $1, wrapped_key = $2"
+            f" WHERE key_id = $3 AND wrapped_key = $4 AND {where} RETURNING 1",
+            moved.key_id,
+            moved.wrapped_key,
+            sealed.key_id,
+            sealed.wrapped_key,
+            *(row[c] for c in columns),
+        )
+        return 1 if updated else 0
 
     async def _carriers(self) -> list[str]:
         """Every table holding ciphertext under the custody key (design §5.2).
@@ -836,3 +912,32 @@ class Custody:
         ):
             carriers.append("broker_repeat_requests")
         return carriers
+
+
+def _sealed_context(row: Any) -> SealContext:
+    return SealContext(row["installation_id"], row["team_id"], row["secret_id"], row["version"])
+
+
+# Each carrier's rows, the columns that identify one, and the context its
+# data key is bound to (design §5.2).
+_ROTATION: dict[str, tuple[str, str, Any]] = {
+    "sealed_versions": (
+        "SELECT installation_id, team_id, secret_id, version, key_id, wrapped_key, nonce,"
+        " ciphertext FROM {{tables.sealed_versions}}",
+        "installation_id, team_id, secret_id, version",
+        _sealed_context,
+    ),
+    "run_redaction_pins": (
+        "SELECT installation_id, team_id, secret_id, version, dispatch_id, key_id, wrapped_key,"
+        " nonce, ciphertext FROM {{tables.run_redaction_pins}}",
+        "dispatch_id, secret_id",
+        lambda row: key_context(_sealed_context(row), row["dispatch_id"]),
+    ),
+    "broker_repeat_requests": (
+        "SELECT * FROM (SELECT r.dispatch_id, u.installation_id, u.team_id, r.key_id,"
+        " r.wrapped_key, r.nonce, r.ciphertext FROM {{tables.broker_repeat_requests}} r"
+        " JOIN {{tables.use_contexts}} u USING (dispatch_id)) AS carrier",
+        "dispatch_id",
+        lambda row: request_context(row["installation_id"], row["team_id"], row["dispatch_id"]),
+    ),
+}

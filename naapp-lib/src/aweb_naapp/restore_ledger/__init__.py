@@ -18,7 +18,7 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
-from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -119,14 +119,14 @@ class RestoreLedger:
             ).apply_pending_migrations()
 
     @asynccontextmanager
-    async def transaction(
-        self, opened: AbstractAsyncContextManager[TransactionManager] | None = None
-    ) -> AsyncIterator[TransactionManager]:
-        """A content transaction whose deferred reductions reach the ledger only
-        if its body completes.
+    async def transaction(self) -> AsyncIterator[TransactionManager]:
+        """A top-level content transaction whose deferred reductions reach the
+        ledger only if its body completes.
 
-        ``opened`` is a content transaction opened elsewhere (a fence's or a
-        service's); by default one of the content database's own. After the
+        It always opens its own transaction on the content database: no caller
+        can hand it one, so a savepoint, whose release is not a commit, can
+        never be confirmed. A flow's outermost opener uses it; code below
+        that receives its transaction and defers on it. After the
         body's last step, before the commit, every reduction :meth:`defer`
         collected is recorded to the ledger in one ledger transaction, all or
         none, and marked seen in this transaction. A body that raises records
@@ -137,7 +137,7 @@ class RestoreLedger:
         recorded: list[int] = []
         committing = False
         try:
-            async with opened if opened is not None else self.content.transaction() as tx:
+            async with self.content.transaction() as tx:
                 pending: list[tuple[str, dict[str, Any], dict[str, Any], datetime | None]] = []
                 self._pending[id(tx)] = pending
                 try:
@@ -191,7 +191,13 @@ class RestoreLedger:
         *,
         recoverable_until: datetime | None = None,
     ) -> int:
-        """Commit one reduction to the ledger; its sequence number."""
+        """Commit one pure reduction to the ledger, confirmed, before the
+        content changes; its sequence number. Only a kind whose unconfirmed
+        reducer is its reducer may: a caller that then fails cannot have
+        replaced anything. Others defer in :meth:`transaction`."""
+        reducers = self._reducers.get(kind)
+        if reducers is not None and reducers[0] is not reducers[1]:
+            raise ValueError(f"{kind} is not a pure reduction: defer it in a transaction")
         seq = await self.ledger.fetch_value(
             "INSERT INTO {{tables.restore_entries}} (kind, key, record, recoverable_until)"
             " VALUES ($1, $2::jsonb, $3::jsonb, $4) RETURNING seq",

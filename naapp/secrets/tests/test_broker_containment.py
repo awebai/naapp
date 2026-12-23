@@ -142,10 +142,13 @@ async def test_disable_worker_a_stops_worker_b_while_its_actual_token_remains_ca
                     status=lambda: worker_b._status,
                 ),
                 authorized=authorized,
+                standing_guard=runtime.standing_guard,
             )
 
         def containment_routes(runtime, authorized):
-            return containment_api_router(worker_a, authorized=authorized)
+            return containment_api_router(
+                worker_a, authorized=authorized, standing_guard=runtime.standing_guard
+            )
 
         settings = _settings(db.config.get_dsn(), tmp_path).model_copy(
             update={"app_id": "secrets", "public_origin": API, "db_schema": "naapp_test"}

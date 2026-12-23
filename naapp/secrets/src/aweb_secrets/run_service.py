@@ -50,6 +50,7 @@ from aweb_naapp.runtime.installation import (
     InstallationFence,
     InstallationRefused,
 )
+from aweb_naapp.runtime.member_standing import member_write
 from aweb_naapp.runtime.passkeys import Passkeys
 from aweb_secrets_values import CAPTURE_FIELDS
 from aweb_secrets_values.credential_shapes import CredentialScan
@@ -547,7 +548,7 @@ class RunDispatch:
         pending: tuple[PendingRunApproval, ...] = ()
         async with self._db.transaction() as discovery:
             candidate = await jobs.current_job(discovery, auth.grant.installation_id, job)
-        async with self._db.transaction() as tx:
+        async with member_write(self._db, submission.standing_guard) as tx:
             scope = await self._fence.admit(tx, auth.grant)
             who = principal_key(auth.principal)
             previous = await tx.fetch_one(

@@ -24,7 +24,9 @@ class UseServices:
     status: Callable[[], UseStatus]
 
 
-async def _submission(request: Request, authorization: Authorization) -> MemberSubmission:
+async def _submission(
+    request: Request, authorization: Authorization, standing_guard: Callable[[], None]
+) -> MemberSubmission:
     # The dependency has already authenticated these exact signed bytes and
     # matched the manifest tool; no parallel verifier or authority is added.
     trace = json.loads(signed_payload_bytes(request)).get("trace_id")
@@ -41,6 +43,7 @@ async def _submission(request: Request, authorization: Authorization) -> MemberS
             body=await request.body(),
         ),
         signed_trace_id=trace if isinstance(trace, str) else None,
+        standing_guard=standing_guard,
     )
 
 
@@ -48,7 +51,12 @@ def _reply(reply: ToolReply) -> JSONResponse:
     return JSONResponse(dict(reply.body), status_code=reply.status, headers=dict(reply.headers))
 
 
-def use_router(services: UseServices, *, authorized: Any) -> APIRouter:
+def use_router(
+    services: UseServices,
+    *,
+    authorized: Any,
+    standing_guard: Callable[[Request], Callable[[], None]],
+) -> APIRouter:
     router = APIRouter()
 
     @router.post("/v1/secrets/{secret}/requests", name="request")
@@ -58,7 +66,7 @@ def use_router(services: UseServices, *, authorized: Any) -> APIRouter:
         return _reply(
             await services.broker().submit(
                 secret=secret,
-                submission=await _submission(request, authorization),
+                submission=await _submission(request, authorization, standing_guard(request)),
             )
         )
 
@@ -69,7 +77,7 @@ def use_router(services: UseServices, *, authorized: Any) -> APIRouter:
         return _reply(
             await services.runs().submit(
                 job=job,
-                submission=await _submission(request, authorization),
+                submission=await _submission(request, authorization, standing_guard(request)),
             )
         )
 

@@ -9,7 +9,7 @@ response; raw upstream bytes and response-audit commitments have no input seam.
 from __future__ import annotations
 
 import base64
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -25,6 +25,7 @@ class MemberSubmission:
     authorization: Authorization
     inbound: RequestBytes
     signed_trace_id: str | None = None
+    standing_guard: Callable[[], None] = lambda: None
 
 
 @dataclass(frozen=True)

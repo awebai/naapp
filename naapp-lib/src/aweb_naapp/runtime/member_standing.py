@@ -26,7 +26,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 
 from awid.did import public_key_from_did
@@ -43,6 +44,8 @@ from awid.registry import RegistryClient
 from awid.standing_clock import TimeInterval
 from awid.team_certificate import TeamCertificateError, verify_team_certificate_claims
 from fastapi import HTTPException
+from pgdbm import AsyncDatabaseManager
+from pgdbm.core import TransactionManager
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +60,16 @@ _UNAVAILABLE = frozenset(
         StandingRefusalReason.BAD_RANGE,
     }
 )
+
+
+@asynccontextmanager
+async def member_write(
+    db: AsyncDatabaseManager, standing_guard: Callable[[], None]
+) -> AsyncIterator[TransactionManager]:
+    """Recheck admitted standing after the write's last wait and before commit."""
+    async with db.transaction() as tx:
+        yield tx
+        standing_guard()
 
 
 @dataclass(frozen=True)

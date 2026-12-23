@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import ssl
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from ipaddress import ip_address
 from pathlib import Path
@@ -169,6 +169,7 @@ class Egress:
         refuse_header: HeaderRefusal | None = None,
         body: bytes = b"",
         bounds: Bounds | None = None,
+        before_send: Callable[[], None] | None = None,
     ) -> Response:
         """Send one request to ``url``, which must match ``destination``.
 
@@ -183,6 +184,9 @@ class Egress:
         headers, and their values reach only the wire. The guard sets
         ``Host`` to the canonical authority, so a signature over the request
         signs ``canonical_url(url).authority``.
+
+        An optional effect guard runs after address resolution and policy
+        checks, before the exchange starts.
         """
         bounds = bounds or self.bounds
         canonical = canonical_url(str(url))
@@ -210,6 +214,8 @@ class Egress:
         else:
             addresses = await self._resolve(canonical.host, bounds, deadline)
         self.addresses.check(addresses, internal=internal)
+        if before_send is not None:
+            before_send()
         return await self._exchange(
             method, canonical, addresses[0], [*headers, *injected], body, bounds, deadline
         )

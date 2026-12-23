@@ -53,6 +53,7 @@ from aweb_naapp.runtime.installation import (
     InstallationFence,
     InstallationRefused,
 )
+from aweb_naapp.runtime.member_standing import member_write
 from aweb_naapp.runtime.team_auth import Principal
 from fastapi import HTTPException
 from pgdbm import AsyncDatabaseManager
@@ -356,6 +357,12 @@ class _RepeatFence:
         await self.broker.check(tx, dispatch)
 
 
+class _StandingSendRefused(Exception):
+    def __init__(self, refusal: HTTPException) -> None:
+        super().__init__("member standing refused before send")
+        self.refusal = refusal
+
+
 class BrokerRequests:
     def __init__(
         self,
@@ -653,7 +660,7 @@ class BrokerRequests:
         refusal_ref = None
         candidate_id = body.get("request_id")
         request_id = candidate_id if isinstance(candidate_id, str) and candidate_id else None
-        async with self._db.transaction() as tx:
+        async with member_write(self._db, submission.standing_guard) as tx:
             scope = await self._fence.admit(tx, auth.grant)
             context = CommitmentContext(
                 scope.app_id, scope.team_id, scope.installation_id, scope.generation, "request"
@@ -959,7 +966,7 @@ class BrokerRequests:
                     scope.installation_id, scope.team_id, use.dispatch_id, use.inputs.canonical
                 )
             final = _PublicationFence(self, use, submission, observation, view)
-            async with self._db.transaction() as tx:
+            async with member_write(self._db, submission.standing_guard) as tx:
                 await final.prepare(tx)
                 current = await self._machine(view).get(tx, use.dispatch_id)
                 if current.state not in {
@@ -1051,10 +1058,15 @@ class BrokerRequests:
                 )
                 await self._fence.check(tx, scope)
                 return reply
-        state, reply, audit, interrupted = await self._send(use, call, send_until, reservation)
+        state, reply, audit, interrupted = await self._send(
+            use, call, send_until, reservation, standing_guard=submission.standing_guard
+        )
         settlement = self._settle_dispatch(use, current.attempts, state, reply, audit)
         if state is not State.COMPLETED:
-            return await settlement
+            settled = await settlement
+            if isinstance(interrupted, HTTPException):
+                raise interrupted
+            return settled
 
         # A definite response must reach settlement even if the caller
         # disconnects. Join settlement before releasing the dispatch scope.
@@ -1075,14 +1087,24 @@ class BrokerRequests:
         call: PreparedBrokerCall,
         send_until: float,
         reservation: ResponseReservation,
-    ) -> tuple[State, ToolReply, Mapping[str, Any] | None, asyncio.CancelledError | None]:
+        *,
+        standing_guard: Callable[[], None] | None = None,
+    ) -> tuple[State, ToolReply, Mapping[str, Any] | None, asyncio.CancelledError | HTTPException | None]:
         """Open the committed version, send once, and map the outcome to its reply."""
         request_id, request_ref = use.inputs.request.request_id, use.admission.intent_id
         audit = None
         sending = False
         result = None
-        interrupted: asyncio.CancelledError | None = None
+        interrupted: asyncio.CancelledError | HTTPException | None = None
         state = State.COMPLETED
+
+        def require_standing() -> None:
+            if standing_guard is not None:
+                try:
+                    standing_guard()
+                except HTTPException as exc:
+                    raise _StandingSendRefused(exc) from exc
+
         try:
             async with asyncio.timeout_at(send_until) as send_timeout:
                 plaintext = await self._opener.open(_context(call))
@@ -1101,6 +1123,7 @@ class BrokerRequests:
                     secret=call.secret,
                     send_timeout=send_timeout,
                     reservation=reservation,
+                    before_send=require_standing if standing_guard is not None else None,
                 )
         except BrokerInspectionCancelled as exc:
             result, audit = exc.result, exc.audit.fields()
@@ -1109,6 +1132,9 @@ class BrokerRequests:
             state = State.OUTCOME_UNKNOWN
         except TimeoutError:
             state = State.OUTCOME_UNKNOWN if sending else State.NOT_SENT
+        except _StandingSendRefused as exc:
+            interrupted = exc.refusal
+            state = State.NOT_SENT
         except (CustodyUnavailable, ValueInvalid, EgressRefused, EgressNotSent):
             state = State.NOT_SENT
         else:

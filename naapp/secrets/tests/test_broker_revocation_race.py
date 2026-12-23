@@ -51,10 +51,13 @@ async def test_mounted_revoke_commits_before_final_fence_and_prevents_any_send(
                     status=lambda: broker._status,
                 ),
                 authorized=authorized,
+                standing_guard=runtime.standing_guard,
             )
 
         def containment_routes(runtime, authorized):
-            return containment_api_router(containment, authorized=authorized)
+            return containment_api_router(
+                containment, authorized=authorized, standing_guard=runtime.standing_guard
+            )
 
         app = create_app(
             _settings(db.config.get_dsn(), tmp_path).model_copy(

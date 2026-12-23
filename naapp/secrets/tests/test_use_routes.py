@@ -57,6 +57,7 @@ async def test_actual_guard_binds_submission_and_status_never_sends(
                 status=lambda: UseStatus(runtime.db(), fence=shared["fence"]),
             ),
             authorized=authorized,
+            standing_guard=runtime.standing_guard,
         )
 
     settings = _settings(database.config.get_dsn(), tmp_path).model_copy(

@@ -730,10 +730,13 @@ def create_service(
                 status=lambda: services.status,
             ),
             authorized=authorized,
+            standing_guard=runtime.standing_guard,
         )
 
     def contain(runtime: NaappRuntime, authorized: Authorized) -> APIRouter:
-        return containment_api_router(current().containment, authorized=authorized)
+        return containment_api_router(
+            current().containment, authorized=authorized, standing_guard=runtime.standing_guard
+        )
 
     def human(factory: Callable[[_Services], APIRouter]) -> ConsoleRouter:
         def build(runtime: NaappRuntime) -> APIRouter:

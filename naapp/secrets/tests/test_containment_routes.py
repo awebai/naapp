@@ -63,6 +63,7 @@ async def running(uses, registry):
             containment_api_router(
                 svc,
                 authorized=runtime.authorized(grants=AdminInstallations(), policy=allow_all),
+                standing_guard=runtime.standing_guard,
             )
         )
         app = split_origins(api, FastAPI(), agent_origin=API, human_origin=CONSOLE)

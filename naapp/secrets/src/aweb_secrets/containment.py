@@ -21,6 +21,7 @@ from aweb_naapp.roles import PrincipalKey, principal_key, unassign
 from aweb_naapp.runtime.approvals import Approvals
 from aweb_naapp.runtime.authorization import Grant
 from aweb_naapp.runtime.installation import AdmittedInstallation, InstallationFence
+from aweb_naapp.runtime.member_standing import member_write
 from aweb_naapp.runtime.passkeys import (
     PasskeyInstallationContext,
     PasskeyProofUnavailable,
@@ -307,6 +308,7 @@ class Containment:
         credential_id: bytes | None = None,
         member_principal: str | None = None,
         signed_trace_id: str | None = None,
+        standing_guard: Callable[[], None] = lambda: None,
     ) -> ContainmentResult:
         if grant.team_id != principal.team_id:
             raise ContainmentRefused("owner_required")
@@ -321,7 +323,7 @@ class Containment:
         }
         if principal.did_aw:
             actor["did_aw"] = principal.did_aw
-        async with self.db.transaction() as tx:
+        async with member_write(self.db, standing_guard) as tx:
             installed = await self.fence.admit(tx, grant)
             if action == "revoke-approver":
                 await prepare_retirement(tx, installation=installed)

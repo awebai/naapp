@@ -64,6 +64,7 @@ def containment_api_router(
     services: Containment,
     *,
     authorized: Callable[..., Awaitable[Authorization]],
+    standing_guard: Callable[[Request], Callable[[], None]],
 ) -> APIRouter:
     """The runtime supplies its real manifest/scope/team-auth dependency."""
     router = APIRouter()
@@ -78,6 +79,7 @@ def containment_api_router(
                 await services.by_member(
                     grant=auth.grant,
                     principal=auth.principal,
+                    standing_guard=standing_guard(request),
                     **body,
                 )
             )

@@ -140,6 +140,20 @@ async def test_caller_headers_and_body_are_sent(network: Network) -> None:
     assert seen.body == b'{"a": 1}'
 
 
+async def test_effect_guard_runs_after_resolution_and_before_the_exchange(network: Network) -> None:
+    class Refused(Exception):
+        pass
+
+    def refuse() -> None:
+        assert network.dns.queries[(NAME, "A")] == 1
+        raise Refused
+
+    with pytest.raises(Refused):
+        await _send(network, "POST", "/echo", before_send=refuse)
+
+    assert not network.tls.seen
+
+
 async def test_refused_header_sends_nothing(network: Network) -> None:
     with pytest.raises(EgressRefused) as refused:
         await _send(

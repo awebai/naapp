@@ -28,7 +28,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from urllib.parse import quote_plus, urlencode
@@ -114,6 +114,7 @@ async def _exchange(
     injected: list[tuple[str, str]],
     endpoint: str,
     destination: Destination,
+    before_send: Callable[[], None] | None,
 ) -> tuple[str, int | None]:
     """An access token and its lifetime in seconds, from the token endpoint."""
     try:
@@ -132,6 +133,7 @@ async def _exchange(
             ],
             injected=injected,
             body=urlencode(form).encode(),
+            before_send=before_send,
         )
     except (EgressNotSent, EgressOutcomeUnknown) as error:
         raise TokenExchangeFailed(
@@ -161,6 +163,7 @@ async def _oauth2_injection(
     destination: Destination | None,
     tokens: TokenCache | None,
     secret: SecretVersion | None,
+    before_send: Callable[[], None] | None,
 ) -> Injection:
     client_id = _required(value, "client_id")
     endpoint = _required(kind_params, "token_endpoint")
@@ -219,6 +222,7 @@ async def _oauth2_injection(
             injected=injected,
             endpoint=endpoint,
             destination=destination,
+            before_send=before_send,
         )
         if lifetime is not None and lifetime > TOKEN_EXPIRY_MARGIN.total_seconds():
             expires_at = datetime.now(UTC) + timedelta(seconds=lifetime) - TOKEN_EXPIRY_MARGIN
@@ -257,6 +261,7 @@ async def broker(
     content_types: Sequence[str] | None = None,
     send_timeout: asyncio.Timeout | None = None,
     reservation: ResponseReservation | None = None,
+    before_send: Callable[[], None] | None = None,
 ) -> BrokeredCall:
     """Send one request with ``value`` injected; ``headers`` are the agent's.
 
@@ -279,6 +284,7 @@ async def broker(
             destination=token_destination,
             tokens=tokens,
             secret=secret,
+            before_send=before_send,
         )
     else:
         injection = inject(
@@ -304,6 +310,7 @@ async def broker(
         injected=injection.headers,
         body=body,
         bounds=bounds,
+        before_send=before_send,
     )
     scan_budget = None
     if send_timeout is not None:
@@ -368,6 +375,7 @@ async def broker_operation(
     secret: SecretVersion | None = None,
     send_timeout: asyncio.Timeout | None = None,
     reservation: ResponseReservation | None = None,
+    before_send: Callable[[], None] | None = None,
 ) -> BrokeredCall:
     """Send a rendered named operation with ``value`` injected, bounded and
     handled as its template says. Token issuance is allowed only with
@@ -402,4 +410,5 @@ async def broker_operation(
         content_types=request.content_types,
         send_timeout=send_timeout,
         reservation=reservation,
+        before_send=before_send,
     )

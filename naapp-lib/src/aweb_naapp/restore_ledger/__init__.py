@@ -16,7 +16,8 @@ the separate-database binding; Secrets records through RestoreLedger.
 from __future__ import annotations
 
 import json
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -78,9 +79,10 @@ class RestoreLedger:
     """Reductions recorded in a ledger database before the content changes,
     and reapplied to the content database before it serves.
 
-    The caller records a reduction (:meth:`record`), commits it, then makes
-    the content change and marks the sequence seen in that same content
-    transaction (:meth:`seen`). :meth:`reapply` runs every recorded reduction
+    A reduction made inside a content transaction is deferred
+    (:meth:`defer`) in a :meth:`transaction`, which records it to the ledger
+    after the body's last step and before the commit. :meth:`record` commits
+    one at once, for a caller with no failing step after it. :meth:`reapply` runs every recorded reduction
     through its kind's registered reducer, in sequence order, and refuses a
     content database older than the ledger's pruning or a ledger older than
     the content database."""
@@ -90,6 +92,7 @@ class RestoreLedger:
     ) -> None:
         self.content, self.ledger, self.name = content, ledger, name
         self._reducers: dict[str, Reducer] = {}
+        self._pending: dict[int, list[tuple[str, dict[str, Any], dict[str, Any], datetime | None]]] = {}
 
     def reducer(self, kind: str, reduce: Reducer) -> None:
         if kind in self._reducers:
@@ -105,6 +108,51 @@ class RestoreLedger:
             await AsyncMigrationManager(
                 manager, migrations_path=str(_ROOT / directory), module_name=module
             ).apply_pending_migrations()
+
+    @asynccontextmanager
+    async def transaction(
+        self, opened: AbstractAsyncContextManager[TransactionManager] | None = None
+    ) -> AsyncIterator[TransactionManager]:
+        """A content transaction whose deferred reductions reach the ledger only
+        if its body completes.
+
+        ``opened`` is a content transaction opened elsewhere (a fence's or a
+        service's); by default one of the content database's own. After the
+        body's last step, before the commit, every reduction :meth:`defer`
+        collected is recorded to the ledger and marked seen in this
+        transaction. A body that raises records nothing, so a refused act
+        leaves no reduction for a restart to apply. The commit itself is the
+        one remaining window: a crash after the ledger record and before the
+        content commit completes the reduction at the next start."""
+        async with opened if opened is not None else self.content.transaction() as tx:
+            pending: list[tuple[str, dict[str, Any], dict[str, Any], datetime | None]] = []
+            self._pending[id(tx)] = pending
+            try:
+                yield tx
+                for kind, key, record, horizon in pending:
+                    seq = await self.record(kind, key, record, recoverable_until=horizon)
+                    await self.seen(tx, seq)
+            finally:
+                del self._pending[id(tx)]
+
+    def defer(
+        self,
+        tx: TransactionManager,
+        kind: str,
+        key: Mapping[str, Any],
+        record: Mapping[str, Any],
+        *,
+        recoverable_until: datetime | None = None,
+    ) -> None:
+        """Collect a reduction made in ``tx``, which must be the transaction
+        :meth:`transaction` opened, not a savepoint inside it: a savepoint can
+        roll back while the transaction goes on."""
+        pending = self._pending.get(id(tx))
+        if pending is None:
+            raise RuntimeError(
+                f"a reduction on the {self.name} is deferred only in RestoreLedger.transaction()"
+            )
+        pending.append((kind, dict(key), dict(record), recoverable_until))
 
     async def record(
         self,

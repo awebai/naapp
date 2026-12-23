@@ -159,3 +159,53 @@ async def test_a_refused_reapply_leaves_the_content_database_unready(test_db_fac
     with pytest.raises(RestoreRefused):
         await gate.reapply()
     assert not gate.ready
+
+
+async def test_a_reduction_reaches_the_ledger_only_when_its_transaction_completes(
+    test_db_factory,
+):
+    content, ledger, restore = await _ledger(test_db_factory)
+    await content.execute(ROWS)
+    await content.execute("INSERT INTO {{tables.rows}} VALUES (1, 'live'), (2, 'gone')")
+
+    class Refused(Exception):
+        pass
+
+    # A transaction that defers a reduction and then fails at a later step of
+    # its own leaves nothing in the ledger: a restart reduces nothing.
+    with pytest.raises(Refused):
+        async with restore.transaction() as tx:
+            restore.defer(tx, "row-deleted", {"id": 1}, {})
+            await _delete_row(tx, {"id": 1}, {})
+            raise Refused
+    assert await ledger.fetch_value(f"SELECT count(*) FROM {ENTRIES}") == 0
+    await restore.reapply()
+    assert [r for r, _ in (await _snapshot(content))[0]] == [1, 2]
+
+    # One that completes records it before its commit, with its high-water.
+    async with restore.transaction() as tx:
+        restore.defer(tx, "row-deleted", {"id": 2}, {})
+        await _delete_row(tx, {"id": 2}, {})
+    assert await ledger.fetch_value(f"SELECT count(*) FROM {ENTRIES}") == 1
+    assert await content.fetch_value(f"SELECT seq FROM {HIGH_WATER}") == 1
+
+
+async def test_a_reduction_is_deferred_only_in_a_ledger_transaction(test_db_factory):
+    content, _, restore = await _ledger(test_db_factory)
+    async with content.transaction() as tx:
+        with pytest.raises(RuntimeError, match="RestoreLedger.transaction"):
+            restore.defer(tx, "row-deleted", {"id": 1}, {})
+    async with restore.transaction() as tx:
+        async with tx.transaction() as savepoint:
+            with pytest.raises(RuntimeError, match="RestoreLedger.transaction"):
+                restore.defer(savepoint, "row-deleted", {"id": 1}, {})
+
+
+async def test_a_ledger_transaction_can_wrap_a_transaction_opened_elsewhere(test_db_factory):
+    content, ledger, restore = await _ledger(test_db_factory)
+    await content.execute(ROWS)
+    await content.execute("INSERT INTO {{tables.rows}} VALUES (1, 'a')")
+    async with restore.transaction(content.transaction()) as tx:
+        restore.defer(tx, "row-deleted", {"id": 1}, {})
+        await _delete_row(tx, {"id": 1}, {})
+    assert await ledger.fetch_value(f"SELECT count(*) FROM {ENTRIES}") == 1

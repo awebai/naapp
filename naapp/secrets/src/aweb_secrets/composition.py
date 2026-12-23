@@ -563,18 +563,17 @@ async def _compose(
 
 async def _recover(services: _Services, stop: asyncio.Event, interval: int) -> None:
     while not stop.is_set():
-        for step in (
-            services.broker.sweep,
-            services.broker.repeat,
-            services.runs.sweep,
-            services.custody.rotate,
-        ):
+        for step in (services.broker.sweep, services.broker.repeat, services.runs.sweep):
             try:
                 await step()
             except Exception:
                 # No retry of an effect beyond the broker's one opted-in
                 # repeat: these steps recover persisted work.
                 _LOG.error("dispatch recovery unavailable")
+        try:
+            await services.custody.rotate()
+        except Exception as exc:
+            _LOG.error("custody rotation failed: %s", type(exc).__name__)
         try:
             await asyncio.wait_for(stop.wait(), timeout=interval)
         except TimeoutError:

@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -62,6 +63,8 @@ from .sealing import (
     unseal,
 )
 from .values import ValueInvalid, decode_value
+
+_LOG = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from .onepassword import OnePasswordRead, OnePasswordReference
@@ -361,6 +364,7 @@ class Custody:
             provider = RotatingProvider(provider, previous)
         self._provider = provider
         self._db = db
+        self._rotation_complete = False
         self.sealer = SecretSealer(provider)
         self.opener = SecretOpener(provider, db)
         self.backend_credential_opener = BackendCredentialOpener(provider, db)
@@ -820,9 +824,9 @@ class Custody:
         decrypt semantics (a configured alias need not equal its returned ARN).
         """
         providers = [p for p in (self._current, self._previous) if p is not None]
+        # The previous key only opens what it wrapped; it is never asked to seal.
         try:
-            for provider in providers:
-                await asyncio.to_thread(seal_canary, provider)
+            await asyncio.to_thread(seal_canary, self._current)
         except CustodyUnavailable as exc:
             return Health(ok=False, reason=str(exc))
         if not all(isinstance(p, (LocalKeyFileProvider, AwsKmsProvider)) for p in providers):
@@ -851,8 +855,11 @@ class Custody:
             stale, argument = "(key_id LIKE 'local:%' OR key_id <> $1)", arn
         else:
             stale, argument = "key_id <> $1", current.key_id
+        carriers = await self._carriers()
+        if not await self._report_rotation(carriers, stale, argument):
+            return 0
         moved = 0
-        for carrier in await self._carriers():
+        for carrier in carriers:
             select, key, context = _ROTATION[carrier]
             after: tuple[Any, ...] = ()
             while True:
@@ -871,7 +878,26 @@ class Custody:
                 if len(rows) < batch:
                     break
                 after = tuple(rows[-1][c] for c in columns)
+        await self._report_rotation(carriers, stale, argument)
         return moved
+
+    async def _report_rotation(self, carriers: list[str], stale: str, argument: str) -> int:
+        """Log, value-free, how many rows still name another key, by carrier;
+        and once, that none does. Returns how many do."""
+        counts = {}
+        for carrier in carriers:
+            select = _ROTATION[carrier][0]
+            counts[carrier] = await self._db.fetch_value(
+                f"SELECT count(*) FROM ({select} WHERE {stale}) AS pending", argument
+            )
+        pending = sum(counts.values())
+        if pending:
+            by_carrier = ", ".join(f"{c} {n}" for c, n in counts.items() if n)
+            _LOG.info("custody rotation pending: %d rows (%s)", pending, by_carrier)
+        elif not self._rotation_complete:
+            self._rotation_complete = True
+            _LOG.info("custody rotation complete: no stored row names the previous key")
+        return pending
 
     async def _rewrap_row(
         self, carrier: str, columns: list[str], row: Any, context: SealContext

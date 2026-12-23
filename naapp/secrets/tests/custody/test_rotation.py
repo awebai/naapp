@@ -7,12 +7,24 @@ restart with only the old key is not ready and the new key opens everything.
 
 from __future__ import annotations
 
+import logging
 import os
+import socket
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
+import boto3
+from botocore import UNSIGNED
+from botocore.config import Config
+
 from aweb_secrets import run_pin_store
-from aweb_secrets.custody import Custody, LocalKeyFileProvider, Plaintext, SealContext
+from aweb_secrets.custody import (
+    AwsKmsProvider,
+    Custody,
+    LocalKeyFileProvider,
+    Plaintext,
+    SealContext,
+)
 from tests.custody.conftest import initial_record, value_bytes, write_key_file
 
 INSTALLATION = "installation-1"
@@ -92,3 +104,41 @@ async def test_a_rotation_without_the_previous_key_is_not_ready(db, provider, tm
     other = LocalKeyFileProvider(write_key_file(tmp_path / "other-kek", os.urandom(32)))
     # The configured previous key is not the one that sealed the values.
     assert not (await Custody(new, db, previous=other).health()).ok
+
+
+async def test_a_rotation_says_when_it_is_pending_and_when_it_is_complete(
+    db, provider, tmp_path, canary, caplog
+):
+    await _retain_everything(Custody(provider, db), db, canary)
+    new = LocalKeyFileProvider(write_key_file(tmp_path / "new-kek", os.urandom(32)))
+    rotating = Custody(new, db, previous=provider)
+    with caplog.at_level(logging.INFO, logger="aweb_secrets.custody.store"):
+        await rotating.rotate()
+        await rotating.rotate()
+    lines = [r.getMessage() for r in caplog.records if r.name == "aweb_secrets.custody.store"]
+    assert lines == [
+        "custody rotation pending: 3 rows (sealed_versions 2, run_redaction_pins 1)",
+        "custody rotation complete: no stored row names the previous key",
+    ]
+
+
+async def test_the_previous_key_only_has_to_open(db, provider, canary):
+    """The service never seals under the previous key, so readiness asks it for
+    nothing: a previous KMS key that cannot be reached for sealing is no reason
+    to be unready while no row needs it."""
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    client = boto3.client(
+        "kms",
+        region_name="eu-west-1",
+        endpoint_url=f"http://127.0.0.1:{port}",
+        config=Config(
+            signature_version=UNSIGNED,
+            retries={"max_attempts": 1},
+            connect_timeout=1,
+            read_timeout=1,
+        ),
+    )
+    previous = AwsKmsProvider(key_id="alias/secrets-previous", client=client)
+    assert (await Custody(provider, db, previous=previous).health()).ok

@@ -16,6 +16,7 @@ the separate-database binding; Secrets records through RestoreLedger.
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from datetime import datetime
@@ -32,6 +33,7 @@ Reapply = Callable[[], Awaitable[None]]
 Reducer = Callable[[TransactionManager, Mapping[str, Any], Mapping[str, Any]], Awaitable[None]]
 
 _ROOT = Path(__file__).resolve().parent
+_LOG = logging.getLogger(__name__)
 
 
 async def require_separate_database(
@@ -91,13 +93,19 @@ class RestoreLedger:
         self, content: AsyncDatabaseManager, ledger: AsyncDatabaseManager, *, name: str
     ) -> None:
         self.content, self.ledger, self.name = content, ledger, name
-        self._reducers: dict[str, Reducer] = {}
+        self._reducers: dict[str, tuple[Reducer, Reducer]] = {}
         self._pending: dict[int, list[tuple[str, dict[str, Any], dict[str, Any], datetime | None]]] = {}
 
-    def reducer(self, kind: str, reduce: Reducer) -> None:
+    def reducer(self, kind: str, reduce: Reducer, *, unconfirmed: Reducer) -> None:
+        """Register ``kind``'s reducers. ``reduce`` applies a confirmed entry.
+        ``unconfirmed`` applies an entry whose content transaction may never
+        have committed (a crash in its commit window) to a restored database:
+        it must not take away anything the act would have replaced, so that
+        no crash loses a live value. Pass ``reduce`` itself for a pure
+        reduction, which replaces nothing."""
         if kind in self._reducers:
             raise ValueError(f"a reducer for {kind} is already registered")
-        self._reducers[kind] = reduce
+        self._reducers[kind] = (reduce, unconfirmed)
 
     async def migrate(self) -> None:
         await require_separate_database(self.content, self.ledger, ledger_name=self.name)
@@ -125,15 +133,24 @@ class RestoreLedger:
         The content commit is the one remaining window: if it fails after the
         ledger commit, the next start applies the recorded reductions, though
         whatever else the body did is lost with the content transaction."""
-        async with opened if opened is not None else self.content.transaction() as tx:
-            pending: list[tuple[str, dict[str, Any], dict[str, Any], datetime | None]] = []
-            self._pending[id(tx)] = pending
-            try:
-                yield tx
-                if pending:
-                    await self.seen(tx, await self._record_all(pending))
-            finally:
-                del self._pending[id(tx)]
+        recorded: list[int] = []
+        try:
+            async with opened if opened is not None else self.content.transaction() as tx:
+                pending: list[tuple[str, dict[str, Any], dict[str, Any], datetime | None]] = []
+                self._pending[id(tx)] = pending
+                try:
+                    yield tx
+                    if pending:
+                        recorded = await self._record_all(pending)
+                        await self._applied(tx, recorded)
+                finally:
+                    del self._pending[id(tx)]
+        except BaseException:
+            if recorded:
+                await self._settle(recorded, "abandoned")
+            raise
+        if recorded:
+            await self._settle(recorded, "confirmed")
 
     def defer(
         self,
@@ -175,20 +192,43 @@ class RestoreLedger:
 
     async def _record_all(
         self, pending: list[tuple[str, dict[str, Any], dict[str, Any], datetime | None]]
-    ) -> int:
-        """Commit every pending reduction in one ledger transaction; the last sequence."""
-        seq = 0
+    ) -> list[int]:
+        """Commit every pending reduction, pending, in one ledger transaction."""
+        recorded = []
         async with self.ledger.transaction() as ledger_tx:
             for kind, key, record, horizon in pending:
                 seq = await ledger_tx.fetch_value(
-                    "INSERT INTO {{tables.restore_entries}} (kind, key, record, recoverable_until)"
-                    " VALUES ($1, $2::jsonb, $3::jsonb, $4) RETURNING seq",
+                    "INSERT INTO {{tables.restore_entries}}"
+                    " (kind, key, record, recoverable_until, state)"
+                    " VALUES ($1, $2::jsonb, $3::jsonb, $4, 'pending') RETURNING seq",
                     kind,
                     json.dumps(key, sort_keys=True),
                     json.dumps(record, sort_keys=True),
                     horizon,
                 )
-        return int(seq)
+                recorded.append(int(seq))
+        return recorded
+
+    async def _applied(self, tx: TransactionManager, recorded: list[int]) -> None:
+        await tx.execute(
+            "INSERT INTO {{tables.restore_applied}} (seq) SELECT unnest($1::bigint[])"
+            " ON CONFLICT DO NOTHING",
+            recorded,
+        )
+        await self.seen(tx, max(recorded))
+
+    async def _settle(self, recorded: list[int], state: str) -> None:
+        """Mark pending entries confirmed or abandoned. A failure here leaves
+        them pending, for reapply to settle against the content database."""
+        try:
+            await self.ledger.execute(
+                "UPDATE {{tables.restore_entries}} SET state = $2"
+                " WHERE seq = ANY($1::bigint[]) AND state = 'pending'",
+                recorded,
+                state,
+            )
+        except Exception as exc:
+            _LOG.warning("restore ledger entries left pending: %s", type(exc).__name__)
 
     async def seen(self, tx: TransactionManager, seq: int) -> None:
         """Mark ``seq`` applied, in the content transaction that applied it."""
@@ -214,6 +254,11 @@ class RestoreLedger:
                     " SET through = greatest({{tables.restore_pruned}}.through, EXCLUDED.through)",
                     max(row["seq"] for row in pruned),
                 )
+        if pruned:
+            await self.content.execute(
+                "DELETE FROM {{tables.restore_applied}} WHERE seq = ANY($1::bigint[])",
+                [row["seq"] for row in pruned],
+            )
         return len(pruned)
 
     async def reapply(self) -> None:
@@ -234,16 +279,34 @@ class RestoreLedger:
                 " the content database has seen"
             )
         entries = await self.ledger.fetch_all(
-            "SELECT seq, kind, key, record FROM {{tables.restore_entries}} ORDER BY seq"
+            "SELECT seq, kind, key, record, state FROM {{tables.restore_entries}}"
+            " WHERE state <> 'abandoned' ORDER BY seq"
         )
         unknown = {row["kind"] for row in entries} - set(self._reducers)
         if unknown:
             raise RestoreRefused(
                 f"the {self.name} holds reductions with no reducer: {', '.join(sorted(unknown))}"
             )
+        confirmed = [row["seq"] for row in entries if row["state"] == "confirmed"]
+        # Every confirmed entry committed, and was seen, in the live content
+        # database; a database that has not seen them all is an older restore.
+        live = (seen or 0) >= max(confirmed, default=0)
         for row in entries:
+            reduce, unconfirmed = self._reducers[row["kind"]]
+            if row["state"] == "pending":
+                if await self.content.fetch_value(
+                    "SELECT 1 FROM {{tables.restore_applied}} WHERE seq = $1", row["seq"]
+                ):
+                    await self._settle([row["seq"]], "confirmed")
+                elif live:
+                    # The process stopped before its content transaction
+                    # committed: the act never happened.
+                    await self._settle([row["seq"]], "abandoned")
+                    continue
+                else:
+                    reduce = unconfirmed
             async with self.content.transaction() as tx:
-                await self._reducers[row["kind"]](tx, _json(row["key"]), _json(row["record"]))
+                await reduce(tx, _json(row["key"]), _json(row["record"]))
                 await self.seen(tx, row["seq"])
 
 

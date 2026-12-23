@@ -15,10 +15,10 @@ from aweb_naapp.manifest import (
     canonical_bytes,
     load_manifest,
     select_variant,
-    v3_compatible_document,
 )
 from aweb_naapp.reference import render_reference
-from tests.test_manifest_v3 import CASES, document
+from tests.runtime.test_served_manifest import _runtime
+from tests.test_manifest_v2_vectors import _manifest_bytes
 
 VECTORS = json.loads(
     (Path(__file__).resolve().parents[2] / "test-vectors/app-manifests/app-manifest-v4-v1.json").read_bytes()
@@ -27,28 +27,29 @@ VECTORS = json.loads(
 
 @pytest.mark.parametrize("case", VECTORS["cases"], ids=lambda case: case["name"])
 def test_manifest_identity_auth_version(case):
-    document = copy.deepcopy(VECTORS["base_manifest"])
-    document["manifest_version"] = case["version"]
-    document["tools"][1].update({field: case[field] for field in ("method", "mutation", "auth")})
-    if case["error"]:
+    data = canonical_bytes(json.loads(_manifest_bytes(case, VECTORS["base_manifests"])))
+    expected = case["expected"]
+    if not expected["accepted"]:
         with pytest.raises(ManifestError) as refused:
-            load_manifest(canonical_bytes(document))
-        assert refused.value.code == case["error"]
+            load_manifest(data)
+        assert refused.value.code == expected["error"]
     else:
-        manifest = load_manifest(canonical_bytes(document))
-        assert manifest.tools_by_name()["invite"]["auth"] == "identity"
+        manifest = load_manifest(data)
+        assert manifest.tools_by_name()["invite"]["auth"].strip() == "identity"
         assert manifest.install_scopes == ("team.read",)
+        for tool, contexts in expected["invocation_contexts"].items():
+            assert manifest.tool_contexts(tool) == frozenset(contexts)
 
 
 @pytest.mark.parametrize("case", VECTORS["discovery_cases"])
 def test_discovery_leaves_identity_tools_out_of_older_variants(case):
-    base = VECTORS["base_manifest"]
+    base = VECTORS["base_manifests"]["v4"]
+    projected = next(case["expected"] for case in VECTORS["projection_cases"] if case["base"] == "v4")
     responses = {}
     variants = []
     for version in (2, 3, 4):
         path = f"/manifests/v{version}.json"
-        tools = base["tools"] if version == 4 else base["tools"][:1]
-        body = canonical_bytes({**base, "manifest_version": version, "tools": tools})
+        body = projected[path].encode("utf-8")
         responses[path] = body
         variants.append({
             "manifest_version": version,
@@ -69,21 +70,22 @@ def test_discovery_leaves_identity_tools_out_of_older_variants(case):
     assert list(load_manifest(chosen.data).tools_by_name()) == case["tools"]
 
 
-def test_v4_preserves_v3_ownership_and_omits_identity_scopes_from_team_installation():
-    owner_case = next(case for case in CASES if case["error"] is None and case["owner_acts"])
-    v3 = document(owner_case)
-    team, invite = copy.deepcopy(VECTORS["base_manifest"]["tools"])
-    invite["scopes"] = ["identity.resource"]
-    v3["tools"] = [team]
-    v4 = {**v3, "manifest_version": 4, "tools": [team, invite]}
-    manifest = load_manifest(canonical_bytes(v4))
-    assert manifest.owner_acts == owner_case["owner_acts"]
-    assert manifest.install_scopes == ("team.read",)
-    assert v3_compatible_document(manifest) == v3
+@pytest.mark.parametrize("case", VECTORS["projection_cases"], ids=lambda case: case["base"])
+def test_runtime_publishes_the_exact_shared_variant_bytes(tmp_path, case):
+    document = VECTORS["base_manifests"][case["base"]]
+    runtime = _runtime(
+        tmp_path, document, app_id=document["app"]["id"], public_origin=document["app"]["origin"]
+    )
+    catalog = json.loads(runtime.catalog_bytes)
+    assert [variant["manifest_version"] for variant in catalog["variants"]] == [2, 3, 4]
+    for variant in catalog["variants"]:
+        expected = case["expected"][variant["url"]].encode("utf-8")
+        assert runtime.manifest_variant_bytes(variant["manifest_version"]) == expected
+        assert variant["digest"] == "sha256:" + hashlib.sha256(expected).hexdigest()
 
 
 def test_generated_docs_distinguish_identity_and_team_headers():
-    manifest = copy.deepcopy(VECTORS["base_manifest"])
+    manifest = copy.deepcopy(VECTORS["base_manifests"]["v4"])
     for tool in manifest["tools"]:
         tool["description"] = tool["name"]
     origin = manifest["app"]["origin"]

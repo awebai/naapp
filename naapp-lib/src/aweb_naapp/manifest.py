@@ -404,8 +404,14 @@ class _Tool:
     contexts: list[str] | None
 
     @property
+    def identity(self) -> bool:
+        return _go_trim(self.auth) == "identity"
+
+    @property
     def effective_contexts(self) -> frozenset[str]:
-        return _DEFAULT_CONTEXTS if self.contexts is None else frozenset(self.contexts)
+        if self.contexts is not None:
+            return frozenset(self.contexts)
+        return frozenset({AGENT}) if self.identity else _DEFAULT_CONTEXTS
 
     @property
     def public(self) -> bool:
@@ -625,6 +631,11 @@ def _validate_tool(tool: _Tool, *, manifest_version: int = 1) -> None:
             raise _invalid(f"tool {name!r} has unsupported auth")
         if auth == "none" and tool.mutation:
             raise _invalid(f"tool {name!r} cannot use auth:none for a mutation")
+        if auth == "identity":
+            if tool.contexts not in (None, [AGENT]):
+                raise _invalid(f"identity tool {name!r} must use only the agent context")
+            if tool.scopes:
+                raise _invalid(f"identity tool {name!r} cannot declare team scopes")
     path = _relative_path(tool.path, name)
     properties = _schema_properties(tool.input_schema)
     params: dict[str, str] = {}
@@ -706,10 +717,32 @@ def _refuse(code: str, message: str) -> ManifestError:
     return ManifestError(code, message)
 
 
+def _validate_identity_tool_references(d: dict[str, Any], tools: dict[str, _Tool]) -> None:
+    identities = {name for name, tool in tools.items() if tool.identity}
+    if not identities:
+        return
+    references = {
+        surface[role] for surface in d["surfaces"]
+        for role in ("list_tool", "read_tool", "invoke_tool", "answer_tool")
+    }
+    if (usage := d["usage"]) is not None:
+        references.add(usage["snapshot_tool"])
+    if (lifecycle := d["lifecycle"]) is not None:
+        references.update(lifecycle.values())
+    if (hooks := d["hooks"]) is not None:
+        references.update(registration["tool"] for registration in hooks["registrations"])
+        for production in hooks["productions"]:
+            references.update(production["reads"])
+    if named := identities & references:
+        raise _invalid(f"identity tool {min(named)!r} cannot be referenced by a surface, usage, lifecycle or hook")
+
+
 def _validate_v2(d: dict[str, Any], app_id: str, tools: dict[str, _Tool]) -> None:
     if "event_emitters" in d["present"]:
         raise _invalid("event_emitters is replaced by app_keys in manifest_version 2")
     _validate_v2_tools(d["tools"])
+    if d["version"] == 4:
+        _validate_identity_tool_references(d, tools)
     _validate_app_keys(d["app_keys"])
     _validate_surfaces(d, app_id, tools)
     _validate_answer_routes(d, tools)
@@ -1339,7 +1372,7 @@ def load_manifest(data: bytes, *, reserved_names: frozenset[str] = frozenset()) 
     names = [(_go_trim(tool.name), tool.effective_contexts) for tool in d["tools"]]
     install_scopes = sorted({
         scope for tool in d["tools"]
-        if _go_trim(tool.auth) != "identity" and tool.effective_contexts & _DEFAULT_CONTEXTS
+        if not tool.identity and tool.effective_contexts & _DEFAULT_CONTEXTS
         for scope in tool.scopes
     })
     return Manifest(

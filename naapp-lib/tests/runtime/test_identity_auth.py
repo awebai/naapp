@@ -72,17 +72,27 @@ async def test_identity_only_request_returns_just_the_verified_identity(registry
     assert response.json() == {"did_key": did_key(key), "did_aw": identity or None}
 
 
-@pytest.mark.parametrize("header", ["X-AWID-Team-Certificate", "X-AWEB-Grant-ID"])
+@pytest.mark.parametrize("header", [
+    "X-AWID-Team-Certificate",
+    "X-AWEB-Grant-ID",
+    "X-AWID-ID-Chain",
+    "X-AWEB-Principal-Attestation",
+    "X-AWEB-Parent-Authorization",
+    "X-AWEB-Parent-Signed-Payload",
+    "X-AWEB-App-Key-ID",
+    "X-AWEB-Team-ID",
+])
 async def test_identity_only_refuses_a_mixed_credential(registry, app_client, header):
     member = Member(team_id="backend:example.com")
     identity = await registry.register_did(member.member_key)
     headers = identity_headers(member.member_key, identity)
     headers[header] = (
         member.headers(aud=ORIGIN, method="POST", path=PATH, body=BODY)[header]
-        if header == "X-AWID-Team-Certificate" else "fixture-grant"
+        if header == "X-AWID-Team-Certificate" else "fixture-credential"
     )
     response = await app_client.post(PATH, content=BODY, headers=headers)
     assert response.status_code == 401, response.text
+    assert response.json()["detail"]["code"] == "identity_credential_mixed"
 
 
 async def test_identity_only_requires_the_current_registry_key(registry, app_client):

@@ -92,6 +92,16 @@ MAX_TEAM_FACTS_TTL_SECONDS = 60
 _ID_STATUS_TTL_SECONDS = 60
 _ID_STATUS_MAX_ENTRIES = 4096
 _B64URL_NO_PADDING = re.compile(r"^[A-Za-z0-9_-]+$")
+_IDENTITY_FORBIDDEN_HEADERS = (
+    "X-AWID-Team-Certificate",
+    "X-AWEB-Grant-ID",
+    "X-AWID-ID-Chain",
+    "X-AWEB-Principal-Attestation",
+    "X-AWEB-Parent-Authorization",
+    "X-AWEB-Parent-Signed-Payload",
+    "X-AWEB-App-Key-ID",
+    "X-AWEB-Team-ID",
+)
 
 
 class DidAwProfile(StrEnum):
@@ -955,10 +965,10 @@ async def authenticate_identity_request(
     A local signer has no stable ID. A nonempty claim must resolve to this
     signer in the registry. The caller still authorizes the app operation.
     """
-    if any(name in request.headers for name in ("X-AWID-Team-Certificate", "X-AWEB-Grant-ID", "X-AWID-ID-Chain")):
+    if any(name in request.headers for name in _IDENTITY_FORBIDDEN_HEADERS):
         raise refusal(
             401, "identity_credential_mixed",
-            "Use identity-only authentication without a team certificate, grant or ID chain",
+            "Send only identity authentication headers, without additional credentials",
         )
     did_key, signature, timestamp = _signed_request_headers(request, timestamp_skew_seconds, now)
     # The SDK identity parser also supports the server's v1 compatibility form.

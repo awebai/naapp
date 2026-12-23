@@ -44,8 +44,10 @@ no team certificate or grant. A verified stable ID is bound to its AWID
 key. An empty claim identifies the local signing key alone. Use
 `NaappRuntime.identity_principal` for this mode and authorize the resource in
 the handler. Team grants and roles confer no access to an identity tool. The
-catalog's v2 and v3 variants omit these tools. Clients need v4 support to see
-them. [Identity-only request envelope](https://github.com/awebai/aweb/blob/one-organisation/docs/team-auth-envelope-v2.md#identity-only-requests)
+tool accepts only the `agent` invocation context, which is also its default.
+Leave team scopes empty. Surfaces, usage, lifecycle and hooks cannot reference
+identity tools. The catalog's v2 and v3 variants omit these tools. Clients
+need v4 support to see them. [Identity-only request envelope](https://github.com/awebai/aweb/blob/one-organisation/docs/team-auth-envelope-v2.md#identity-only-requests)
 
 The manifest's `scopes` describe application requirements; they do not mint
 resident grants or establish a hosted entitlement. Your service must enforce

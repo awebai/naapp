@@ -5,6 +5,8 @@ from __future__ import annotations
 import logging
 import os
 import socket
+from datetime import UTC, datetime, timedelta
+from uuid import uuid4
 
 import boto3
 import pytest
@@ -12,11 +14,13 @@ from botocore import UNSIGNED
 from botocore.config import Config
 from pgdbm import AsyncDatabaseManager
 
+from aweb_secrets import run_pin_store
 from aweb_secrets.custody import (
     AwsKmsProvider,
     Custody,
     CustodyUnavailable,
     LocalKeyFileProvider,
+    Plaintext,
     SealContext,
     seal_canary,
 )
@@ -201,6 +205,23 @@ async def test_health_refuses_a_replacement_key_for_retained_inert_ciphertext(
         raise AssertionError("custody health disclosed key identity")
     if await db.fetch_all("SELECT * FROM {{tables.sealed_versions}}") != retained:
         raise AssertionError("custody health changed retained ciphertext")
+
+
+async def test_health_refuses_a_replacement_key_for_a_retained_run_pin(
+    db, provider, tmp_path
+) -> None:
+    """A run's redaction key is sealed under the custody key too (design §5.2)."""
+    custody = Custody(provider, db)
+    pin = await custody.run_pins.prepare(
+        _context("sec_secret1", 1), uuid4(), Plaintext(os.urandom(48)),
+        observation=None, grant_id="grt_retained01",
+    )
+    async with db.transaction() as tx:
+        await run_pin_store.retain(tx, [pin], deadline=datetime.now(UTC) + timedelta(hours=1))
+    assert await db.fetch_value("SELECT count(*) FROM {{tables.sealed_versions}}") == 0
+    assert (await custody.health()).ok
+    replacement = LocalKeyFileProvider(write_key_file(tmp_path / "replacement", os.urandom(32)))
+    assert not (await Custody(replacement, db).health()).ok
 
 
 async def test_health_checks_older_versions_and_other_teams(db, provider, tmp_path, canary):

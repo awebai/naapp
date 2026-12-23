@@ -185,7 +185,12 @@ async def aw(world: World) -> AsyncIterator[Aw]:
     scope, _ = await held_reader(world, reader.principal)
 
     async def signer(request: Request):
-        return await authenticate_request(request, public_origin=LOGS, team_cache=world.members)
+        return await authenticate_request(
+            request,
+            public_origin=LOGS,
+            team_cache=world.members,
+            identity_registry=world.namespace.client,
+        )
 
     limiter = LoginLimiter(
         world.db, client_identity=ClientIdentity(), limit=100, window=timedelta(minutes=1)

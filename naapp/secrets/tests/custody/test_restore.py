@@ -10,6 +10,7 @@ reduces them again before anything is served.
 from __future__ import annotations
 
 import asyncio
+import os
 import sys
 from datetime import timedelta
 from pathlib import Path
@@ -173,3 +174,47 @@ async def test_a_crash_mid_replacement_keeps_the_value_that_was_live(
     await ledger.restore.reapply()  # the next start
 
     assert (await custody.opener.open(SealContext(INSTALLATION, TEAM, SECRET, old))).reveal()
+
+
+async def test_a_crash_mid_rebinding_keeps_the_binding_that_was_live(
+    db, provider, ledger, kek_file, canary
+):
+    from aweb_secrets.custody.opening import active_binding
+    from tests.custody.test_onepassword_opening import active_fixture
+
+    custody, record, token, staged = await active_fixture(db, provider, canary)
+    await db.execute(HOLD_COMMIT)
+    package_root = Path(__file__).resolve().parents[2]
+    actor = await asyncio.create_subprocess_exec(
+        sys.executable, "-P", str(Path(__file__).with_name("binding_crash_actor.py")),
+        db.config.get_dsn(), ledger.restore.ledger.config.get_dsn(), db.config.schema_name,
+        str(kek_file), record.secret_id, str(token.version),
+        env={**os.environ, "PYTHONPATH": str(package_root)},
+    )
+
+    async def held() -> bool:
+        return bool(await db.fetch_value(
+            "SELECT count(*) FROM pg_stat_activity"
+            " WHERE application_name = 'binding-crash-actor' AND wait_event = 'PgSleep'"
+        ))
+
+    try:
+        await _until(held)
+    finally:
+        actor.kill()
+        await actor.wait()
+    await db.execute(
+        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity"
+        " WHERE application_name = 'binding-crash-actor'"
+    )
+
+    async def gone() -> bool:
+        return not await db.fetch_value(
+            "SELECT count(*) FROM pg_stat_activity WHERE application_name = 'binding-crash-actor'"
+        )
+
+    await _until(gone)
+
+    await ledger.restore.reapply()  # the next start
+
+    assert (await active_binding(db, staged.context)).credential_context == token

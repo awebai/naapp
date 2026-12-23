@@ -38,6 +38,9 @@ class CustodyLedger:
         # unconfirmed, it keeps a version that is still the active one.
         restore.reducer(DESTROYED, _destroy, unconfirmed=_destroy_unless_active)
 
+    async def prune(self) -> int:
+        return await self.restore.prune(datetime.now(UTC))
+
     async def allocated(self, tx: TransactionManager, context: SealContext) -> None:
         """Record at once: a rolled-back allocation only skips a number."""
         seq = await self.restore.record(

@@ -56,6 +56,13 @@ class ServiceSettings(SecretsSettings):
     # only opens what it wrapped until every carrier is rewrapped.
     previous_custody_key_file: Path | None = None
     previous_kms_key_id: str | None = None
+    # The custody restore ledger's database (aweb-acyp): every allocated and
+    # destroyed version, reapplied before a restored database serves. It must
+    # be a database of its own, never restored from a content backup.
+    custody_ledger_database_url: str = Field(repr=False)
+    # The longest a content backup is kept. A ledger entry is pruned once it
+    # is this old; a content database older than the pruning is refused.
+    max_backup_age_seconds: int = Field(gt=0)
     secret_request_key_file: Path
     secret_params_key_file: Path
     response_key_file: Path

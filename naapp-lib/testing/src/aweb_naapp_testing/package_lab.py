@@ -52,6 +52,9 @@ class PackagedService:
     environment: Callable[[Lab], Mapping[str, str]]
     probe: Path
     expected_user: tuple[int, int]
+    # Further lab databases the service names, beside the lab database: a
+    # restore ledger must be a database of its own.
+    databases: tuple[str, ...] = ()
 
 
 def docker(*args, input=None):
@@ -216,6 +219,9 @@ def run_package_lab(image: str, service: PackagedService, *, expected_commit: st
                     == 0
                 )
             )
+            for database in service.databases:
+                docker("exec", pg, "psql", "-U", "lab", "-d", "lab", "-v", "ON_ERROR_STOP=1",
+                       "-c", f"CREATE DATABASE {database}")
             # The app resolver has only owned lab records and no upstream.
             txt = awid_txt_value(member.team_did_key, registry_url=REGISTRY_URL)
             (lab / "customer.zone").write_text(

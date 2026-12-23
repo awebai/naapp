@@ -520,8 +520,9 @@ async def test_the_ceiling_is_a_bounded_setting_past_the_longest_delay(
 
     monkeypatch.delenv("SECRETS_BROKER_REPEAT_CEILING_SECONDS", raising=False)
     database = await test_db_factory.create_db(suffix="repeat_ceiling")
+    ledger = await test_db_factory.create_db(suffix="repeat_ceiling_ledger")
     with SmtpServer(tmp_path / "smtp") as smtp:
-        data = settings(database, tmp_path, smtp).model_dump(
+        data = settings(database, tmp_path, smtp, ledger).model_dump(
             exclude={"broker_repeat_ceiling_seconds"}
         )
     # Defaults: 30 s dispatch + 5 s margin + 60 s delay + 15 s recovery = 110 s.

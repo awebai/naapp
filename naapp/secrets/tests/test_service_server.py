@@ -189,8 +189,9 @@ async def test_actual_production_root_serves_both_tls_origins_once(
     tls,
 ):
     database = await test_db_factory.create_db(suffix="s19_real_startup")
+    ledger = await test_db_factory.create_db(suffix="s19_real_startup_ledger")
     with SmtpServer(tmp_path / "smtp", password=secrets.token_urlsafe(24)) as smtp:
-        configured = settings(database, tmp_path, smtp)
+        configured = settings(database, tmp_path, smtp, ledger)
 
         def factory(ports):
             return create_service(

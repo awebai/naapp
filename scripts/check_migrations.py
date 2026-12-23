@@ -7,8 +7,10 @@ every later head must carry that file unchanged; a change is a new migration.
 
 For each package below, the released migrations are the .sql files under its
 directory at its latest release tag. The check refuses one that is gone or whose
-checksum, as pgdbm records it, differs on the head. A package with no release
-tag yet has nothing released. The check needs the release tags fetched.
+checksum, as pgdbm records it, differs on the head. Every package listed has
+been released, so a missing tag means the clone lacks the tags, and the check
+refuses rather than pass on what it cannot see. A package joins the list with
+its first release tag.
 """
 
 from __future__ import annotations
@@ -23,6 +25,7 @@ from release_versions import TAG_PATTERN, python_version_key, tag_parts
 ROOT = Path(__file__).resolve().parents[1]
 
 # Each released package's tag prefix and the directory its migrations live under.
+# Each has a release tag (aweb-naapp-v0.6.0, secrets-v0.1.0, logs-v0.1.0).
 RELEASED = (
     ("aweb-naapp-v", "naapp-lib/src"),
     ("secrets-v", "naapp/secrets/src"),
@@ -60,6 +63,9 @@ def violations(root: Path) -> list[str]:
     for prefix, directory in RELEASED:
         tag = latest_tag(root, prefix)
         if tag is None:
+            found.append(
+                f"no {prefix} release tag in this clone; the release tags are needed (git fetch --tags)"
+            )
             continue
         for path, recorded in sorted(released(root, tag, directory).items()):
             file = root / path

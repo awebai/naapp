@@ -8,6 +8,7 @@ outcome_unknown; the repeat worker then sends the same effect once.
 import asyncio
 import copy
 import json
+import os
 from dataclasses import replace
 from datetime import timedelta
 
@@ -18,6 +19,7 @@ from fastapi import Request
 from fastapi.responses import JSONResponse
 
 from aweb_secrets import records
+from aweb_secrets.custody import Custody, LocalKeyFileProvider, SealContext
 from aweb_secrets.grant import GrantRecord
 from aweb_secrets.operation import OperationTemplate
 from aweb_secrets.policy import Policy
@@ -246,6 +248,34 @@ async def test_an_uncertain_opted_in_call_is_repeated_once_with_its_original_key
             assert again.body["result"]["status"] == 200
             assert again.body["result"]["body"] is None
             assert len(route.keys) == 2
+        finally:
+            route.release.set()
+
+
+async def test_a_retained_sealed_request_needs_the_key_that_sealed_it(db, fence, tmp_path):
+    """The sealed request is custody ciphertext (design §5.2): a restart with
+    another key is not ready while one is retained, even with no secret left."""
+    async with running_upstream(tmp_path) as upstream:
+        route = Upstream(upstream)
+        try:
+            await uncertain(db, fence, tmp_path, upstream)
+            assert await sealed(db) == 1
+            custody = Custody(LocalKeyFileProvider(tmp_path / "custody-key"), db)
+            async with db.transaction() as tx:
+                for version in await tx.fetch_all(
+                    "SELECT version FROM {{tables.sealed_versions}} WHERE secret_id = $1",
+                    SECRET["secret_id"],
+                ):
+                    await custody.destroy(tx, SealContext(
+                        INSTALLATION, TEAM, SECRET["secret_id"], version["version"]
+                    ))
+            assert await db.fetch_value("SELECT count(*) FROM {{tables.sealed_versions}}") == 0
+            assert await sealed(db) == 1
+            assert (await custody.health()).ok
+            replacement = tmp_path / "replacement-key"
+            replacement.write_text(os.urandom(32).hex() + "\n")
+            replacement.chmod(0o600)
+            assert not (await Custody(LocalKeyFileProvider(replacement), db).health()).ok
         finally:
             route.release.set()
 

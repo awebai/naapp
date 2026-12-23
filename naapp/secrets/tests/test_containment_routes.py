@@ -45,6 +45,7 @@ async def running(uses, registry):
             migrations_path=MIGRATIONS_PATH,
             manifest_path=MANIFEST_PATH,
             awid_transport=registry.transport,
+            awid_domain_verifier=registry.namespace_authority,
             stores=STORES,
         )
         discovery_domains = []

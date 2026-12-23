@@ -734,6 +734,7 @@ class NaappRuntime:
             timestamp_skew_seconds=self.settings.timestamp_skew_seconds,
             did_aw_profile=self.settings.did_aw_profile,
             standing=self._member_standing,
+            identity_registry=self._registry_client,
             max_body_bytes=self.settings.team_auth_max_request_bytes,
         )
 

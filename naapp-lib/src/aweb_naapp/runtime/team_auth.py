@@ -9,8 +9,9 @@ checked under the relying app's :class:`DidAwProfile`.
 
 A did:aw resolution, current key or unregistered, is reused for at most 60
 seconds, so a key just rotated in, or a DID just registered, can be refused for
-up to that long. A mismatch is never re-resolved early, so a stolen old key
-cannot drive registry calls. Authentication proves who
+up to that long. Legacy authentication also checks ID status for an enrolled
+DID, with complete status evidence reused for at most 60 seconds.
+Authentication proves who
 signed the request, not that the signer may perform it; see
 :mod:`aweb_naapp.runtime.authorization`.
 """
@@ -23,6 +24,7 @@ import json
 import logging
 import re
 import time
+from collections import OrderedDict
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
@@ -35,7 +37,9 @@ import httpx
 from awid.did import did_key_from_signing_key, public_key_from_did, validate_stable_id
 from awid.dns_auth import DIDKeyHeaderProfile, parse_didkey_auth
 from awid.external_authority import SystemTXTOutcomeResolver, TXTOutcomeResolver
+from awid.id_certificates import key_response_id_tree, verify_id_chain
 from awid.log import canonical_server_origin
+from awid.registry import MalformedIDStatusError, RegistryClient
 from awid.registry_auth import RegistryRequestAuth
 from awid.request_auth import (
     RequestAuthProfile,
@@ -83,6 +87,8 @@ MAX_TIMESTAMP_SKEW_SECONDS = 300
 DEFAULT_MAX_BODY_BYTES = 8 << 20
 # AWID team facts are reused for at most a minute; a longer configured TTL is clamped.
 MAX_TEAM_FACTS_TTL_SECONDS = 60
+_ID_STATUS_TTL_SECONDS = 60
+_ID_STATUS_MAX_ENTRIES = 4096
 _B64URL_NO_PADDING = re.compile(r"^[A-Za-z0-9_-]+$")
 
 
@@ -93,9 +99,10 @@ class DidAwProfile(StrEnum):
     either profile the DID's current key is resolved at the configured registry
     and compared with the signer. ``REQUIRE`` refuses a request whose DID is
     unregistered or has another current key, and refuses with 503 when the
-    registry cannot answer. ``OBSERVE`` logs the outcome and admits the request
-    anyway, so an app can measure what its released callers send before it
-    requires the check. Members without a ``member_did_aw`` are never looked up.
+    registry cannot answer. ``OBSERVE`` logs key mismatches and unregistered
+    DIDs without refusing them. Legacy ID status must still be available and
+    active under either profile. Members without a ``member_did_aw`` are never
+    looked up.
     """
 
     OBSERVE = "observe"
@@ -167,6 +174,15 @@ class CachedDidKey:
     # None when the registry answered that it has no such DID.
     current_did_key: str | None
     expires_at: int
+    identity_enrollment: str
+    identity_domain: str | None
+
+
+@dataclass(frozen=True)
+class CachedIdentityStatus:
+    read_started_at: int
+    fresh_until: int
+    refusal_reason: str | None
 
 
 # awid's detail is "<code>: <message>"; the refusal carries the two apart.
@@ -275,6 +291,9 @@ class AWIDTeamCache:
         self._cache: dict[str, CachedTeamFacts] = {}
         self._certificate_cache: dict[tuple[str, str], CachedTeamFacts] = {}
         self._did_keys: dict[tuple[str, str], CachedDidKey] = {}
+        self._identity_status: OrderedDict[
+            tuple[str, str, str, str], CachedIdentityStatus
+        ] = OrderedDict()
         self._transport = transport
         self._team_key_pins = team_key_pins if team_key_pins is not None else MemoryTeamKeyPins()
         self._team_key_memo = TeamKeyMemo()
@@ -581,13 +600,29 @@ class AWIDTeamCache:
             self._certificate_cache[cache_key] = facts
         return facts
 
-    async def current_did_key(self, did_aw: str) -> str | None:
+    async def current_did_key(
+        self,
+        did_aw: str,
+        *,
+        require_unrevoked: bool = False,
+        registry: RegistryClient | None = None,
+    ) -> str | None:
         """The did:aw's current did:key at this registry, or None when the
         registry has no such DID.
 
         A resolution is reused for at most the cache TTL and never after it
         expires: a failed refresh raises 503.
         """
+        facts = await self._did_key_facts(did_aw, require_enrollment=require_unrevoked)
+        if facts is None:
+            return None
+        if require_unrevoked and facts.identity_enrollment != "not_enrolled":
+            await self._require_unrevoked_identity(did_aw, facts, registry=registry)
+        return facts.current_did_key
+
+    async def _did_key_facts(
+        self, did_aw: str, *, require_enrollment: bool
+    ) -> CachedDidKey | None:
         try:
             did_aw = validate_stable_id(did_aw)
         except ValueError:
@@ -595,8 +630,12 @@ class AWIDTeamCache:
         now = time.monotonic_ns()
         cache_key = (self.registry_origin, did_aw)
         cached = self._did_keys.get(cache_key)
-        if cached and cached.expires_at > now:
-            return cached.current_did_key
+        if (
+            cached is not None
+            and cached.expires_at > now
+            and (not require_enrollment or cached.identity_enrollment in ("enrolled", "not_enrolled"))
+        ):
+            return cached
         key_url = f"{self.registry_url}/v1/did/{quote(did_aw, safe=':')}/key"
         try:
             async with self._client() as client:
@@ -604,6 +643,7 @@ class AWIDTeamCache:
             current_did_key: str | None
             if response.status_code == 404:
                 current_did_key = None
+                enrollment = key_response_id_tree(response.json())
             else:
                 response.raise_for_status()
                 payload = response.json()
@@ -613,25 +653,89 @@ class AWIDTeamCache:
                 if not isinstance(current_did_key, str):
                     raise ValueError("AWID key resolution missing current_did_key")
                 public_key_from_did(current_did_key)
+                enrollment = key_response_id_tree(payload)
         except Exception as exc:
             logger.warning("AWID did:aw resolution failed for %s", did_aw, exc_info=True)
             raise refusal(
                 503, "did_aw_resolution_unavailable", "AWID did:aw resolution is unavailable"
             ) from exc
-        self._did_keys[cache_key] = CachedDidKey(
-            current_did_key=current_did_key, expires_at=now + seconds_to_ns(self.ttl_seconds)
+        facts = CachedDidKey(
+            current_did_key=current_did_key,
+            expires_at=now + seconds_to_ns(self.ttl_seconds),
+            identity_enrollment=enrollment["state"],
+            identity_domain=enrollment["domain"],
         )
-        return current_did_key
+        self._did_keys[cache_key] = facts
+        return facts
+
+    async def _require_unrevoked_identity(
+        self, did_aw: str, facts: CachedDidKey, *, registry: RegistryClient | None
+    ) -> None:
+        """Require fresh ID status for an enrolled identity in legacy mode."""
+        domain = facts.identity_domain
+        if domain is None:
+            raise _identity_status_unavailable()
+        current_key = facts.current_did_key
+        if current_key is None:
+            raise refusal(401, "did_aw_unregistered", "The did:aw is not registered in AWID")
+        if registry is None:
+            raise _identity_status_unavailable()
+        cache_key = (self.registry_origin, did_aw, current_key, domain)
+        started_at = time.monotonic_ns()
+        status = self._identity_status.get(cache_key)
+        if status is None or started_at > status.fresh_until:
+            subject = {"id": did_aw, "did_key": current_key}
+            try:
+                evidence = await registry.id_chain_evidence(None, subject, domain=domain)
+            except MalformedIDStatusError as exc:
+                raise _identity_status_unavailable() from exc
+            received_at = time.monotonic_ns()
+            result = verify_id_chain(None, subject=subject, evidence=evidence, domain=domain)
+            age = evidence.age_seconds
+            if age is None or result["outcome"] == "unavailable":
+                raise _identity_status_unavailable()
+            status = CachedIdentityStatus(
+                read_started_at=started_at,
+                fresh_until=received_at + seconds_to_ns(_ID_STATUS_TTL_SECONDS - age),
+                refusal_reason=None if result["identity_valid"] is True else result["reason"],
+            )
+            # An earlier overlapping read cannot replace a later cached observation.
+            cached = self._identity_status.get(cache_key)
+            if cached is None or cached.read_started_at <= started_at:
+                self._identity_status[cache_key] = status
+                self._identity_status.move_to_end(cache_key)
+                if len(self._identity_status) > _ID_STATUS_MAX_ENTRIES:
+                    self._identity_status.popitem(last=False)
+        else:
+            self._identity_status.move_to_end(cache_key)
+        reason = status.refusal_reason
+        if reason == "revoked":
+            raise refusal(401, "identity_revoked", "The member's identity is revoked")
+        if reason is not None:
+            logger.warning("Legacy member identity refused by AWID verifier: %s", reason)
+            raise refusal(401, "identity_invalid", "The member's identity is no longer valid")
+
+
+def _identity_status_unavailable() -> HTTPException:
+    return refusal(503, "identity_status_unavailable", "AWID identity status is unavailable")
 
 
 async def _did_aw_registry_verified(
-    team_cache: AWIDTeamCache, *, did_aw: str, did_key: str, profile: DidAwProfile
+    team_cache: AWIDTeamCache,
+    *,
+    did_aw: str,
+    did_key: str,
+    profile: DidAwProfile,
+    require_unrevoked: bool,
+    identity_registry: RegistryClient | None,
 ) -> bool:
     try:
-        current_did_key = await team_cache.current_did_key(did_aw)
+        current_did_key = await team_cache.current_did_key(
+            did_aw, require_unrevoked=require_unrevoked, registry=identity_registry
+        )
     except HTTPException:
         outcome = "unavailable"
-        if profile is DidAwProfile.REQUIRE:
+        if require_unrevoked or profile is DidAwProfile.REQUIRE:
             raise
     else:
         if current_did_key == did_key:
@@ -816,6 +920,7 @@ async def authenticate_request(
     did_aw_profile: DidAwProfile = DidAwProfile.REQUIRE,
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
     standing: MemberStanding | None = None,
+    identity_registry: RegistryClient | None = None,
     max_body_bytes: int = DEFAULT_MAX_BODY_BYTES,
 ) -> Principal:
     """The member who signed ``request``. Past the standing cutover
@@ -892,7 +997,12 @@ async def authenticate_request(
 
     did_aw = str(cert.get("member_did_aw") or "").strip() or None
     did_aw_registry_verified = did_aw is not None and await _did_aw_registry_verified(
-        team_cache, did_aw=did_aw, did_key=did_key, profile=did_aw_profile
+        team_cache,
+        did_aw=did_aw,
+        did_key=did_key,
+        profile=did_aw_profile,
+        require_unrevoked=standing is None,
+        identity_registry=identity_registry,
     )
 
     return Principal(

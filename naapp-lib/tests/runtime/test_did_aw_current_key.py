@@ -7,18 +7,26 @@ test sets one, alters a response only after the real handler produced it.
 
 from __future__ import annotations
 
+import base64
+import json
 import logging
 import time
 from dataclasses import replace
+from datetime import UTC, datetime
+from types import SimpleNamespace
 
 import httpx
 import pytest
 from aweb_naapp_testing import Member, did_key
+from aweb_naapp_testing.human_members import HumanMember, HumanNamespace, human_namespace
 from awid.did import stable_id_from_did_key
+from awid.id_certificates import id_certificate_id, id_certificate_signing_bytes
 from awid.log import canonical_server_origin
+from awid.team_certificate import TeamCertificateStanding
 from awid_service.testing import REGISTRY_URL
 from nacl.signing import SigningKey
 
+from aweb_naapp.runtime import team_auth
 from aweb_naapp.runtime.clock import seconds_to_ns
 from aweb_naapp.runtime.team_auth import AWIDTeamCache, DidAwProfile
 from tests.runtime.conftest import relying_app
@@ -36,6 +44,34 @@ def refusal(response) -> tuple[int, str]:
 
 def did_lookups(registry) -> list[httpx.Request]:
     return [r for r in registry.transport.calls if r.method == "GET" and r.url.path.endswith("/key")]
+
+
+def identity_lookups(registry) -> list[httpx.Request]:
+    return [r for r in registry.transport.calls if r.url.path == "/v1/id-certificates/status"]
+
+
+@pytest.fixture
+def advance_auth_clock(monkeypatch):
+    offset = 0
+    monkeypatch.setattr(
+        team_auth, "time", SimpleNamespace(monotonic_ns=lambda: time.monotonic_ns() + offset)
+    )
+
+    def advance(seconds: int) -> None:
+        nonlocal offset
+        offset += seconds_to_ns(seconds)
+
+    return advance
+
+
+async def revoke_human(namespace: HumanNamespace, human: HumanMember) -> None:
+    controller = SigningKey(namespace.controller_seed)
+    await human.client.revoke_id_certificate(
+        namespace.domain,
+        human.principal,
+        signer=lambda payload: (namespace.controller_did, controller.sign(payload).signature),
+        expected_head=id_certificate_id(human.identity["certificate"]),
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -77,6 +113,137 @@ async def test_the_current_key_is_verified_against_the_registry(registry, global
     assert response.json()["did_aw"] == global_member.extra_cert_fields["member_did_aw"]
     assert response.json()["did_aw_registry_verified"] is True
     assert len(did_lookups(registry)) == 1
+
+
+@pytest.mark.parametrize("profile", [DidAwProfile.REQUIRE, DidAwProfile.OBSERVE])
+async def test_legacy_admission_checks_current_enrolled_identity(
+    registry, team_key, profile, advance_auth_clock
+):
+    member = Member(team_id=TEAM_ID, team_key=team_key)
+    name, domain = TEAM_ID.split(":", 1)
+    async with human_namespace(registry, domain) as namespace:
+        human = await namespace.register(member)
+        async with relying_app(
+            registry,
+            public_origin=ORIGIN,
+            did_aw_profile=profile,
+            identity_registry=human.client,
+        ) as (client, _):
+            reads = len(identity_lookups(registry))
+            for _ in range(2):
+                active = await client.get("/v1/items", headers=get_items(member))
+                assert active.status_code == 200, active.text
+            assert len(identity_lookups(registry)) == reads + 1
+            await revoke_human(namespace, human)
+            assert await human.client.team_certificate_standing(
+                domain, name, member.certificate_id
+            ) is TeamCertificateStanding.ACTIVE
+            advance_auth_clock(61)
+            refused = await client.get("/v1/items", headers=get_items(member))
+            assert refusal(refused) == (401, "identity_revoked")
+            assert len(identity_lookups(registry)) == reads + 2
+
+
+async def test_legacy_enrolled_identity_status_unavailable_is_503(
+    registry, team_key, advance_auth_clock
+):
+    member = Member(team_id=TEAM_ID, team_key=team_key)
+    async with human_namespace(registry, TEAM_ID.split(":", 1)[1]) as namespace:
+        human = await namespace.register(member)
+
+        def unavailable_status(request: httpx.Request, response: httpx.Response) -> None:
+            if request.url.path == "/v1/id-certificates/status":
+                response.status_code = 503
+
+        async with relying_app(
+            registry, public_origin=ORIGIN, identity_registry=human.client
+        ) as (client, _):
+            assert (await client.get("/v1/items", headers=get_items(member))).status_code == 200
+            advance_auth_clock(61)
+            registry.transport.fault = unavailable_status
+            response = await client.get("/v1/items", headers=get_items(member))
+        assert refusal(response) == (503, "identity_status_unavailable")
+
+
+async def test_legacy_identity_below_a_replaced_root_is_invalid(registry, team_key, monkeypatch, caplog):
+    member = Member(team_id=TEAM_ID, team_key=team_key)
+    domain = TEAM_ID.split(":", 1)[1]
+    async with human_namespace(registry, domain) as namespace:
+        human = await namespace.register(member)
+        new_controller = SigningKey.generate()
+        monkeypatch.setitem(registry._namespace_keys, domain, bytes(new_controller))
+        await human.client.rotate_namespace_controller(
+            domain, did_key(new_controller), bytes(new_controller)
+        )
+        async with relying_app(
+            registry, public_origin=ORIGIN, identity_registry=human.client
+        ) as (client, _):
+            response = await client.get("/v1/items", headers=get_items(member))
+        assert refusal(response) == (401, "identity_invalid")
+        assert "root_replaced" in caplog.text
+
+
+async def test_legacy_agent_is_refused_when_its_registered_parent_is_revoked(registry, team_key):
+    holder = Member(team_id=TEAM_ID, team_key=team_key)
+    domain = TEAM_ID.split(":", 1)[1]
+    async with human_namespace(registry, domain) as namespace:
+        human = await namespace.register(holder)
+        agent_key = SigningKey.generate()
+        agent_id = await registry.register_did(agent_key)
+        agent = await certified(
+            registry, member_key=agent_key, did_aw=agent_id, team_key=team_key,
+            certificate_id="agent", alias="agent",
+        )
+        child = {
+            "v": 1,
+            "type": "aweb.id-certificate",
+            "id": agent_id,
+            "domain": domain,
+            "parent": {"kind": "identity", "id": human.principal},
+            "kind": "agent",
+            "issuer_key": holder.did_key,
+            "issued_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        }
+        signature = holder.member_key.sign(id_certificate_signing_bytes(child)).signature
+        signed_child = {
+            "certificate": child,
+            "signature": base64.urlsafe_b64encode(signature).rstrip(b"=").decode(),
+        }
+        await human.client.register_id_certificate(
+            {"v": 1, "type": "aweb.id-chain", "certificates": [human.identity, signed_child]},
+            signer=lambda payload: (agent.did_key, agent_key.sign(payload).signature),
+            expected_head=None,
+            invitation_id=None,
+        )
+        await revoke_human(namespace, human)
+        async with relying_app(
+            registry, public_origin=ORIGIN, identity_registry=human.client
+        ) as (client, _):
+            response = await client.get("/v1/items", headers=get_items(agent))
+        assert refusal(response) == (401, "identity_revoked")
+
+
+@pytest.mark.parametrize("profile", [DidAwProfile.REQUIRE, DidAwProfile.OBSERVE])
+async def test_legacy_enrolled_identity_without_a_current_key_is_refused(registry, team_key, profile):
+    member = Member(team_id=TEAM_ID, team_key=team_key)
+    domain = TEAM_ID.split(":", 1)[1]
+    async with human_namespace(registry, domain) as namespace:
+        human = await namespace.register(member)
+
+        def no_current_key(request: httpx.Request, response: httpx.Response) -> None:
+            if request.url.path == f"/v1/did/{human.principal}/key":
+                assert response.json()["id_tree"] == {"enrolled": True, "domain": domain}
+                response.status_code = 404
+                response._content = json.dumps(
+                    {"detail": "not found", "id_tree": response.json()["id_tree"]}
+                ).encode()
+
+        registry.transport.fault = no_current_key
+        async with relying_app(
+            registry, public_origin=ORIGIN, did_aw_profile=profile, identity_registry=human.client
+        ) as (client, _):
+            response = await client.get("/v1/items", headers=get_items(member))
+        assert refusal(response) == (401, "did_aw_unregistered")
 
 
 async def test_a_rotated_out_key_is_refused_and_the_current_key_accepted(registry, team_key):
@@ -242,13 +409,11 @@ async def test_observe_admits_an_unregistered_did_unverified(registry, team_key,
     assert outcomes(caplog) == [("unregistered", UNREGISTERED_DID_AW)]
 
 
-async def test_observe_admits_unverified_when_the_registry_is_unavailable(registry, global_member, caplog):
+async def test_legacy_observe_refuses_when_the_registry_is_unavailable(registry, global_member, caplog):
     registry.transport.fault = did_lookup_fault("http")
     async with relying_app(registry, public_origin=ORIGIN, did_aw_profile=DidAwProfile.OBSERVE) as (client, _):
         response = await client.get("/v1/items", headers=get_items(global_member))
-    assert response.status_code == 200, response.text
-    assert response.json()["did_aw_registry_verified"] is False
-    assert outcomes(caplog) == [("unavailable", global_member.extra_cert_fields["member_did_aw"])]
+    assert refusal(response) == (503, "did_aw_resolution_unavailable")
     assert "AWID did:aw resolution failed" in caplog.text
 
 

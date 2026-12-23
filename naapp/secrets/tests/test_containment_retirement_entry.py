@@ -316,7 +316,9 @@ async def test_team_auth_retirement_waits_before_holding_its_owner_role(journey,
 
     @app.post("/retire")
     async def retire(request: Request):
-        principal = await authenticate_request(request, public_origin=API, team_cache=cache)
+        principal = await authenticate_request(
+            request, public_origin=API, team_cache=cache, identity_registry=journey.registry
+        )
         await service.by_member(
             grant=grant,
             principal=principal,

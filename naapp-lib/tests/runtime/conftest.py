@@ -51,6 +51,7 @@ async def relying_app(
     timestamp_skew_seconds: int | None = None,
     root_path: str = "",
     did_aw_profile: DidAwProfile | None = None,
+    identity_registry: RegistryClient | None = None,
     on_principal: Callable[[Request, Principal], Any] | None = None,
 ) -> AsyncIterator[tuple[httpx.AsyncClient, AWIDTeamCache]]:
     """A naapp whose every route authenticates the request and echoes the principal."""
@@ -61,7 +62,12 @@ async def relying_app(
         kwargs["timestamp_skew_seconds"] = timestamp_skew_seconds
     if did_aw_profile is not None:
         kwargs["did_aw_profile"] = did_aw_profile
-    app.state.authentication = {"public_origin": public_origin, "team_cache": cache, **kwargs}
+    app.state.authentication = {
+        "public_origin": public_origin,
+        "team_cache": cache,
+        "identity_registry": identity_registry,
+        **kwargs,
+    }
     app.state.on_principal = on_principal
     app.add_api_route("/{route:path}", _relying, methods=["GET", "POST", "PUT", "DELETE"], response_model=None)
 

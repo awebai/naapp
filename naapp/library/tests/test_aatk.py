@@ -735,11 +735,12 @@ def test_lifecycle_index_path_is_exported_not_make_interpolated() -> None:
     assert lifecycle_recipes.count('"$$AATK_EVIDENCE_INDEX"') == 4
 
 
-def test_lifecycle_index_path_cannot_inject_a_shell_command(tmp_path: Path) -> None:
+def test_lifecycle_index_path_cannot_inject_a_shell_command(tmp_path: Path, isolated_make_env: dict[str, str]) -> None:
     marker = tmp_path / "injected"
     payload = f'{tmp_path}/missing"; touch {marker}; #'
     completed = subprocess.run(
         ["make", "aatk-validate-preplan", f"AATK_EVIDENCE_INDEX={payload}"],
+        env=isolated_make_env,
         cwd=ROOT,
         text=True,
         capture_output=True,

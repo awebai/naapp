@@ -861,3 +861,17 @@ the approval, decision, policy and the app's own origin.
   retrieval is unavailable.
 - A passkey proves that an app-local human holds the enrolled authenticator. It
   is not AWID membership, team identity or key custody.
+
+## Tests
+
+```bash
+uv sync
+make lint
+make test
+```
+
+The tests need PostgreSQL, as pgdbm's test fixtures configure it, a Redis of
+the run's own at `REDIS_URL`, and the pinned Playwright Chromium for the browser
+tests. A head that touches this package carries its whole run (`make lint`,
+then `make test`) in the review request. Name any test that cannot run on your
+host, and why. A focused run is for iterating, not for review.

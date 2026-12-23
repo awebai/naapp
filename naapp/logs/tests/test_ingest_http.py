@@ -682,6 +682,76 @@ async def test_a_run_closed_before_claim_is_accepted_with_its_refusal_code(world
     assert await _appended_hook(world, response) == "post-secret-use-hook"
 
 
+ANSWERING_PEOPLE = ["did:aw:jPUMBAvNeJo8USHNtJ81Wm7cqnk", "no_person", "not_known", "could_not_check"]
+
+
+@pytest.mark.parametrize("answering_person", ANSWERING_PEOPLE)
+async def test_a_secret_use_naming_its_answering_person_is_accepted(world, answering_person):
+    # Hook catalogue v1, amended in place (aweb-aeka): Secrets may say who
+    # answered for a use; Logs at the same head must take it.
+    response = await world.send(
+        world.delivery(
+            "app",
+            payload={
+                "action": "refused",
+                "op_kind": "run_job",
+                "secret_id": "sec_19ab42",
+                "secret_version": 4,
+                "secret_backend": "native",
+                "dispatch_state": "cancelled",
+                "refusal_code": "run_withdrawn",
+                "answering_person": answering_person,
+            },
+        )
+    )
+    assert response.status_code == 200, response.text
+    assert await _appended_hook(world, response) == "post-secret-use-hook"
+
+
+@pytest.mark.parametrize("answering_person", ANSWERING_PEOPLE)
+async def test_a_governance_act_naming_its_answering_person_is_accepted(world, answering_person):
+    response = await world.send(
+        world.delivery(
+            "app",
+            hook="post-governance-hook",
+            payload={
+                "act": "resource.version_observed",
+                "direction": "narrowing",
+                "authority": "backend_observation",
+                "resource_type": "secret",
+                "resource_ref": "sec_19ab42",
+                "before_ref": "sv_38b8149372e841309188c09c50e46104",
+                "after_ref": "sv_6220f33627bf41049cef7a9ba04e7c9b",
+                "reason_code": "external_version_changed",
+                "answering_person": answering_person,
+            },
+        )
+    )
+    assert response.status_code == 200, response.text
+    assert await _appended_hook(world, response) == "post-governance-hook"
+
+
+@pytest.mark.parametrize("answering_person", ["", "someone", "did:key:z6MkqqtuUnwPan4DjWe5q3Yq6tFMgT1padkGuqcBPoh1s5gd"])
+async def test_an_answering_person_outside_the_catalogue_is_refused(world, answering_person):
+    response = await world.send(
+        world.delivery(
+            "app",
+            payload={
+                "action": "refused",
+                "op_kind": "run_job",
+                "secret_id": "sec_19ab42",
+                "secret_version": 4,
+                "secret_backend": "native",
+                "dispatch_state": "cancelled",
+                "refusal_code": "run_withdrawn",
+                "answering_person": answering_person,
+            },
+        )
+    )
+    assert (response.status_code, _code(response)) == (422, "schema_invalid_value")
+    assert await world.db.fetch_value("SELECT count(*) FROM {{tables.chain_events}}") == 0
+
+
 @pytest.mark.parametrize("lookup", list(Lookup))
 def test_each_lookup_refuses_permanently_when_the_team_server_is_refused(lookup):
     # One function decides both lookups' refusals. The provenance lookup meets

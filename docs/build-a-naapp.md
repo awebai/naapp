@@ -32,10 +32,20 @@ selectors nor streaming responses. For raw bodies, declare `body.raw_param`
 and `body.content_type` and teach `--body-file`/stdin use. Declare repeated
 query parameters explicitly.
 
-Omit a tool's `auth` field for signed team-auth requests. The only explicit
-alternative is `"auth": "none"`, restricted to non-mutation tools. Such a tool
+Omit a tool's `auth` field for signed team-auth requests. In v2 and v3, the only
+explicit alternative is `"auth": "none"`, restricted to non-mutation tools. Such a tool
 is public and must be safe without a caller identity. The parser rejects
 `"auth": "team-cert"`.
+
+For a tool that serves a caller independently of team membership, declare
+`"auth": "identity"` in a manifest v4 variant. Identity tools can read or
+mutate. The signed v2 envelope carries `did_aw` in place of `team_id`. Send
+no team certificate or grant. A verified stable ID is bound to its AWID
+key. An empty claim identifies the local signing key alone. Use
+`NaappRuntime.identity_principal` for this mode and authorize the resource in
+the handler. Team grants and roles confer no access to an identity tool. The
+catalog's v2 and v3 variants omit these tools. Clients need v4 support to see
+them. [Identity-only request envelope](https://github.com/awebai/aweb/blob/one-organisation/docs/team-auth-envelope-v2.md#identity-only-requests)
 
 The manifest's `scopes` describe application requirements; they do not mint
 resident grants or establish a hosted entitlement. Your service must enforce

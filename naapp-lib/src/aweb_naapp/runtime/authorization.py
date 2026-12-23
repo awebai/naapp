@@ -66,6 +66,7 @@ class DeclaredTool:
     answers: bool = False
     # The request body is a JSON document (body mode json), not raw bytes.
     json_body: bool = True
+    identity_auth: bool = False
 
     @property
     def segments(self) -> tuple[str, ...]:
@@ -94,7 +95,8 @@ def _declared_tool(
 ) -> DeclaredTool:
     method = tool.get("method")
     path = tool.get("path")
-    scopes = tool.get("scopes")
+    identity_auth = str(tool.get("auth") or "").strip() == "identity"
+    scopes = tool.get("scopes", [] if identity_auth else None)
     if not isinstance(name, str) or not name:
         raise ValueError("manifest tool needs a name")
     if method not in MANIFEST_METHODS:
@@ -106,7 +108,7 @@ def _declared_tool(
             raise ValueError(f"manifest tool {name!r} has a malformed path placeholder")
     if (
         not isinstance(scopes, list)
-        or not scopes
+        or (not scopes and not identity_auth)
         or not all(isinstance(s, str) and s for s in scopes)
     ):
         raise ValueError(f"manifest tool {name!r} must declare the scopes it requires")
@@ -121,6 +123,7 @@ def _declared_tool(
         invokes=invokes,
         answers=answers,
         json_body=json_body,
+        identity_auth=identity_auth,
     )
 
 
@@ -173,6 +176,12 @@ class DeclaredTools:
             ):
                 return tool
         return None
+
+    def match_request(self, request: Request) -> DeclaredTool | None:
+        raw_path = raw_request_target(request).split("?", 1)[0]
+        if not _is_canonical_target(request, raw_path):
+            raise _refuse(400, "target_not_canonical", "The request path is not in canonical form")
+        return self.match(request.method.upper(), raw_path)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -329,16 +338,14 @@ async def authorize_request(
     authority and must perform no effect or awaited work.
     """
     method = request.method.upper()
-    raw_path = raw_request_target(request).split("?", 1)[0]
-    if not _is_canonical_target(request, raw_path):
-        logger.warning("Refused non-canonical target for team %s", principal.team_id)
-        raise _refuse(400, "target_not_canonical", "The request path is not in canonical form")
-    tool = tools.match(method, raw_path)
+    tool = tools.match_request(request)
     if tool is None:
         logger.warning("Refused undeclared %s operation for team %s", method, principal.team_id)
         raise _refuse(
             403, "operation_undeclared", "This operation is not declared by the app manifest"
         )
+    if tool.identity_auth:
+        raise _refuse(403, "identity_auth_required", "This operation requires identity-only authentication")
     if caller not in tool.contexts:
         logger.warning(
             "Refused %s for team %s: not available to %s callers",

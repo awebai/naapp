@@ -125,7 +125,16 @@ def public_tools(manifest: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def cert_tools(manifest: dict[str, Any]) -> list[dict[str, Any]]:
-    return [t for t in manifest["tools"] if t.get("auth") != "none"]
+    return [t for t in manifest["tools"] if t.get("auth") != "none" and not _identity_tool(t)]
+
+
+def _identity_tool(tool: Mapping[str, Any]) -> bool:
+    auth = tool.get("auth")
+    return isinstance(auth, str) and _go_trim(auth) == "identity"
+
+
+def identity_tools(manifest: dict[str, Any]) -> list[dict[str, Any]]:
+    return [tool for tool in manifest["tools"] if _identity_tool(tool)]
 
 
 def params_by_loc(tool: dict[str, Any]) -> dict[str, str]:
@@ -170,7 +179,7 @@ def is_fully_substituted(tool: dict[str, Any], values: dict[str, str]) -> bool:
 
 # --- Manifest versions 1, 2 and 3 ---------------------------------------------
 
-SUPPORTED_MANIFEST_VERSIONS = (1, 2, 3)
+SUPPORTED_MANIFEST_VERSIONS = (1, 2, 3, 4)
 CATALOG_PATH = "/.well-known/aweb-app-versions.json"
 LEGACY_MANIFEST_PATH = "/.well-known/aweb-app.json"
 MAX_CATALOG_BYTES = 64 << 10
@@ -457,7 +466,7 @@ def _decode(doc: Any) -> dict[str, Any]:
     """Type-check the whole document before any value rule, as Go's decoder does."""
     if not isinstance(doc, dict):
         raise _invalid("manifest must be a JSON object")
-    fields = _TOP | {"owner_acts"} if doc.get("manifest_version") == 3 else _TOP
+    fields = _TOP | {"owner_acts"} if doc.get("manifest_version") in (3, 4) else _TOP
     unknown = set(doc) - fields
     if unknown:
         raise _invalid(f"manifest has unknown field {sorted(unknown)[0]!r}")
@@ -601,7 +610,7 @@ def _schema_type(prop: Mapping[str, Any] | None) -> str:
     return _go_trim(value) if isinstance(value, str) else ""
 
 
-def _validate_tool(tool: _Tool) -> None:
+def _validate_tool(tool: _Tool, *, manifest_version: int = 1) -> None:
     name = _go_trim(tool.name)
     if not name:
         raise _invalid("tool.name is required")
@@ -611,9 +620,10 @@ def _validate_tool(tool: _Tool) -> None:
     if _go_trim(tool.method).upper() not in _METHODS:
         raise _invalid(f"tool {name!r} has an unsupported method")
     if tool.auth != "":
-        if _go_trim(tool.auth) != "none":
+        auth = _go_trim(tool.auth)
+        if auth != "none" and not (auth == "identity" and manifest_version == 4):
             raise _invalid(f"tool {name!r} has unsupported auth")
-        if tool.mutation:
+        if auth == "none" and tool.mutation:
             raise _invalid(f"tool {name!r} cannot use auth:none for a mutation")
     path = _relative_path(tool.path, name)
     properties = _schema_properties(tool.input_schema)
@@ -668,7 +678,7 @@ def _validate_common(d: dict[str, Any], reserved: frozenset[str]) -> str:
     if not _valid_origin(d["app"]["origin"]):
         raise _invalid("invalid app.origin")
     for tool in d["tools"]:
-        _validate_tool(tool)
+        _validate_tool(tool, manifest_version=d["version"])
     for event in d["events"]:
         local = _go_trim(event.get("type", "")).removeprefix(app_id + "/")
         if not _LOCAL_EVENT_TYPE.fullmatch(local):
@@ -1327,8 +1337,11 @@ def load_manifest(data: bytes, *, reserved_names: frozenset[str] = frozenset()) 
     if d["lifecycle"] is not None:
         lifecycle = {role: d["lifecycle"][role] or None for role in ("export_tool", "delete_tool", "status_tool")}
     names = [(_go_trim(tool.name), tool.effective_contexts) for tool in d["tools"]]
-    install_scopes = sorted({scope for tool in d["tools"] if tool.effective_contexts & _DEFAULT_CONTEXTS
-                             for scope in tool.scopes})
+    install_scopes = sorted({
+        scope for tool in d["tools"]
+        if _go_trim(tool.auth) != "identity" and tool.effective_contexts & _DEFAULT_CONTEXTS
+        for scope in tool.scopes
+    })
     return Manifest(
         document=document,
         manifest_version=d["version"],
@@ -1495,6 +1508,19 @@ def _same(a: Any, b: Any) -> bool:
 
 
 _MAPPED_TOOL_FIELDS = ("method", "path", "params", "input_schema", "body", "scopes", "auth", "mutation")
+
+
+def v3_compatible_document(v4: Manifest) -> dict[str, Any]:
+    """Project a v4 manifest to v3 by removing only its identity tools."""
+    if v4.manifest_version != 4:
+        raise ManifestError("v3_variant_incompatible", "expected a manifest version 4")
+    document = dict(v4.document)
+    if "tools" in document:
+        document["tools"] = [tool for tool in document["tools"] or [] if not _identity_tool(tool)]
+    document["manifest_version"] = 3
+    # A projected declaration can no longer reference an omitted tool.
+    load_manifest(canonical_bytes(document))
+    return document
 
 
 def check_v2_variant(v2: bytes, v3: bytes) -> None:

@@ -1,0 +1,25 @@
+{
+  "schema": "aweb.app-manifest.v4.v1",
+  "base_manifest": {
+    "manifest_version": 4,
+    "app": {"id": "fixture", "version": "1.0.0", "origin": "https://fixture.example"},
+    "tools": [
+      {"name": "team-list", "method": "GET", "path": "/teams", "scopes": ["team.read"]},
+      {"name": "invite", "method": "POST", "path": "/identity/invite", "auth": "identity", "mutation": true}
+    ]
+  },
+  "cases": [
+    {"name": "identity_mutation_v4", "version": 4, "method": "POST", "mutation": true, "auth": "identity", "error": null},
+    {"name": "identity_read_v4", "version": 4, "method": "GET", "mutation": false, "auth": "identity", "error": null},
+    {"name": "identity_v1_refused", "version": 1, "method": "GET", "mutation": false, "auth": "identity", "error": "manifest_invalid"},
+    {"name": "identity_v2_refused", "version": 2, "method": "GET", "mutation": false, "auth": "identity", "error": "manifest_invalid"},
+    {"name": "identity_v3_refused", "version": 3, "method": "GET", "mutation": false, "auth": "identity", "error": "manifest_invalid"},
+    {"name": "unknown_auth_refused", "version": 4, "method": "GET", "mutation": false, "auth": "unknown", "error": "manifest_invalid"},
+    {"name": "public_mutation_refused", "version": 4, "method": "POST", "mutation": true, "auth": "none", "error": "manifest_invalid"}
+  ],
+  "discovery_cases": [
+    {"supported": [1, 2], "selected": 2, "tools": ["team-list"]},
+    {"supported": [1, 2, 3], "selected": 3, "tools": ["team-list"]},
+    {"supported": [1, 2, 3, 4], "selected": 4, "tools": ["team-list", "invite"]}
+  ]
+}

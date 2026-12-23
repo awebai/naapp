@@ -41,9 +41,11 @@ from awid.id_certificates import key_response_id_tree, verify_id_chain
 from awid.log import canonical_server_origin
 from awid.registry import MalformedIDStatusError, RegistryClient
 from awid.registry_auth import RegistryRequestAuth
+from awid.registry_types import RegistryError
 from awid.request_auth import (
     RequestAuthProfile,
     decode_signed_payload_header,
+    identity_auth_signature_payload,
     team_auth_signature_payload,
 )
 from awid.request_auth import (
@@ -121,6 +123,14 @@ class Principal:
     # True only when the registry named did_aw's current key as this signer.
     # Policies relying on the did:aw check this flag, not did_aw's presence.
     did_aw_registry_verified: bool = False
+
+
+@dataclass(frozen=True)
+class IdentityPrincipal:
+    """An identity-only signer. The principal carries no team authority."""
+
+    did_key: str
+    did_aw: str | None
 
 
 @dataclass(frozen=True)
@@ -824,8 +834,7 @@ def _decode_signed_payload_header(value: str) -> bytes:
 
 
 def signed_payload_bytes(request: Request) -> bytes:
-    """The request's team-auth v2 signed-payload bytes, the bytes
-    :func:`authenticate_request` verified the signature over."""
+    """Decode the unpadded v2 signed-payload header."""
     signed_payload_header = request.headers.get("X-AWEB-Signed-Payload") or ""
     return _decode_signed_payload_header(signed_payload_header)
 
@@ -865,14 +874,15 @@ def _verified_signed_payload(
         # signed_payload_invalid and its text is only the message.
         message = str(exc)
         raise refusal(401, "signed_payload_invalid", message[:1].upper() + message[1:]) from exc
-    canonical, payload = envelope.canonical_payload, envelope.payload
+    _verify_request_signature(did_key, signature, envelope.canonical_payload)
+    return envelope.payload
 
+
+def _verify_request_signature(did_key: str, signature: str, canonical: bytes) -> None:
     try:
         verify_did_key_signature(did_key=did_key, payload=canonical, signature_b64=signature)
     except ValueError as exc:
         raise refusal(401, "signature_invalid", "The DIDKey signature is invalid") from exc
-
-    return payload
 
 
 async def require_active_certificate(
@@ -911,6 +921,89 @@ async def bounded_body(request: Request, maximum: int) -> None:
     request._body = bytes(body)
 
 
+def _signed_request_headers(
+    request: Request, timestamp_skew_seconds: int, now: Callable[[], datetime]
+) -> tuple[str, str, str]:
+    auth_header = request.headers.get("Authorization") or request.headers.get("authorization") or ""
+    if not auth_header:
+        raise refusal(401, "authorization_missing", "The Authorization header is required")
+    did_key, signature = _parse_didkey_auth(auth_header)
+
+    timestamp = (
+        request.headers.get("X-AWEB-Timestamp") or request.headers.get("x-aweb-timestamp") or ""
+    )
+    if not timestamp:
+        raise refusal(401, "timestamp_missing", "X-AWEB-Timestamp is required")
+    parsed_timestamp = _parse_rfc3339_utc(timestamp)
+    skew = abs((now() - parsed_timestamp).total_seconds())
+    if skew > min(timestamp_skew_seconds, MAX_TIMESTAMP_SKEW_SECONDS):
+        raise refusal(401, "timestamp_skew", "X-AWEB-Timestamp is outside the allowed clock skew")
+    return did_key, signature, timestamp
+
+
+async def authenticate_identity_request(
+    request: Request,
+    *,
+    public_origin: str,
+    identity_registry: RegistryClient,
+    timestamp_skew_seconds: int = MAX_TIMESTAMP_SKEW_SECONDS,
+    now: Callable[[], datetime] = lambda: datetime.now(UTC),
+    max_body_bytes: int = DEFAULT_MAX_BODY_BYTES,
+) -> IdentityPrincipal:
+    """Verify an identity-only v2 request against the app's origin and AWID.
+
+    A local signer has no stable ID. A nonempty claim must resolve to this
+    signer in the registry. The caller still authorizes the app operation.
+    """
+    if any(name in request.headers for name in ("X-AWID-Team-Certificate", "X-AWEB-Grant-ID", "X-AWID-ID-Chain")):
+        raise refusal(
+            401, "identity_credential_mixed",
+            "Use identity-only authentication without a team certificate, grant or ID chain",
+        )
+    did_key, signature, timestamp = _signed_request_headers(request, timestamp_skew_seconds, now)
+    # The SDK identity parser also supports the server's v1 compatibility form.
+    # The NAapp identity lane requires the same strict v2 transport as team requests.
+    signed_payload_bytes(request)
+    await bounded_body(request, max_body_bytes)
+    body = await request.body()
+    digest = hashlib.sha256(body).hexdigest()
+    did_aw = (request.headers.get("X-AWEB-DID-AW") or "").strip()
+    try:
+        envelope = identity_auth_signature_payload(
+            request,
+            did_aw=did_aw,
+            timestamp=timestamp.strip(),
+            body_sha256=digest,
+            allowed_audiences=[public_origin],
+        )
+        if envelope.payload.get("did_aw") != did_aw or {"team_id", "standing"} & envelope.payload.keys():
+            raise ValueError("Use a v2 identity claim without team or standing claims")
+    except UnicodeDecodeError as exc:
+        raise refusal(400, "request_target_not_ascii", "The request target is not ASCII") from exc
+    except (ValueError, TypeError, RecursionError) as exc:
+        raise refusal(401, "signed_payload_invalid", str(exc)) from exc
+    _verify_request_signature(did_key, signature, envelope.canonical_payload)
+
+    if did_aw:
+        try:
+            validate_stable_id(did_aw)
+        except ValueError:
+            raise refusal(401, "did_aw_invalid", "The signed did:aw is invalid") from None
+        try:
+            resolved = await identity_registry.resolve_key_fresh(did_aw)
+        except RegistryError as exc:
+            if exc.status_code == 404:
+                raise refusal(401, "did_aw_unregistered", "The signed did:aw is not registered in AWID") from None
+            raise refusal(503, "did_aw_resolution_unavailable", "AWID did:aw resolution is unavailable") from None
+        except (ValueError, httpx.HTTPError):
+            raise refusal(503, "did_aw_resolution_unavailable", "AWID did:aw resolution is unavailable") from None
+        if resolved.did_aw != did_aw or resolved.current_did_key != did_key:
+            raise refusal(401, "did_aw_key_mismatch", "The signing key is not current for the signed did:aw")
+    request.state.cached_body = body
+    request.state.body_sha256 = digest
+    return IdentityPrincipal(did_key=did_key, did_aw=did_aw or None)
+
+
 async def authenticate_request(
     request: Request,
     *,
@@ -927,21 +1020,7 @@ async def authenticate_request(
     (``standing``), only a member whose registry statement its applied feed
     admits. The body is read only up to ``max_body_bytes``, before any
     signature is checked: a larger one is refused with 413."""
-    auth_header = request.headers.get("Authorization") or request.headers.get("authorization") or ""
-    if not auth_header:
-        raise refusal(401, "authorization_missing", "The Authorization header is required")
-    did_key, signature = _parse_didkey_auth(auth_header)
-
-    timestamp = (
-        request.headers.get("X-AWEB-Timestamp") or request.headers.get("x-aweb-timestamp") or ""
-    )
-    if not timestamp:
-        raise refusal(401, "timestamp_missing", "X-AWEB-Timestamp is required")
-    parsed_timestamp = _parse_rfc3339_utc(timestamp)
-    skew = abs((now() - parsed_timestamp).total_seconds())
-    if skew > min(timestamp_skew_seconds, MAX_TIMESTAMP_SKEW_SECONDS):
-        raise refusal(401, "timestamp_skew", "X-AWEB-Timestamp is outside the allowed clock skew")
-
+    did_key, signature, timestamp = _signed_request_headers(request, timestamp_skew_seconds, now)
     cert_header = (
         request.headers.get("X-AWID-Team-Certificate")
         or request.headers.get("x-awid-team-certificate")

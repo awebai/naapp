@@ -30,6 +30,8 @@ environment variables only; it does not load a checkout's `.env`.
 | Input | Required setting |
 | --- | --- |
 | `SECRETS_DATABASE_URL_FILE` | Mounted UTF-8 file containing the whole customer PostgreSQL DSN, including its role password; migrations run on startup. No DSN value in the environment file. |
+| `SECRETS_CUSTODY_LEDGER_DATABASE_URL_FILE` | Mounted file with the whole PostgreSQL DSN of the custody restore ledger, a database of its own. Startup refuses the content database. Never restore it from a content backup: a restored content database is reduced against the live ledger before it serves, and startup refuses a ledger older than the content database. |
+| `SECRETS_MAX_BACKUP_AGE_SECONDS` | Required. The longest a content backup is kept. A ledger entry is pruned this long after it is made, and startup refuses a content database older than the pruning. No default: it is the operator's backup policy. |
 | `SECRETS_DB_SCHEMA` | App schema, default `public`; use an app-owned database role. |
 | `SECRETS_APP_ID` | Stable customer app ID, chosen before installation. |
 | `SECRETS_PUBLIC_ORIGIN` | HTTPS agent API origin. |

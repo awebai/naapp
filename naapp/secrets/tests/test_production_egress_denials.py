@@ -179,9 +179,10 @@ async def test_a_deployment_denying_its_own_team_server_refuses_to_start(
     test_db_factory, registry, tmp_path
 ):
     database = await test_db_factory.create_db(suffix="secrets_denies_own_team_server")
+    ledger = await test_db_factory.create_db(suffix="secrets_denies_own_team_server_ledger")
     async with team_server_site(tmp_path / "aweb") as site:
         with SmtpServer(tmp_path / "smtp") as smtp:
-            configured = settings(database, tmp_path, smtp).model_copy(
+            configured = settings(database, tmp_path, smtp, ledger).model_copy(
                 update={
                     **site.settings(),
                     "egress_denied_networks": (ip_network(f"{site.host}/32"),),
@@ -214,6 +215,8 @@ def configuration(tmp_path):
         email_username="test",
         email_password_file=tmp_path / "smtp",
         email_from="noreply@example.com",
+        custody_ledger_database_url="postgresql://localhost/secrets_ledger",
+        max_backup_age_seconds=30 * 86400,
     )
 
 

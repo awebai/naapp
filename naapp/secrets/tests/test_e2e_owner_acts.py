@@ -147,6 +147,11 @@ def secrets_env() -> dict[str, str]:
     return {
         "APP_ENV": "development",
         "SECRETS_DATABASE_URL": "postgresql://secrets:disposable@postgres:5432/secrets",
+        # The custody restore ledger, a database of its own (aweb-acyp).
+        "SECRETS_CUSTODY_LEDGER_DATABASE_URL": (
+            "postgresql://secrets:disposable@postgres:5432/secretsledger"
+        ),
+        "SECRETS_MAX_BACKUP_AGE_SECONDS": str(30 * 86400),
         "SECRETS_DB_SCHEMA": SECRETS_SCHEMA,
         "SECRETS_APP_ID": APP_ID,
         "SECRETS_PUBLIC_ORIGIN": API,
@@ -379,8 +384,10 @@ def write_logs_files(lane: ComposeLane, controller: str) -> None:
         path.chmod(0o644)
 
 
-def create_logs_databases(lane: ComposeLane) -> None:
-    for database in ("logs", "logsledger"):
+def create_app_databases(lane: ComposeLane) -> None:
+    """Logs' content and purge-ledger databases, and Secrets' custody ledger;
+    Secrets' content database is the postgres service's own."""
+    for database in ("logs", "logsledger", "secretsledger"):
         created = lane.compose("exec", "-T", "postgres", "psql", "-U", "secrets", "-d", "secrets", "-v",
                                "ON_ERROR_STOP=1", "-c", f"CREATE DATABASE {database}")
         assert created.returncode == 0, created.stdout + created.stderr
@@ -413,7 +420,7 @@ def start_apps(lane: ComposeLane, controller: str) -> None:
     write_service_member(lane, controller)
     initialize_disposable_custody(lane)
     write_logs_files(lane, controller)
-    create_logs_databases(lane)
+    create_app_databases(lane)
     lane.up("secrets", "logs")
 
 

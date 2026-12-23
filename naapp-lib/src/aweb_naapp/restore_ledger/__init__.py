@@ -131,9 +131,9 @@ class RestoreLedger:
         collected is recorded to the ledger in one ledger transaction, all or
         none, and marked seen in this transaction. A body that raises records
         nothing, so a refused act leaves no reduction for a restart to apply.
-        The content commit is the one remaining window: if it fails after the
-        ledger commit, the next start applies the recorded reductions, though
-        whatever else the body did is lost with the content transaction."""
+        If the content commit fails after the ledger commit, its entries stay
+        pending and, with no marker, are settled unconfirmed: the next start
+        applies each kind's unconfirmed reducer, never the reducer."""
         recorded: list[int] = []
         committing = False
         try:

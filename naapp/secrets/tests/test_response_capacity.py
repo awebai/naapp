@@ -150,8 +150,9 @@ async def test_response_budget_environment_is_validated_by_the_actual_root(
 
     monkeypatch.delenv("SECRETS_BROKER_RESPONSE_BUDGET_BYTES", raising=False)
     database = await test_db_factory.create_db(suffix="response_budget_config")
+    ledger = await test_db_factory.create_db(suffix="response_budget_config_ledger")
     with SmtpServer(tmp_path / "smtp") as smtp:
-        data = settings(database, tmp_path, smtp).model_dump(
+        data = settings(database, tmp_path, smtp, ledger).model_dump(
             exclude={"broker_response_budget_bytes"}
         )
         if maximum is not None:
@@ -368,8 +369,9 @@ async def test_the_team_share_is_validated_against_the_process_budget(
     monkeypatch.delenv("SECRETS_BROKER_RESPONSE_BUDGET_BYTES", raising=False)
     monkeypatch.delenv("SECRETS_BROKER_TEAM_RESPONSE_BUDGET_BYTES", raising=False)
     database = await test_db_factory.create_db(suffix="team_response_budget")
+    ledger = await test_db_factory.create_db(suffix="team_response_budget_ledger")
     with SmtpServer(tmp_path / "smtp") as smtp:
-        data = settings(database, tmp_path, smtp).model_dump(
+        data = settings(database, tmp_path, smtp, ledger).model_dump(
             exclude={"broker_response_budget_bytes", "broker_team_response_budget_bytes"}
         )
     if team_maximum is not None:

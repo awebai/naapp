@@ -77,7 +77,7 @@ async def envelopes(db, team_id):
 
 @pytest.fixture
 async def root(
-    production_database, authority_database, registry, tmp_path, request, monkeypatch,
+    production_database, production_ledger, authority_database, registry, tmp_path, request, monkeypatch,
     root_broker_network,
 ):
     member = Member(team_id="root:example.com", member_key=member_key("alice"))
@@ -100,7 +100,7 @@ async def root(
     ):
         database = production_database
         with SmtpServer(tmp_path / "smtp") as smtp:
-            configured = settings(database, tmp_path, smtp).model_copy(
+            configured = settings(database, tmp_path, smtp, production_ledger).model_copy(
                 update={
                     "public_origin": AUDIENCE,
                     "awid_service_token": SERVICE_TOKEN,

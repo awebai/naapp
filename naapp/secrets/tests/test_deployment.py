@@ -12,6 +12,8 @@ from aweb_secrets.deployment import DeploymentSettings
 def inputs():
     return dict(
         database_url="postgresql://lab@postgres/lab",
+        custody_ledger_database_url="postgresql://lab@postgres/labledger",
+        max_backup_age_seconds=30 * 86400,
         public_origin="https://secrets.lab.test",
         console_origin="https://console.lab.test",
         app_id="lab-secrets",
@@ -29,7 +31,16 @@ def inputs():
 
 
 @pytest.mark.parametrize(
-    "name", ["database_url", "public_origin", "console_origin", "app_id", "awid_registry_url"]
+    "name",
+    [
+        "database_url",
+        "custody_ledger_database_url",
+        "max_backup_age_seconds",
+        "public_origin",
+        "console_origin",
+        "app_id",
+        "awid_registry_url",
+    ],
 )
 def test_customer_identity_and_authority_inputs_are_required(name):
     configured = inputs()

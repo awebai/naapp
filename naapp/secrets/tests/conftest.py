@@ -127,10 +127,11 @@ async def production_template(tmp_path_factory):
 
     async def migrate(db):
         directory = tmp_path_factory.mktemp("secrets-template")
-        with SmtpServer(directory / "smtp") as smtp:
-            service = create_service(settings(db, directory, smtp))
-            async with service.api_app.router.lifespan_context(service.api_app):
-                pass
+        async with _ledger_database("secrets_template_ledger") as ledger:
+            with SmtpServer(directory / "smtp") as smtp:
+                service = create_service(settings(db, directory, smtp, ledger))
+                async with service.api_app.router.lifespan_context(service.api_app):
+                    pass
 
     async with database_template(migrate, suffix="secrets_production_template") as template:
         yield template
@@ -139,6 +140,22 @@ async def production_template(tmp_path_factory):
 @pytest.fixture
 async def production_database(clone_database, production_template):
     return await clone_database(production_template, suffix="secrets_production")
+
+
+def _ledger_database(suffix: str):
+    """A database of its own for the custody restore ledger (aweb-acyp)."""
+    from aweb_naapp_testing.databases import TEST_SCHEMA
+    from pgdbm.testing import AsyncTestDatabase, DatabaseTestConfig
+
+    return AsyncTestDatabase.create(
+        schema=TEST_SCHEMA, config=DatabaseTestConfig.from_env(), suffix=suffix
+    )
+
+
+@pytest_asyncio.fixture
+async def production_ledger():
+    async with _ledger_database("secrets_production_ledger") as ledger:
+        yield ledger
 
 
 @pytest_asyncio.fixture(scope="session")

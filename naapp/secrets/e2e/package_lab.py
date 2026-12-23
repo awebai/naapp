@@ -17,6 +17,9 @@ def environment(lab: Lab) -> dict[str, str]:
     keys = lab.keys
     return {
         "SECRETS_DATABASE_URL": lab.database_url,
+        # The custody restore ledger, a database of its own (aweb-acyp).
+        "SECRETS_CUSTODY_LEDGER_DATABASE_URL": lab.database_url.rsplit("/", 1)[0] + "/lab_ledger",
+        "SECRETS_MAX_BACKUP_AGE_SECONDS": str(30 * 86400),
         "SECRETS_APP_ID": "lab-secrets",
         "SECRETS_PUBLIC_ORIGIN": "https://secrets.lab.test",
         "SECRETS_CONSOLE_ORIGIN": "https://console.lab.test",
@@ -62,6 +65,7 @@ SECRETS = PackagedService(
     environment=environment,
     probe=Path(__file__).with_name("package_probe.py"),
     expected_user=(10001, 10001),
+    databases=("lab_ledger",),
 )
 
 

@@ -30,6 +30,7 @@ from aweb_naapp.hooks.owner_act import HUMAN_ROLE_ACTS
 from aweb_naapp.hooks.owner_act_nonces import OwnerActVerifier, apply_owner_act_migrations
 from aweb_naapp.key_file import read_key_file
 from aweb_naapp.nonces import apply_nonce_migrations
+from aweb_naapp.restore_ledger import RestoreLedger
 from aweb_naapp.roles import is_holding_scope
 from aweb_naapp.runtime.app import NaappRuntime
 from aweb_naapp.runtime.approvals import (
@@ -53,6 +54,7 @@ from aweb_secrets_values import RUNNER_CONTROL_ALLOWANCE_S
 from awid.dns_verify import DomainVerifier
 from awid.standing_clock import TimeInterval
 from fastapi import APIRouter, Request
+from pgdbm import AsyncDatabaseManager, DatabaseConfig
 from pgdbm.core import TransactionManager
 
 from aweb_secrets.activity_service import ActivityReads
@@ -107,6 +109,7 @@ from aweb_secrets.custody import (
     apply_custody_migrations,
 )
 from aweb_secrets.custody.opening import UseSecretOpener
+from aweb_secrets.custody.restore import CustodyLedger
 from aweb_secrets.human_holders import OwnerHoldingAuthority
 from aweb_secrets.human_holding_identity import owner_holding_identity
 from aweb_secrets.installation_lookup import InstallationLookup
@@ -207,6 +210,7 @@ class _Services:
     runs: RunDispatch
     status: UseStatus
     custody: Custody
+    custody_ledger: CustodyLedger
 
 
 async def _compose(
@@ -217,7 +221,8 @@ async def _compose(
     committer: UseCommitter,
     response_key: ResponseKey,
     run_dispatch: Callable[..., RunDispatch],
-    previous: KeyProvider | None = None,
+    previous: KeyProvider | None,
+    custody_ledger: CustodyLedger,
 ) -> _Services:
     db = runtime.db()
     fence = runtime.installation_fence()
@@ -404,7 +409,7 @@ async def _compose(
         standing_guard=runtime.standing_guard,
         requester_parent=requester_parent(runtime.registry_client()),
     )
-    custody = Custody(provider, db, previous=previous)
+    custody = Custody(provider, db, previous=previous, ledger=custody_ledger)
     tokens = ProcessTokenCache()
 
     async def governance(tx: TransactionManager, *, team_id, **event):
@@ -558,6 +563,7 @@ async def _compose(
         runs,
         UseStatus(db, fence=fence, approvals=approvals, runs=runs.status),
         custody,
+        custody_ledger,
     )
 
 
@@ -574,6 +580,13 @@ async def _recover(services: _Services, stop: asyncio.Event, interval: int) -> N
             await services.custody.rotate()
         except Exception as exc:
             _LOG.error("custody rotation failed: %s", type(exc).__name__)
+        try:
+            # Committed reductions whose confirmation was lost are confirmed by
+            # their markers within one pass, not at the next start.
+            await services.custody_ledger.restore.confirm_pending()
+            await services.custody_ledger.prune()
+        except Exception as exc:
+            _LOG.error("custody ledger upkeep failed: %s", type(exc).__name__)
         try:
             await asyncio.wait_for(stop.wait(), timeout=interval)
         except TimeoutError:
@@ -666,20 +679,42 @@ def create_service(
     @asynccontextmanager
     async def prepare(runtime):
         nonlocal active
-        active = await _compose(
-            runtime, settings, provider, mailer, committer, response_key, run_dispatch,
-            previous,
+        ledger_db = AsyncDatabaseManager(
+            DatabaseConfig(
+                connection_string=settings.custody_ledger_database_url,
+                schema=settings.db_schema,
+                min_connections=settings.db_pool_min_connections,
+                max_connections=settings.db_pool_max_connections,
+            )
         )
-        stop = asyncio.Event()
-        recovery = asyncio.create_task(_recover(active, stop, settings.sweep_interval_seconds))
+        await ledger_db.connect()
         try:
-            yield
-        finally:
-            stop.set()
+            restore = RestoreLedger(runtime.db(), ledger_db, name="custody ledger")
+            custody_ledger = CustodyLedger(
+                restore, max_backup_age=timedelta(seconds=settings.max_backup_age_seconds)
+            )
+            await restore.migrate()
+            active = await _compose(
+                runtime, settings, provider, mailer, committer, response_key, run_dispatch,
+                previous, custody_ledger,
+            )
+            # Before anything is served: a restored content database holds no
+            # value destroyed, and reissues no version allocated, after its backup.
+            await restore.reapply()
+            stop = asyncio.Event()
+            recovery = asyncio.create_task(
+                _recover(active, stop, settings.sweep_interval_seconds)
+            )
             try:
-                await recovery
+                yield
             finally:
-                active = None
+                stop.set()
+                try:
+                    await recovery
+                finally:
+                    active = None
+        finally:
+            await ledger_db.disconnect()
 
     def metadata(runtime: NaappRuntime, authorized: Authorized) -> APIRouter:
         return metadata_router(

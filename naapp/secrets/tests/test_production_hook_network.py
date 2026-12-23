@@ -47,6 +47,7 @@ from tests.test_production_bootstrap import enrolled_owner
 async def test_production_hook_delivery_uses_explicit_dns_ca_and_internal_network(
     test_db_factory,
     production_database,
+    production_ledger,
     authority_database,
     registry,
     tmp_path,
@@ -108,7 +109,7 @@ async def test_production_hook_delivery_uses_explicit_dns_ca_and_internal_networ
                     origin = f"https://{name}:{target.port}"
                 database = production_database
                 with SmtpServer(tmp_path / "smtp") as smtp:
-                    configured = settings(database, tmp_path, smtp).model_copy(
+                    configured = settings(database, tmp_path, smtp, production_ledger).model_copy(
                         update={
                             "public_origin": AUDIENCE,
                             "awid_service_token": SERVICE_TOKEN,

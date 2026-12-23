@@ -2,6 +2,7 @@
 
 import asyncio
 import secrets
+from contextlib import AsyncExitStack, asynccontextmanager
 from ipaddress import ip_address, ip_network
 
 import httpx
@@ -59,8 +60,9 @@ async def test_failed_kms_health_keeps_the_selected_custody_mode(
     monkeypatch.setattr(boto3, "DEFAULT_SESSION", None)
     try:
         database = await test_db_factory.create_db(suffix="secrets_kms_mode")
+        ledger = await test_db_factory.create_db(suffix="secrets_kms_mode_ledger")
         with SmtpServer(tmp_path / "smtp", password=secrets.token_urlsafe(32)) as smtp:
-            configured = settings(database, tmp_path, smtp).model_copy(
+            configured = settings(database, tmp_path, smtp, ledger).model_copy(
                 update={
                     "custody_key_file": None,
                     "kms_key_id": "alias/lab-d2",
@@ -83,7 +85,7 @@ async def test_failed_kms_health_keeps_the_selected_custody_mode(
         await server.wait_closed()
 
 
-def settings(database, directory, smtp):
+def settings(database, directory, smtp, ledger):
     paths = {}
     for name in (
         "custody_key_file",
@@ -109,6 +111,8 @@ def settings(database, directory, smtp):
         email_password_file=password,
         email_from="noreply@secrets.test",
         email_ca_file=smtp.ca_file,
+        custody_ledger_database_url=ledger.config.get_dsn(),
+        max_backup_age_seconds=30 * 86400,
     )
 
 
@@ -117,9 +121,10 @@ async def test_production_startup_prepares_every_store_before_serving_and_cleans
 ):
     monkeypatch.setenv("APP_ENV", "production")
     database = await test_db_factory.create_db(suffix="secrets_production_root")
+    ledger = await test_db_factory.create_db(suffix="secrets_production_root_ledger")
     with SmtpServer(tmp_path / "smtp", password=secrets.token_urlsafe(32)) as smtp:
         service = create_service(
-            settings(database, tmp_path, smtp), awid_transport=registry.transport
+            settings(database, tmp_path, smtp, ledger), awid_transport=registry.transport
         )
         for _ in range(2):
             async with service.api_app.router.lifespan_context(service.api_app):
@@ -163,8 +168,11 @@ async def test_production_startup_requires_the_explicit_custody_key(
 ):
     monkeypatch.setenv("APP_ENV", "production")
     database = await test_db_factory.create_db(suffix="secrets_production_missing_key")
+    ledger = await test_db_factory.create_db(suffix="secrets_production_missing_key_ledger")
     with SmtpServer(tmp_path / "smtp", password=secrets.token_urlsafe(32)) as smtp:
-        configured = DeploymentSettings.model_validate(settings(database, tmp_path, smtp).model_dump())
+        configured = DeploymentSettings.model_validate(
+            settings(database, tmp_path, smtp, ledger).model_dump()
+        )
         key_file = configured.custody_key_file
         assert key_file is not None
         key_file.unlink()
@@ -186,8 +194,9 @@ async def test_restarted_service_requires_the_key_for_its_retained_ciphertext(
     test_db_factory, registry, tmp_path
 ):
     database = await test_db_factory.create_db(suffix="secrets_replaced_custody_key")
+    ledger = await test_db_factory.create_db(suffix="secrets_replaced_custody_key_ledger")
     with SmtpServer(tmp_path / "smtp", password=secrets.token_urlsafe(32)) as smtp:
-        configured = settings(database, tmp_path, smtp)
+        configured = settings(database, tmp_path, smtp, ledger)
         key_file = configured.custody_key_file
         assert key_file is not None
         original_key = key_file.read_bytes()
@@ -232,8 +241,9 @@ async def test_request_response_and_runner_keys_require_independent_material(
     test_db_factory, registry, tmp_path
 ):
     database = await test_db_factory.create_db(suffix="secrets_production_reused_key")
+    ledger = await test_db_factory.create_db(suffix="secrets_production_reused_key_ledger")
     with SmtpServer(tmp_path / "smtp", password=secrets.token_urlsafe(32)) as smtp:
-        configured = settings(database, tmp_path, smtp)
+        configured = settings(database, tmp_path, smtp, ledger)
         # Different file paths must not conceal reuse of the same key material.
         configured.response_key_file.write_bytes(configured.secret_request_key_file.read_bytes())
         with pytest.raises(ValueError, match="independent"):
@@ -244,8 +254,9 @@ async def test_default_hook_guard_adds_deployment_denials_without_broker_network
     test_db_factory, registry, tmp_path
 ):
     database = await test_db_factory.create_db(suffix="secrets_default_hook_guard")
+    ledger = await test_db_factory.create_db(suffix="secrets_default_hook_guard_ledger")
     with SmtpServer(tmp_path / "smtp") as smtp:
-        configured = settings(database, tmp_path, smtp).model_copy(
+        configured = settings(database, tmp_path, smtp, ledger).model_copy(
             update={
                 "egress_denied_networks": (ip_network("8.8.8.8/32"),),
                 "internal_destinations": InternalDestinations.ALLOWED,
@@ -279,8 +290,9 @@ async def test_the_production_root_rotates_custody_to_the_new_key(
 
     monkeypatch.setenv("APP_ENV", "production")
     database = await test_db_factory.create_db(suffix="secrets_rotation_root")
+    ledger = await test_db_factory.create_db(suffix="secrets_rotation_root_ledger")
     with SmtpServer(tmp_path / "smtp", password=secrets.token_urlsafe(32)) as smtp:
-        old = settings(database, tmp_path, smtp)
+        old = settings(database, tmp_path, smtp, ledger)
         service = create_service(old, awid_transport=registry.transport)
         async with service.api_app.router.lifespan_context(service.api_app):
             db = service.runtime.db()
@@ -322,3 +334,89 @@ async def test_the_production_root_rotates_custody_to_the_new_key(
         assert await ready(rotating) == 200
         assert await ready(old) == 503
         assert await ready(old.model_copy(update={"custody_key_file": new_key})) == 200
+
+
+async def test_the_production_root_reduces_a_restored_database_before_it_serves(
+    test_db_factory, registry, tmp_path, monkeypatch
+):
+    """aweb-acyp: a restore of the content database taken before a destroy
+    is reduced again at startup, before anything is served; a ledger older
+    than the content database stops the start."""
+    from datetime import timedelta
+
+    from aweb_naapp.restore_ledger import RestoreLedger, RestoreRefused
+
+    from aweb_secrets.custody import Custody, CustodyUnavailable, LocalKeyFileProvider
+    from aweb_secrets.custody.restore import CustodyLedger
+    from tests.custody.conftest import initial_record, value_bytes
+    from tests.custody.test_restore import _backup, _restore
+
+    monkeypatch.setenv("APP_ENV", "production")
+    database = await test_db_factory.create_db(suffix="secrets_restore_root")
+    ledger = await test_db_factory.create_db(suffix="secrets_restore_root_ledger")
+    async with AsyncExitStack() as stack:
+        with SmtpServer(tmp_path / "smtp", password=secrets.token_urlsafe(32)) as smtp:
+            configured = settings(database, tmp_path, smtp, ledger)
+
+            async def start() -> int:
+                service = create_service(configured, awid_transport=registry.transport)
+                async with service.api_app.router.lifespan_context(service.api_app):
+                    async with httpx.AsyncClient(transport=httpx.ASGITransport(service)) as client:
+                        return (await client.get(API + "/ready")).status_code
+
+            assert await start() == 200
+            # The production root's own schema, as the service sees both databases.
+            content = await stack.enter_async_context(_manager(database, configured.db_schema))
+            ledger_db = await stack.enter_async_context(_manager(ledger, configured.db_schema))
+            custody = Custody(
+                LocalKeyFileProvider(configured.custody_key_file),
+                content,
+                ledger=CustodyLedger(
+                    RestoreLedger(content, ledger_db, name="custody ledger"),
+                    max_backup_age=timedelta(days=30),
+                ),
+            )
+            context = None
+            async with content.transaction() as tx:
+                version = await custody.sealer.ingest(
+                    tx,
+                    installation_id="installation-1",
+                    team_id="team-1",
+                    secret_id="sec_restore01",
+                    value=value_bytes(b"destroyed later"),
+                    initial=initial_record("sec_restore01"),
+                )
+            from aweb_secrets.custody import SealContext
+
+            context = SealContext("installation-1", "team-1", "sec_restore01", version)
+            backup = await _backup(content)
+            async with custody.transaction() as tx:
+                await custody.destroy(tx, context)
+
+            await _restore(content, backup)
+            assert (await custody.opener.open(context)).reveal()
+            assert await start() == 200
+            with pytest.raises(CustodyUnavailable):
+                await custody.opener.open(context)
+
+            # A ledger put back to before its last entry is older than the content.
+            await ledger_db.execute(
+                "DELETE FROM {{tables.restore_entries}}"
+                " WHERE seq = (SELECT max(seq) FROM {{tables.restore_entries}})"
+            )
+            with pytest.raises(RestoreRefused):
+                await start()
+
+
+@asynccontextmanager
+async def _manager(database, schema: str):
+    from pgdbm import AsyncDatabaseManager, DatabaseConfig
+
+    manager = AsyncDatabaseManager(
+        DatabaseConfig(connection_string=database.config.get_dsn(), schema=schema)
+    )
+    await manager.connect()
+    try:
+        yield manager
+    finally:
+        await manager.disconnect()

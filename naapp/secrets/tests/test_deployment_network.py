@@ -26,11 +26,12 @@ async def test_hook_origin_addresses_are_checked_before_service_startup(
     await dns.start()
     try:
         database = await test_db_factory.create_db(suffix="deployment_preflight")
+        ledger = await test_db_factory.create_db(suffix="deployment_preflight_ledger")
         with SmtpServer(tmp_path / "smtp") as smtp:
             monkeypatch.setenv("SECRETS_HOOK_INTERNAL_DESTINATIONS", "allowed")
             monkeypatch.setenv("SECRETS_HOOK_INTERNAL_CIDR", f"{host}/32")
             monkeypatch.setenv("SECRETS_HOOK_INTERNAL_ORIGINS", json.dumps([f"https://{name}"]))
-            configured = settings(database, tmp_path, smtp).model_dump()
+            configured = settings(database, tmp_path, smtp, ledger).model_dump()
             if answer in {"missing_ca", "malformed_ca"}:
                 ca = tmp_path / "bad-hook-ca"
                 if answer == "malformed_ca":

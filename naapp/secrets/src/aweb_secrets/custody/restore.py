@@ -101,20 +101,28 @@ async def _destroy_unless_active(
 ) -> None:
     """Destroy, unless the version is still the active one of its secret, or
     of the installation's backend credential: then the act that would have
-    replaced it never committed, and destroying it would lose a live value."""
+    replaced it never committed, and destroying it would lose a live value.
+
+    The active version is read FOR UPDATE in the transaction that deletes. A
+    confirmation activating a version locks that row before it validates the
+    candidate (FOR UPDATE for the backend credential and a binding, FOR SHARE
+    for a value replacement), so the two serialise: either the confirmation
+    commits first and the destroy sees the version it activated, or the
+    destroy commits first and the confirmation finds its candidate gone and is
+    refused. A second process's reapply never deletes a just-activated version."""
     from .store import BACKEND_CREDENTIAL_ID, destroy_rows
 
     if key["secret_id"] == BACKEND_CREDENTIAL_ID:
         active = await tx.fetch_value(
             "SELECT active_version FROM {{tables.onepassword_credentials}}"
-            " WHERE installation_id = $1 AND team_id = $2",
+            " WHERE installation_id = $1 AND team_id = $2 FOR UPDATE",
             key["installation_id"],
             key["team_id"],
         )
     else:
         active = await tx.fetch_value(
             "SELECT active_version FROM {{tables.secrets}}"
-            " WHERE installation_id = $1 AND team_id = $2 AND secret_id = $3",
+            " WHERE installation_id = $1 AND team_id = $2 AND secret_id = $3 FOR UPDATE",
             key["installation_id"],
             key["team_id"],
             key["secret_id"],

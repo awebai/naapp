@@ -169,7 +169,15 @@ make test
 does not place in exactly one shard. Place a new module by the manifest's
 `new_module_allocation` rule.
 
-The tests need PostgreSQL, as pgdbm's test fixtures configure it.
+A head that touches this package carries its whole run in the review request:
+`make lint`, then `make test`, which runs every module of the three shards.
+Name any test that cannot run on your host, and why. A focused run is for
+iterating, not for review.
+
+The tests need PostgreSQL, as pgdbm's test fixtures configure it, a Redis of
+the run's own at `REDIS_URL`, the production AWID environment (`make
+production-awid-sync` at the repository root, with the Python the tests use)
+and the pinned Playwright Chromium for the browser tests.
 
 Custody ingests structured values using `encode_value(kind, fields)`; the broker
 uses `decode_value(kind, opened.reveal())`. Both live in `aweb_secrets.custody`

@@ -1,21 +1,20 @@
-"""aweb's CLI tests the Secrets run against a copy of this manifest template.
+"""Secrets' manifest template changes only on purpose.
 
-aweb keeps the copy at cli/go/internal/appmanifest/testdata/secrets-template.json,
-with this digest in that directory's README. A change to the template here has
-to reach that copy too, or aweb's CLI keeps testing the old template.
+The pin is the sha256 of the template's exact bytes. A change to the template
+fails here until the pin moves in the same commit, so a reviewer sees every
+template change.
 """
 
 import hashlib
 
 from aweb_secrets.manifest import MANIFEST_PATH
 
-AWEB_FIXTURE_SHA256 = "cae7220f66a6def53c291c648362a35ab754cdf25248e68feb30edadad408c2e"
+TEMPLATE_SHA256 = "cae7220f66a6def53c291c648362a35ab754cdf25248e68feb30edadad408c2e"
 
 
-def test_the_template_matches_the_copy_aweb_tests_its_cli_against():
+def test_the_template_has_the_pinned_bytes():
     digest = hashlib.sha256(MANIFEST_PATH.read_bytes()).hexdigest()
-    assert digest == AWEB_FIXTURE_SHA256, (
-        f"Secrets' manifest template now has sha256 {digest}. Update aweb's "
-        "cli/go/internal/appmanifest/testdata/secrets-template.json to these bytes "
-        "and its README's digest, then AWEB_FIXTURE_SHA256 here."
+    assert digest == TEMPLATE_SHA256, (
+        f"Secrets' manifest template now has sha256 {digest}. If the change is "
+        "intended, move TEMPLATE_SHA256 here to it in the same commit."
     )

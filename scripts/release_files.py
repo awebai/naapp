@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""The files a PyPI release uploads: built in CI, locked by sha256, never rebuilt.
+"""The files a PyPI release uploads: built from the qualified commit, locked by sha256 in its tag.
 
 ``build`` builds the wheel and sdist of every package of the PyPI lanes twice
 and refuses unless both builds are byte for byte the same, then writes
 SHA256SUMS beside the files and installs each lane's wheels, by path, into a
-clean environment that imports them. CI uploads that directory as the run's
-release-files artifact. A release tag's annotated message repeats the sha256
-lines of its lane's files, and the PyPI workflow uploads a published release's
+clean environment that imports them. The full check runs it to prove the
+build; ``make release-candidate`` runs the qualified commit's own copy to make
+the files it tags. A release tag's annotated message repeats the sha256 lines
+of its lane's files, and the PyPI workflow uploads a published release's
 assets only when they are exactly those files.
 """
 

@@ -172,8 +172,7 @@ def test_ci_runs_the_e2e_with_the_pinned_aw_release() -> None:
 
 
 def test_the_e2e_stack_runs_the_awid_the_projects_pin() -> None:
-    """The e2e stack's registry is built from the aweb commit the naapp
-    projects pin awid-service to, with that commit's own release Dockerfile.
+    """The e2e stack builds the immutable source of the locked AWID release.
 
     A commit cannot move under a run. No other repository is checked out to
     build it: compose builds from the pinned git context.
@@ -190,16 +189,15 @@ def test_the_e2e_stack_runs_the_awid_the_projects_pin() -> None:
     awid = compose["services"]["awid"]
     assert awid == {"extends": {"file": "${NAAPP_E2E_BASE_COMPOSE:?}", "service": "awid"}}
     lane = yaml.safe_load(BASE_COMPOSE.read_text(encoding="utf-8"))
-    pin = re.search(
-        r'awid-service = \{ git = "https://github\.com/awebai/aweb", rev = "([0-9a-f]{40})", subdirectory = "awid" \}',
-        (_ROOT / "naapp-lib" / "pyproject.toml").read_text(encoding="utf-8"),
-    )
-    assert pin is not None
+    lock = tomllib.loads((_ROOT / "naapp-lib" / "uv.lock").read_text(encoding="utf-8"))
+    [awid] = [entry for entry in lock["package"] if entry["name"] == "awid-service"]
+    assert awid["source"] == {"registry": "https://pypi.org/simple"}
+    assert lane["x-awid-service-version"] == awid["version"]
     assert "image" not in lane["services"]["awid"]
-    assert lane["services"]["awid"]["build"] == {
-        "context": f"https://github.com/awebai/aweb.git#{pin.group(1)}",
-        "dockerfile": "awid/Dockerfile.release",
-    }
+    build = lane["services"]["awid"]["build"]
+    assert set(build) == {"context", "dockerfile"}
+    assert build["dockerfile"] == "awid/Dockerfile.release"
+    assert re.fullmatch(r"https://github\.com/awebai/aweb\.git#[0-9a-f]{40}", build["context"])
 
 
 def test_ci_also_covers_naapp_lib() -> None:

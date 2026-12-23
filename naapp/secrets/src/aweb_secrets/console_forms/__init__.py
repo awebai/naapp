@@ -180,7 +180,8 @@ def _native_form(installation_id: str, record: SecretRecord | None = None) -> st
     return (
         '<p>Your value is sealed when you save the draft. Confirm it with your passkey '
         'before agents can use it.</p>'
-        f'<form id="native-secret" method="post" action="{escape(action, quote=True)}">'
+        f'<form id="native-secret" method="post" action="{escape(action, quote=True)}" '
+        f'data-installation="{escape(installation_id, quote=True)}">'
         + (_secret_fields("native") if record is None else "")
         + _kind_fields("native", fixed_kind=record.kind if record else None)
         + '<label for="native-reason">Reason for this change (optional)</label>'

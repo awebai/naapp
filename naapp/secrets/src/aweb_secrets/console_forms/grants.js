@@ -49,7 +49,7 @@
       const drafted = await api.post(form.action, data);
       const root = "/installations/" + encodeURIComponent(form.dataset.installation) + "/change-sets";
       status.dataset.state = "pending";
-      status.textContent = "Access draft saved. Open your approval email to review and confirm it.";
+      status.textContent = "Access draft saved. Review it and confirm it with your passkey.";
       const link = document.createElement("a");
       link.href = root + "/" + encodeURIComponent(drafted.change_id) + "/review";
       link.textContent = "Review this draft";
@@ -72,7 +72,7 @@
       }
       // A lost response may follow a committed draft. Never replay automatically.
       status.dataset.state = "uncertain";
-      status.textContent = "We couldn't confirm whether the draft was saved. Check your approval email.";
+      status.textContent = "We couldn't confirm whether the draft was saved. Reload the page before drafting again.";
     }
   });
 })();

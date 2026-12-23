@@ -4,7 +4,6 @@ External-vault success remains the provisioned HO6 journey.
 """
 
 import os
-from urllib.parse import quote
 
 import pytest
 from aweb_naapp.console import CONSOLE_HEADERS
@@ -18,7 +17,7 @@ from aweb_secrets.secret import SecretRecord
 from tests.test_change_sets import ALICE, enrol_owner
 from tests.test_change_sets import world as _world
 from tests.test_console_changes import ROOT, approve, clients, sign_in, token_draft
-from tests.test_console_forms import FORM, enrolled_page, wait_for_review
+from tests.test_console_forms import FORM, enrolled_page
 from tests.test_console_forms import service as _service
 from tests.test_console_ui import Elements
 from tests.test_console_ui_browser import browser as _browser
@@ -88,13 +87,7 @@ async def connect_backend(world, page, origin):
     async with page.expect_response(origin + ROOT) as response:
         await page.get_by_role("button", name="Save a draft", exact=True).click()
     drafted = await (await response.value).json()
-    [token] = [
-        token
-        for approval, token in world.inbox.links["alice@acme.com"]
-        if approval == drafted["approval_id"]
-    ]
-    await page.goto(origin + "/approvals#token=" + quote(token))
-    await wait_for_review(page, origin + ROOT + "/" + drafted["change_id"] + "/review")
+    await page.goto(origin + ROOT + "/" + drafted["change_id"] + "/review")
     await page.get_by_role("button", name="Confirm with your passkey").click()
     await expect(page.locator("#form-status")).to_have_attribute("data-state", "applied")
 

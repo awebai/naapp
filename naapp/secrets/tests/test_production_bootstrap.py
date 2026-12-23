@@ -375,7 +375,8 @@ async def test_native_value_post_is_mounted_only_on_the_production_console(root)
 
     staged = await client.post(human + path, json=data, headers=csrf)
     assert staged.status_code == 201
-    assert set(staged.json()) == {"version", "created_at"} and staged.json()["version"] == 1
+    assert set(staged.json()) == {"change_id", "version", "created_at"}
+    assert staged.json()["version"] == 1
     assert await db.fetch_value("SELECT count(*) FROM change_set_sealed") == 1
     assert await db.fetch_value("SELECT count(*) FROM secrets") == 0
     if any(entered in response.text for response in (staged, refused)):

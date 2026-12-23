@@ -145,11 +145,17 @@ class ConsoleValues:
                 "kind": "secret_value", "op": "create", "ref": ref,
                 "after": {"v": 1, "secret_ref": ref, "version": version},
             })
-            _, pending = await changes._record_draft(
+            change_id, pending = await changes._record_draft(
                 tx, current, admitted, items=items, sealed=[context], reason=reason
             )
-        await changes.approvals.deliver(pending)
-        return {"version": version, "created_at": created_at, **registration}
+        await changes.deliver_to_others(pending, current)
+        # The draft's id leads the drafting owner to its review page.
+        return {
+            "change_id": change_id,
+            "version": version,
+            "created_at": created_at,
+            **registration,
+        }
 
     async def stage_onepassword_reference(
         self,

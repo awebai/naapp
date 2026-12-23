@@ -16,7 +16,9 @@ the separate-database binding; Secrets records through RestoreLedger.
 from __future__ import annotations
 
 import json
-from collections.abc import Awaitable, Callable, Mapping
+import logging
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -31,6 +33,7 @@ Reapply = Callable[[], Awaitable[None]]
 Reducer = Callable[[TransactionManager, Mapping[str, Any], Mapping[str, Any]], Awaitable[None]]
 
 _ROOT = Path(__file__).resolve().parent
+_LOG = logging.getLogger(__name__)
 
 
 async def require_separate_database(
@@ -78,9 +81,10 @@ class RestoreLedger:
     """Reductions recorded in a ledger database before the content changes,
     and reapplied to the content database before it serves.
 
-    The caller records a reduction (:meth:`record`), commits it, then makes
-    the content change and marks the sequence seen in that same content
-    transaction (:meth:`seen`). :meth:`reapply` runs every recorded reduction
+    A reduction made inside a content transaction is deferred
+    (:meth:`defer`) in a :meth:`transaction`, which records it to the ledger
+    after the body's last step and before the commit. :meth:`record` commits
+    one at once, for a caller with no failing step after it. :meth:`reapply` runs every recorded reduction
     through its kind's registered reducer, in sequence order, and refuses a
     content database older than the ledger's pruning or a ledger older than
     the content database."""
@@ -89,12 +93,20 @@ class RestoreLedger:
         self, content: AsyncDatabaseManager, ledger: AsyncDatabaseManager, *, name: str
     ) -> None:
         self.content, self.ledger, self.name = content, ledger, name
-        self._reducers: dict[str, Reducer] = {}
+        self._lock_name = f"aweb_naapp.restore_ledger:{name}"
+        self._reducers: dict[str, tuple[Reducer, Reducer]] = {}
+        self._pending: dict[int, list[tuple[str, dict[str, Any], dict[str, Any], datetime | None]]] = {}
 
-    def reducer(self, kind: str, reduce: Reducer) -> None:
+    def reducer(self, kind: str, reduce: Reducer, *, unconfirmed: Reducer) -> None:
+        """Register ``kind``'s reducers. ``reduce`` applies a confirmed entry.
+        ``unconfirmed`` applies an entry whose content transaction may never
+        have committed (a crash in its commit window) to a restored database:
+        it must not take away anything the act would have replaced, so that
+        no crash loses a live value. Pass ``reduce`` itself for a pure
+        reduction, which replaces nothing."""
         if kind in self._reducers:
             raise ValueError(f"a reducer for {kind} is already registered")
-        self._reducers[kind] = reduce
+        self._reducers[kind] = (reduce, unconfirmed)
 
     async def migrate(self) -> None:
         await require_separate_database(self.content, self.ledger, ledger_name=self.name)
@@ -106,6 +118,71 @@ class RestoreLedger:
                 manager, migrations_path=str(_ROOT / directory), module_name=module
             ).apply_pending_migrations()
 
+    @asynccontextmanager
+    async def transaction(self) -> AsyncIterator[TransactionManager]:
+        """A top-level content transaction whose deferred reductions reach the
+        ledger only if its body completes.
+
+        It always opens its own transaction on the content database: no caller
+        can hand it one, so a savepoint, whose release is not a commit, can
+        never be confirmed. A flow's outermost opener uses it; code below
+        that receives its transaction and defers on it. After the
+        body's last step, before the commit, every reduction :meth:`defer`
+        collected is recorded to the ledger in one ledger transaction, all or
+        none, and marked seen in this transaction. A body that raises records
+        nothing, so a refused act leaves no reduction for a restart to apply.
+        The content commit is the one remaining window: if it fails after the
+        ledger commit, the next start applies the recorded reductions, though
+        whatever else the body did is lost with the content transaction."""
+        recorded: list[int] = []
+        committing = False
+        try:
+            async with self.content.transaction() as tx:
+                pending: list[tuple[str, dict[str, Any], dict[str, Any], datetime | None]] = []
+                self._pending[id(tx)] = pending
+                try:
+                    yield tx
+                    if pending:
+                        # Held until this transaction ends: reapply settles
+                        # pending entries only when no writer is in flight.
+                        await tx.execute(
+                            "SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))",
+                            self._lock_name,
+                        )
+                        recorded = await self._record_all(pending)
+                        await self._applied(tx, recorded)
+                finally:
+                    del self._pending[id(tx)]
+                committing = True
+        except BaseException:
+            # Abandon only what this transaction failed before its commit. A
+            # commit that raises may still have committed: those entries stay
+            # pending, for reapply to settle by their markers.
+            if recorded and not committing:
+                await self._settle(recorded, "abandoned")
+            raise
+        if recorded:
+            await self._settle(recorded, "confirmed")
+
+    def defer(
+        self,
+        tx: TransactionManager,
+        kind: str,
+        key: Mapping[str, Any],
+        record: Mapping[str, Any],
+        *,
+        recoverable_until: datetime | None = None,
+    ) -> None:
+        """Collect a reduction made in ``tx``, which must be the transaction
+        :meth:`transaction` opened, not a savepoint inside it: a savepoint can
+        roll back while the transaction goes on."""
+        pending = self._pending.get(id(tx))
+        if pending is None:
+            raise RuntimeError(
+                f"a reduction on the {self.name} is deferred only in RestoreLedger.transaction()"
+            )
+        pending.append((kind, dict(key), dict(record), recoverable_until))
+
     async def record(
         self,
         kind: str,
@@ -114,7 +191,15 @@ class RestoreLedger:
         *,
         recoverable_until: datetime | None = None,
     ) -> int:
-        """Commit one reduction to the ledger; its sequence number."""
+        """Commit one pure reduction to the ledger, confirmed, before the
+        content changes; its sequence number. Only a kind whose unconfirmed
+        reducer is its reducer may: a caller that then fails cannot have
+        replaced anything. Others defer in :meth:`transaction`."""
+        reducers = self._reducers.get(kind)
+        if reducers is None:
+            raise ValueError(f"{kind} has no reducer registered")
+        if reducers[0] is not reducers[1]:
+            raise ValueError(f"{kind} is not a pure reduction: defer it in a transaction")
         seq = await self.ledger.fetch_value(
             "INSERT INTO {{tables.restore_entries}} (kind, key, record, recoverable_until)"
             " VALUES ($1, $2::jsonb, $3::jsonb, $4) RETURNING seq",
@@ -124,6 +209,50 @@ class RestoreLedger:
             recoverable_until,
         )
         return int(seq)
+
+    async def _record_all(
+        self, pending: list[tuple[str, dict[str, Any], dict[str, Any], datetime | None]]
+    ) -> list[int]:
+        """Commit every pending reduction, pending, in one ledger transaction."""
+        recorded = []
+        async with self.ledger.transaction() as ledger_tx:
+            for kind, key, record, horizon in pending:
+                seq = await ledger_tx.fetch_value(
+                    "INSERT INTO {{tables.restore_entries}}"
+                    " (kind, key, record, recoverable_until, state)"
+                    " VALUES ($1, $2::jsonb, $3::jsonb, $4, 'pending') RETURNING seq",
+                    kind,
+                    json.dumps(key, sort_keys=True),
+                    json.dumps(record, sort_keys=True),
+                    horizon,
+                )
+                recorded.append(int(seq))
+        return recorded
+
+    async def _applied(self, tx: TransactionManager, recorded: list[int]) -> None:
+        await tx.execute(
+            "INSERT INTO {{tables.restore_applied}} (seq) SELECT unnest($1::bigint[])"
+            " ON CONFLICT DO NOTHING",
+            recorded,
+        )
+        await self.seen(tx, max(recorded))
+
+    async def _settle(self, recorded: list[int], state: str) -> None:
+        """After a commit: mark its entries. A failure here leaves them
+        pending, which is safe; reapply settles them by their markers."""
+        try:
+            await self._mark(recorded, state)
+        except Exception as exc:
+            _LOG.warning("restore ledger entries left pending: %s", type(exc).__name__)
+
+    async def _mark(self, recorded: list[int], state: str) -> None:
+        if recorded:
+            await self.ledger.execute(
+                "UPDATE {{tables.restore_entries}} SET state = $2"
+                " WHERE seq = ANY($1::bigint[]) AND state = 'pending'",
+                recorded,
+                state,
+            )
 
     async def seen(self, tx: TransactionManager, seq: int) -> None:
         """Mark ``seq`` applied, in the content transaction that applied it."""
@@ -149,6 +278,11 @@ class RestoreLedger:
                     " SET through = greatest({{tables.restore_pruned}}.through, EXCLUDED.through)",
                     max(row["seq"] for row in pruned),
                 )
+        if pruned:
+            await self.content.execute(
+                "DELETE FROM {{tables.restore_applied}} WHERE seq = ANY($1::bigint[])",
+                [row["seq"] for row in pruned],
+            )
         return len(pruned)
 
     async def reapply(self) -> None:
@@ -168,8 +302,10 @@ class RestoreLedger:
                 f"the {self.name} is older than the content database: restore the ledger"
                 " the content database has seen"
             )
+        await self._settle_pending()
         entries = await self.ledger.fetch_all(
-            "SELECT seq, kind, key, record FROM {{tables.restore_entries}} ORDER BY seq"
+            "SELECT seq, kind, key, record, state FROM {{tables.restore_entries}}"
+            " WHERE state <> 'abandoned' ORDER BY seq"
         )
         unknown = {row["kind"] for row in entries} - set(self._reducers)
         if unknown:
@@ -177,10 +313,52 @@ class RestoreLedger:
                 f"the {self.name} holds reductions with no reducer: {', '.join(sorted(unknown))}"
             )
         for row in entries:
+            reduce, unconfirmed = self._reducers[row["kind"]]
+            if row["state"] == "unconfirmed":
+                reduce = unconfirmed
+            elif row["state"] != "confirmed":
+                # A writer recorded it after the settlement: its commit is in
+                # flight. The next reapply settles it.
+                continue
             async with self.content.transaction() as tx:
-                await self._reducers[row["kind"]](tx, _json(row["key"]), _json(row["record"]))
+                await reduce(tx, _json(row["key"]), _json(row["record"]))
                 await self.seen(tx, row["seq"])
 
+    async def confirm_pending(self) -> int:
+        """Confirm, by exact marker, pending entries whose content committed;
+        how many. For the recovery pass while serving: it applies no reducer,
+        and leaves an unmarked entry pending, for reapply."""
+        return await self._settle_pending(unmarked=None)
+
+    async def _settle_pending(self, *, unmarked: str | None = "unconfirmed") -> int:
+        """Settle pending entries with no writer in flight, by proof only:
+        confirmed by an exact marker; without one, ``unmarked`` (reapply:
+        unconfirmed, for the kind's unconfirmed reducer; the recovery pass:
+        left pending). Nothing here abandons: no marker proves no commit."""
+        async with self.content.transaction() as tx:
+            await tx.execute(
+                "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", self._lock_name
+            )
+            pending = [
+                row["seq"]
+                for row in await self.ledger.fetch_all(
+                    "SELECT seq FROM {{tables.restore_entries}} WHERE state = 'pending'"
+                )
+            ]
+            if not pending:
+                return 0
+            marked = sorted(
+                row["seq"]
+                for row in await tx.fetch_all(
+                    "SELECT seq FROM {{tables.restore_applied}} WHERE seq = ANY($1::bigint[])",
+                    pending,
+                )
+            )
+            # A failure propagates: reapply raises and the gate stays unready.
+            await self._mark(marked, "confirmed")
+            if unmarked is not None:
+                await self._mark([seq for seq in pending if seq not in set(marked)], unmarked)
+            return len(marked)
 
 def _json(value: Any) -> Mapping[str, Any]:
     return json.loads(value) if isinstance(value, str) else dict(value)

@@ -876,3 +876,9 @@ production-awid-sync` at the repository root, with the Python the tests use)
 and the pinned Playwright Chromium for the browser tests. A head that touches this package carries its whole run (`make lint`,
 then `make test`) in the review request. Name any test that cannot run on your
 host, and why. A focused run is for iterating, not for review.
+
+A whole run holds up to 33 PostgreSQL connections at once (measured at main
+bdbd3b3a, aweb-aejj); most of the time it holds 21 or fewer. A cluster with
+fewer free connections refuses some tests with "too many clients" or drops a
+connection mid-test. On a shared cluster, run one whole package at a time, or
+point the run at a private cluster with `TEST_DB_HOST` and `TEST_DB_PORT`.

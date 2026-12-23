@@ -220,3 +220,21 @@ def test_every_guard_set_header_is_refused_even_when_declared() -> None:
 def test_an_injected_credential_value_is_not_checked_by_the_detector() -> None:
     rules = HeaderRules(injected=["Authorization"], amz_allowed=[], is_credential=lambda v: True)
     assert check_injected([("Authorization", CANARY)], rules=rules) == [("Authorization", CANARY)]
+
+
+# The canonical text of an IPv6 literal is ours, not the interpreter's: CPython
+# 3.12.10 and earlier write an IPv4-mapped address in hex (::ffff:7f00:1),
+# later releases in the mixed notation RFC 5952 section 5 recommends and the
+# vector uses. Every spelling of one address has one canonical URL.
+@pytest.mark.parametrize(
+    "literal",
+    [
+        "::ffff:127.0.0.1",
+        "::ffff:7f00:1",
+        "::FFFF:7F00:0001",
+        "0:0:0:0:0:ffff:127.0.0.1",
+        "0000:0000:0000:0000:0000:ffff:7f00:0001",
+    ],
+)
+def test_an_ipv4_mapped_literal_has_one_canonical_text(literal):
+    assert str(canonical_url(f"https://[{literal}]/x")) == "https://[::ffff:127.0.0.1]/x"

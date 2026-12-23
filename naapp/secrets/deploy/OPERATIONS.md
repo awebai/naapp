@@ -278,6 +278,46 @@ state. Check readiness and an actual broker/job/delivery/read journey. Record
 the supported upgrade range. Binary downgrade is not a migration rollback;
 there is no exercised rollback procedure in this inventory.
 
+### Upgrading to the release with the custody restore ledger
+
+The release that adds the custody restore ledger (aweb-acyp, naapp main
+53b219ce) **does not start without two new settings**. A service upgraded
+without them refuses its configuration at startup, before serving anything.
+Set both before deploying the new image:
+
+1. **A ledger database of its own.** Create an empty PostgreSQL database
+   beside the content database, for the same dedicated role. It must not be
+   the content database, or any schema of it: startup refuses that. Never
+   restore it from a content backup. Back it up on its own, and keep it at
+   least as recent as any content backup you might restore; startup refuses a
+   ledger older than the content database it guards.
+   - **Compose:** put the whole DSN in the mounted file
+     `/run/secrets/secrets/custody-ledger-database-url`. The service reads it
+     through `SECRETS_CUSTODY_LEDGER_DATABASE_URL_FILE`, which
+     `compose.secrets.yaml` already sets. Mode and owner are as for
+     `database-url`.
+   - **Helm:** mount the same file the same way as `database-url`, and set
+     `SECRETS_CUSTODY_LEDGER_DATABASE_URL_FILE` to its path. The DSN never goes
+     in chart values, env or argv.
+2. **`SECRETS_MAX_BACKUP_AGE_SECONDS`**: the longest you keep a content backup,
+   in seconds. There is no default: it is your backup policy. A ledger entry
+   is pruned that long after it is made, and startup refuses a content database
+   older than the pruning.
+   - **Compose:** set `SECRETS_MAX_BACKUP_AGE_SECONDS` in the env file.
+     `compose.secrets.yaml` refuses to start without it.
+   - **Helm:** render it to the same environment variable from the chart's
+     values. The team deployment's descriptor (aweb
+     `deploy/team/descriptors/secrets.md`) names Secrets' values; it gains
+     `secrets.maxBackupAgeSeconds` and the ledger file mount with this
+     release, as does its Compose service: on aweb one-organisation the
+     vendored `deploy/team/services/compose.secrets.yaml`, which
+     `deploy/team/compose.secrets.yaml` extends; on aweb main,
+     `deploy/team/compose.secrets.yaml` itself.
+
+The first start on the new release migrates the ledger database and finds
+nothing to reapply. Nothing earlier is recorded in it: destroys made before
+this release are covered only by the backup expiry, as before.
+
 ## Revoke, contain and rotate a credential
 
 **Pending.** Use current owner authority and the existing confirmation paths;

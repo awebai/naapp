@@ -39,7 +39,7 @@ cleanup() {
     docker logs "$container" 2>&1 | tail -n 60 || true
   fi
   docker rm -f "$container" >/dev/null 2>&1 || true
-  for database in "${databases[@]}"; do
+  for database in ${databases[@]+"${databases[@]}"}; do
     psql "$database_url" --quiet --no-psqlrc -c "DROP DATABASE IF EXISTS \"$database\" WITH (FORCE)" >/dev/null || true
   done
   rm -rf "$keys"
@@ -81,7 +81,7 @@ case "$app" in
   secrets)
     for role in content ledger; do
       databases+=("naapp_image_smoke_secrets_${role}_$$")
-      psql "$database_url" --quiet --no-psqlrc -c "CREATE DATABASE \"${databases[-1]}\"" >/dev/null
+      psql "$database_url" --quiet --no-psqlrc -c "CREATE DATABASE \"${databases[${#databases[@]}-1]}\"" >/dev/null
     done
     url_of() {
       python3 -c 'import sys, urllib.parse as u; p=u.urlsplit(sys.argv[1]); print(u.urlunsplit(p._replace(path="/"+sys.argv[2])))' \

@@ -128,10 +128,10 @@ async def test_a_request_for_another_host_is_misdirected(host: str) -> None:
 
 @pytest.mark.parametrize(
     "host",
-    ["svc-abcd.onrender.com", "console.example", "10.0.0.7:10000", ""],
-    ids=["platform-host", "human-origin", "internal-address", "empty"],
+    ["svc-abcd.onrender.com", "10.0.0.7:10000", ""],
+    ids=["platform-host", "internal-address", "empty"],
 )
-async def test_any_host_gets_the_agent_apps_live_probe_and_nothing_else(host: str) -> None:
+async def test_another_host_gets_the_agent_apps_live_probe_and_nothing_else(host: str) -> None:
     # A platform health check names a host of its choosing (Render: one of the
     # service's custom domains, or its onrender.com host before one is
     # verified). /live checks nothing and carries no credential.
@@ -143,10 +143,24 @@ async def test_any_host_gets_the_agent_apps_live_probe_and_nothing_else(host: st
         not_get = await client.post("/live", headers={"Host": host})
     assert live.status_code == 200
     assert live.json() == {"cookies": {}}
-    if host != "console.example":
-        assert misdirected.status_code == 421
-        assert not_get.status_code == 421
+    assert misdirected.status_code == 421
+    assert not_get.status_code == 421
     assert seen == ["agent-live"]
+
+
+async def test_the_human_origin_keeps_its_own_live_route() -> None:
+    agent, human, seen = _apps()
+
+    @human.get("/live")
+    async def human_live() -> dict[str, str]:
+        seen.append("human-live")
+        return {"origin": "human"}
+
+    app = split_origins(agent, human, agent_origin=AGENT, human_origin=HUMAN)
+    async with _client(app, HUMAN) as console:
+        response = await console.get("/live")
+    assert response.json() == {"origin": "human"}
+    assert seen == ["human-live"]
 
 
 async def test_a_host_matches_with_or_without_its_default_port_and_in_any_case() -> None:

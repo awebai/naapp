@@ -13,8 +13,8 @@ header is refused before the app sees it.
 Each origin is its own ASGI app, chosen by the request's ``Host``, so a route
 exists on exactly one origin. A request for any other host is misdirected, with
 one exception: ``GET /live``, which checks nothing and carries no credential, is
-the agent app's on every host, because a platform's health check names a host
-of its own choosing. The lifespan is the agent app's (the runtime's); the human
+the agent app's on a host that is neither origin, because a platform's health
+check names a host of its own choosing. The lifespan is the agent app's (the runtime's); the human
 app shares the runtime's state and must not depend on a lifespan of its own.
 """
 
@@ -111,13 +111,15 @@ def split_origins(
         if scope["type"] != "http":
             raise RuntimeError(f"unsupported ASGI scope type {scope['type']!r}")
         host = _host(scope)
-        if host in agent_hosts or (scope["method"] == "GET" and scope["path"] == "/live"):
+        if host in agent_hosts:
             await agent(scope, receive, send)
         elif host in human_hosts:
             if _carries_team_auth(scope["headers"]):
                 await _refuse(send, 403, "team_auth_refused", "This origin does not accept team-auth")
                 return
             await human_app(scope, receive, send)
+        elif scope["method"] == "GET" and scope["path"] == "/live":
+            await agent(scope, receive, send)
         else:
             await _refuse(send, 421, "unknown_origin", "This service does not serve that host")
 

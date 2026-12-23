@@ -1,6 +1,9 @@
 """The restore ledger lives in a database of its own beside the content database."""
 
+import asyncio
+import sys
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
 from pgdbm import AsyncDatabaseManager, DatabaseConfig
@@ -49,7 +52,7 @@ async def _ledger(test_db_factory, *, content=None, ledger=None):
     content = content or await test_db_factory.create_db(suffix="content")
     ledger = ledger or await test_db_factory.create_db(suffix="ledger")
     restore = RestoreLedger(content, ledger, name="example ledger")
-    restore.reducer("row-deleted", _delete_row)
+    restore.reducer("row-deleted", _delete_row, unconfirmed=_delete_row)
     await restore.migrate()
     return content, ledger, restore
 
@@ -109,7 +112,7 @@ async def test_reductions_are_reapplied_in_the_order_they_were_recorded(test_db_
     async def note(tx, key, record) -> None:
         applied.append(key["n"])
 
-    restore.reducer("noted", note)
+    restore.reducer("noted", note, unconfirmed=note)
     for n in (1, 2, 3):
         await restore.record("noted", {"n": n}, {})
     await restore.reapply()
@@ -224,3 +227,176 @@ async def test_a_transactions_reductions_are_recorded_all_or_none(test_db_factor
             await _delete_row(tx, {"id": 1}, {})
     assert await ledger.fetch_value(f"SELECT count(*) FROM {ENTRIES}") == 0
     assert [r for r, _ in (await _snapshot(content))[0]] == [1, 2]
+
+
+# --- A crash in the commit window -------------------------------------------
+#
+# The actor process records its reduction to the ledger and starts its content
+# commit; a deferred trigger holds that commit open. The test then SIGKILLs the
+# actor (no handler of it runs) and terminates its content backend, so the
+# content transaction aborts as it does when a process dies mid-commit.
+
+HOLD_COMMIT = """
+CREATE TABLE {{tables.release_commit}} (released BOOLEAN PRIMARY KEY);
+CREATE FUNCTION {{tables.hold_commit}}() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    LOOP
+        EXIT WHEN EXISTS (SELECT 1 FROM {{tables.release_commit}});
+        PERFORM pg_sleep(0.05);
+    END LOOP;
+    RETURN NULL;
+END $$;
+CREATE CONSTRAINT TRIGGER hold_commit AFTER DELETE ON {{tables.rows}}
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION {{tables.hold_commit}}();
+"""
+
+
+async def _until(condition, seconds: float = 20) -> None:
+    async with asyncio.timeout(seconds):
+        while not await condition():
+            await asyncio.sleep(0.05)
+
+
+async def _crash_mid_commit(
+    content, ledger, row_id: int, *, kind: str = "row-deleted", after_commit: bool = False
+) -> None:
+    """Kill the actor before its content commit, or with ``after_commit`` just
+    after it, before the ledger hears that it committed."""
+    await content.execute(HOLD_COMMIT)
+    actor = await asyncio.create_subprocess_exec(
+        # -P: the tests directory must not shadow the standard library.
+        sys.executable, "-P", str(Path(__file__).with_name("restore_crash_actor.py")),
+        content.config.get_dsn(), ledger.config.get_dsn(), content.config.schema_name, str(row_id),
+        kind,
+    )
+    try:
+        async def held() -> bool:
+            return bool(await content.fetch_value(
+                "SELECT count(*) FROM pg_stat_activity"
+                " WHERE application_name = 'restore-crash-actor' AND wait_event = 'PgSleep'"
+            ))
+
+        await _until(held)
+        assert await ledger.fetch_value(
+            f"SELECT state FROM {ENTRIES} ORDER BY seq DESC LIMIT 1"
+        ) == "pending"
+        if after_commit:
+            # Hold the ledger's confirmation, let the content commit, then kill.
+            async with ledger.transaction() as hold:
+                await hold.execute(
+                    f"SELECT 1 FROM {ENTRIES} WHERE state = 'pending' FOR UPDATE"
+                )
+                await content.execute("INSERT INTO {{tables.release_commit}} VALUES (TRUE)")
+
+                async def confirming() -> bool:
+                    return bool(await ledger.fetch_value(
+                        "SELECT count(*) FROM pg_stat_activity"
+                        " WHERE datname = current_database() AND wait_event_type = 'Lock'"
+                    ))
+
+                await _until(confirming)
+                actor.kill()
+                await actor.wait()
+                # The dead process's waiting confirmation dies with it.
+                await ledger.execute(
+                    "SELECT pg_terminate_backend(pid) FROM pg_stat_activity"
+                    " WHERE datname = current_database() AND wait_event_type = 'Lock'"
+                )
+    finally:
+        if actor.returncode is None:
+            actor.kill()
+            await actor.wait()
+    await content.execute(
+        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity"
+        " WHERE application_name = 'restore-crash-actor'"
+    )
+
+    async def gone() -> bool:
+        return not await held_any(content)
+
+    await _until(gone)
+    await content.execute("DROP TRIGGER hold_commit ON {{tables.rows}}")
+    await content.execute("DROP TABLE {{tables.release_commit}}")
+    await content.execute("DROP FUNCTION {{tables.hold_commit}}()")
+
+
+async def held_any(content) -> bool:
+    return bool(await content.fetch_value(
+        "SELECT count(*) FROM pg_stat_activity WHERE application_name = 'restore-crash-actor'"
+    ))
+
+
+async def test_a_crash_in_the_commit_window_of_the_live_database_reduces_nothing(
+    test_db_factory,
+):
+    content, ledger, restore = await _ledger(test_db_factory)
+    await content.execute(ROWS)
+    await content.execute("INSERT INTO {{tables.rows}} VALUES (1, 'live')")
+    await _crash_mid_commit(content, ledger, 1)
+    assert [r for r, _ in (await _snapshot(content))[0]] == [1]
+
+    await restore.reapply()
+
+    assert [r for r, _ in (await _snapshot(content))[0]] == [1]
+    # The record of what happened is kept, settled as abandoned.
+    assert await ledger.fetch_value(f"SELECT state FROM {ENTRIES}") == "abandoned"
+    await restore.reapply()
+    assert [r for r, _ in (await _snapshot(content))[0]] == [1]
+
+
+async def test_a_restore_takes_the_unconfirmed_reducer_for_a_crashed_entry(test_db_factory):
+    content, ledger, restore = await _ledger(test_db_factory)
+    unconfirmed = []
+
+    async def keep(tx, key, record) -> None:
+        unconfirmed.append(key["id"])
+
+    restore.reducer("row-kept", _delete_row, unconfirmed=keep)
+    await content.execute(ROWS)
+    await content.execute("INSERT INTO {{tables.rows}} VALUES (1, 'a'), (2, 'b'), (3, 'c')")
+    backup = await _snapshot(content)
+    await _delete(restore, content, 2)  # confirmed after the backup
+    await _crash_mid_commit(content, ledger, 1, kind="row-kept")
+
+    await _restore(content, backup)
+    await restore.reapply()
+
+    assert unconfirmed == [1]
+    assert [r for r, _ in (await _snapshot(content))[0]] == [1, 3]
+
+
+async def test_a_crash_after_the_content_commit_is_confirmed_by_its_marker(test_db_factory):
+    content, ledger, restore = await _ledger(test_db_factory)
+    await content.execute(ROWS)
+    await content.execute("INSERT INTO {{tables.rows}} VALUES (1, 'a'), (2, 'b')")
+    await _crash_mid_commit(content, ledger, 1, after_commit=True)
+    assert await ledger.fetch_value(f"SELECT state FROM {ENTRIES}") == "pending"
+    assert [r for r, _ in (await _snapshot(content))[0]] == [2]
+
+    await restore.reapply()
+
+    assert await ledger.fetch_value(f"SELECT state FROM {ENTRIES}") == "confirmed"
+    assert [r for r, _ in (await _snapshot(content))[0]] == [2]
+
+
+async def test_a_failed_content_commit_abandons_its_entries(test_db_factory):
+    content, ledger, restore = await _ledger(test_db_factory)
+    await content.execute(ROWS)
+    await content.execute(
+        "CREATE TABLE {{tables.once}} (id INTEGER UNIQUE DEFERRABLE INITIALLY DEFERRED)"
+    )
+    await content.execute("INSERT INTO {{tables.rows}} VALUES (1, 'a')")
+    with pytest.raises(Exception, match="unique|duplicate"):
+        async with restore.transaction() as tx:
+            restore.defer(tx, "row-deleted", {"id": 1}, {})
+            await _delete_row(tx, {"id": 1}, {})
+            await tx.execute("INSERT INTO {{tables.once}} VALUES (1), (1)")
+    assert await ledger.fetch_value(f"SELECT state FROM {ENTRIES}") == "abandoned"
+    await restore.reapply()
+    assert [r for r, _ in (await _snapshot(content))[0]] == [1]
+
+
+async def test_a_kind_states_its_unconfirmed_behaviour_when_it_registers(test_db_factory):
+    _, _, restore = await _ledger(test_db_factory)
+    with pytest.raises(TypeError):
+        restore.reducer("no-unconfirmed", _delete_row)  # type: ignore[call-arg]

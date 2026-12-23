@@ -13,8 +13,10 @@ Two ways to record, by what a failed act may leave behind:
 
 - **Recorded at once, with its from-state** (:meth:`RestoreLedger.record`): a
   reduction the act verified under lock. The entry carries the state the act
-  moved the row from, and the reducer moves a row only from that state, so it
-  can do no more than the act did. If the act's transaction fails after the
+  moved the row from, and the reducer moves a row only from that state, or
+  from one that can precede it and cannot follow it (:func:`restorable`): a
+  restore puts rows back to earlier states. So it can do no more than the act
+  did. A change set's first state is pending, so pending alone is its guard. If the act's transaction fails after the
   record, the next start completes the act on a row still in that state, and
   changes nothing on a row that moved on. These kinds replace nothing, so the
   unconfirmed reducer is the reducer.
@@ -31,6 +33,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
+from aweb_naapp.dispatch import TRANSITIONS, State
 from aweb_naapp.restore_ledger import RestoreLedger
 from pgdbm.core import TransactionManager
 
@@ -44,6 +47,31 @@ CHANGE_SET_CLOSINGS = frozenset({"cancelled", "expired"})
 DISPATCH_CLOSINGS = frozenset({"approval_denied", "approval_expired", "cancelled"})
 # The states a dispatch closing moves a row from: never sent.
 DISPATCH_OPEN = frozenset({"awaiting_approval", "admitted", "not_sent"})
+
+
+def _reachable(state: State) -> frozenset[State]:
+    """The states a dispatch can move to from ``state``, in one or more steps."""
+    seen: set[State] = set()
+    frontier = set(TRANSITIONS.get(state, ()))
+    while frontier:
+        seen |= frontier
+        frontier = {after for s in frontier for after in TRANSITIONS.get(s, ())} - seen
+    return frozenset(seen)
+
+
+def restorable(from_state: str) -> frozenset[str]:
+    """The states a restored row may hold when the act moved it from
+    ``from_state``: that state, or one that can precede it and cannot follow
+    it. A restore puts a row back to an earlier state, never a later one;
+    live, a row never returns to a predecessor, so this matches only
+    ``from_state`` until a restore. States that can follow it are excluded, so
+    a closing whose transaction failed never lands on a later live attempt."""
+    origin = State(from_state)
+    after = _reachable(origin)
+    return frozenset(
+        {origin.value}
+        | {s.value for s in State if origin in _reachable(s) and s not in after}
+    )
 
 
 class Tombstones:
@@ -177,8 +205,8 @@ async def _close_dispatch(
 ) -> None:
     await tx.execute(
         "UPDATE {{tables.dispatches}} SET state = $2, updated_at = clock_timestamp()"
-        " WHERE dispatch_id = $1 AND state = $3",
+        " WHERE dispatch_id = $1 AND state = ANY($3::text[])",
         UUID(key["dispatch_id"]),
         record["state"],
-        record["from_state"],
+        sorted(restorable(record["from_state"])),
     )

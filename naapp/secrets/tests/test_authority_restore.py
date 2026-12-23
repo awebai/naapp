@@ -128,8 +128,9 @@ async def test_a_restore_never_reopens_an_applied_change_set(world):
     assert await world.db.fetch_value(state, change["change_id"]) == "applied"
 
 
+@pytest.mark.parametrize("restored_to", ["awaiting_approval", "received"])
 @pytest.mark.parametrize("kind", ["use", "run"])
-async def test_a_restore_never_reopens_a_cancelled_request(root, production_ledger, kind):
+async def test_a_restore_never_reopens_a_cancelled_request(root, production_ledger, kind, restored_to):
     """Through the production root: the member's cancel of a request awaiting
     approval stays a cancel after a restore."""
     from aweb_secrets.composition import reductions
@@ -144,8 +145,10 @@ async def test_a_restore_never_reopens_a_cancelled_request(root, production_ledg
     cancelled = await cancel(root, json.loads(pending.raw)["request_id"])
     assert cancelled.status_code == 200, cancelled.text
 
+    # A backup holds the row as it stood then: awaiting approval, or earlier still.
+    taken["dispatches"] = [{**row, "state": restored_to} for row in taken["dispatches"]]
     await restore(db, taken)
-    assert await db.fetch_value("SELECT state FROM {{tables.dispatches}}") == "awaiting_approval"
+    assert await db.fetch_value("SELECT state FROM {{tables.dispatches}}") == restored_to
     async with _manager(production_ledger, configured.db_schema) as ledger_db:
         # The next start's reapply, with the production root's registrations.
         restore_ledger, _, _ = reductions(db, ledger_db, configured)
@@ -205,3 +208,41 @@ async def test_a_cancel_that_loses_to_an_admission_leaves_the_run_admitted(uses)
     await uses.world.restore.reapply()  # the next start
 
     assert await db.fetch_value("SELECT state FROM {{tables.dispatches}}") == "admitted"
+
+
+@pytest.mark.parametrize("restored_to", ["received", "admitted"])
+async def test_a_restore_to_an_earlier_state_never_revives_a_withdrawn_run(
+    root, production_ledger, restored_to
+):
+    """A backup holds each row in an earlier state, never a later one. A run
+    withdrawn from admitted comes back received, or still admitted; either
+    way the withdrawal is reduced again. naapp-review 5b-1 F1, for #157."""
+    from aweb_secrets.composition import reductions
+    from tests.test_composition import _manager
+    from tests.test_production_cancel import cancel
+    from tests.test_production_dispatch import admitted_run
+
+    service, _, configured, *_ = root
+    db = service.runtime.db()
+    pending = await admitted_run(root)
+    taken = await backup(db, "dispatches")
+    withdrawn = await cancel(root, json.loads(pending.raw)["request_id"])
+    assert withdrawn.status_code == 200, withdrawn.text
+
+    # The backup was taken earlier still: the row as it stood then.
+    taken["dispatches"] = [{**row, "state": restored_to} for row in taken["dispatches"]]
+    await restore(db, taken)
+    async with _manager(production_ledger, configured.db_schema) as ledger_db:
+        restore_ledger, _, _ = reductions(db, ledger_db, configured)
+        await restore_ledger.reapply()
+
+    assert await db.fetch_value("SELECT state FROM {{tables.dispatches}}") == "cancelled"
+
+
+def test_a_dispatch_closing_applies_from_its_state_or_any_earlier_one():
+    from aweb_secrets.tombstones import restorable
+
+    assert restorable("awaiting_approval") == {"received", "awaiting_approval"}
+    assert restorable("admitted") == {"received", "awaiting_approval", "admitted"}
+    # not_sent can go back to dispatching: dispatching may follow it, so it is not a guard.
+    assert restorable("not_sent") == {"received", "awaiting_approval", "admitted", "not_sent"}

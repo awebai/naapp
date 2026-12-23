@@ -99,6 +99,7 @@ from aweb_secrets.response_capacity import (
 )
 from aweb_secrets.status_service import UseStatus
 from aweb_secrets.tokens import TokenCache
+from aweb_secrets.tombstones import Tombstones
 from aweb_secrets.use_approval import BrokerOpen, BrokerOperation, UseApprovalRefused
 from aweb_secrets.use_approvals import admit_approved_use, request_use_approval
 from aweb_secrets.use_audit import UseApprovalAudit, UseAuditUnavailable
@@ -385,7 +386,9 @@ class BrokerRequests:
         repeat_ceiling: timedelta,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         integrity_key: AuthorityIntegrityKey | None = None,
+        tombstones: Tombstones,
     ) -> None:
+        self._tombstones = tombstones
         if not isinstance(response_key, ResponseKey):
             raise ValueError("broker requests require the independent response key")
         if (approvals is None) != (approval_authority is None):
@@ -1651,4 +1654,5 @@ class BrokerRequests:
                 [approval.approval_id], revoked_by="secrets", reason=code, tx=tx
             )
             state = State.CANCELLED
+        await self._tombstones.dispatch_closed(tx, dispatch_id, state)
         await self._machine(view).close(tx, dispatch_id, state)

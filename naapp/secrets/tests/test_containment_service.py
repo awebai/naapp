@@ -50,6 +50,7 @@ async def service(uses):  # noqa: F811
         tokens=tokens,
         governance=partial(producer.enqueue, hook="post-governance-hook"),
         credential_audit=w.credential_audit,
+        tombstones=w.tombstones,
     )
 
 

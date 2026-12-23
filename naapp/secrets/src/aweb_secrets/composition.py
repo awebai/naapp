@@ -140,6 +140,7 @@ from aweb_secrets.runner_routes import runner_dispatch_router, runner_registrati
 from aweb_secrets.runners import apply_runner_migrations
 from aweb_secrets.status_service import UseStatus
 from aweb_secrets.tokens import ProcessTokenCache
+from aweb_secrets.tombstones import Tombstones
 from aweb_secrets.use_approvals import UseApprovers, UsePolicies, apply_use_approval_migrations
 from aweb_secrets.use_audit import UseApprovalAudit
 from aweb_secrets.use_context import UseCommitter, apply_use_context_migrations
@@ -213,6 +214,20 @@ class _Services:
     custody_ledger: CustodyLedger
 
 
+def reductions(
+    content: AsyncDatabaseManager, ledger: AsyncDatabaseManager, settings: ServiceSettings
+) -> tuple[RestoreLedger, CustodyLedger, Tombstones]:
+    """The restore ledger with every reduction Secrets records registered: what
+    a start reapplies before it serves."""
+    restore = RestoreLedger(content, ledger, name="custody ledger")
+    age = timedelta(seconds=settings.max_backup_age_seconds)
+    return (
+        restore,
+        CustodyLedger(restore, max_backup_age=age),
+        Tombstones(restore, max_backup_age=age),
+    )
+
+
 async def _compose(
     runtime: NaappRuntime,
     settings: ServiceSettings,
@@ -223,6 +238,7 @@ async def _compose(
     run_dispatch: Callable[..., RunDispatch],
     previous: KeyProvider | None,
     custody_ledger: CustodyLedger,
+    tombstones: Tombstones,
 ) -> _Services:
     db = runtime.db()
     fence = runtime.installation_fence()
@@ -445,6 +461,7 @@ async def _compose(
         tokens=tokens,
         governance=governance,
         credential_audit=credentials,
+        tombstones=tombstones,
         prepare_key_bound=prepare_key_bound,
     )
     writer = ChangeSets(
@@ -457,6 +474,7 @@ async def _compose(
         credential_audit=credentials,
         draft_limit=DraftLimit(count=20, window=timedelta(hours=1)),
         internal_destinations=settings.internal_destinations,
+        tombstones=tombstones,
     )
     changes = ConsoleChanges(
         console=console,
@@ -490,6 +508,7 @@ async def _compose(
         sweep_margin=timedelta(seconds=settings.sweep_margin_seconds),
         derived_max_ttl_s=settings.derived_max_ttl_s,
         internal_destinations=settings.internal_destinations,
+        tombstones=tombstones,
     )
     broker = BrokerRequests(
         db,
@@ -689,14 +708,11 @@ def create_service(
         )
         await ledger_db.connect()
         try:
-            restore = RestoreLedger(runtime.db(), ledger_db, name="custody ledger")
-            custody_ledger = CustodyLedger(
-                restore, max_backup_age=timedelta(seconds=settings.max_backup_age_seconds)
-            )
+            restore, custody_ledger, tombstones = reductions(runtime.db(), ledger_db, settings)
             await restore.migrate()
             active = await _compose(
                 runtime, settings, provider, mailer, committer, response_key, run_dispatch,
-                previous, custody_ledger,
+                previous, custody_ledger, tombstones,
             )
             # Before anything is served: a restored content database holds no
             # value destroyed, and reissues no version allocated, after its backup.

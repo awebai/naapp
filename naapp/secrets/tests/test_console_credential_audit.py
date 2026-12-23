@@ -56,6 +56,7 @@ async def client(w, audit, *, registrations=None):
         credential_audit=audit,
         draft_limit=w.change_sets._draft_limit,
         internal_destinations=w.change_sets._internal_destinations,
+        tombstones=w.change_sets._tombstones,
     )
 
     async def cleanup(installation_id, team_id, ids):

@@ -97,6 +97,7 @@ from aweb_secrets.owners import (
 from aweb_secrets.passkey_context import PasskeyContexts
 from aweb_secrets.revisions import apply_revision_migrations, bump_config_revision, config_revision
 from aweb_secrets.tokens import ProcessTokenCache
+from aweb_secrets.tombstones import Tombstones
 from aweb_secrets.use_approvals import apply_use_approval_migrations
 from tests.governance import view
 from tests.human_owner import fixture_principal
@@ -209,6 +210,7 @@ class World:
     devices: dict[str, SoftAuthenticator] = field(default_factory=dict)
     registry: Any = None
     restore: Any = None
+    tombstones: Tombstones = field(default_factory=Tombstones.recording_nothing)
 
 
 async def migrate_change_set_world(db: AsyncDatabaseManager) -> None:
@@ -308,6 +310,11 @@ async def build_world(
     key.write_text(os.urandom(32).hex())
     key.chmod(0o600)
     custody = Custody(LocalKeyFileProvider(key), db, ledger=custody_ledger)
+    tombstones = (
+        Tombstones(custody_ledger.restore, max_backup_age=timedelta(days=30))
+        if custody_ledger is not None
+        else Tombstones.recording_nothing()
+    )
     producer = HookProducer(
         ServerProducer.app(
             origin=ORIGIN,
@@ -343,6 +350,7 @@ async def build_world(
             tokens=ProcessTokenCache(),
             governance=partial(producer.enqueue, hook="post-governance-hook"),
             credential_audit=credential_audit,
+            tombstones=tombstones,
         )
         change_sets = ChangeSets(
             db,
@@ -354,6 +362,7 @@ async def build_world(
             credential_audit=credential_audit,
             draft_limit=DraftLimit(count=2, window=timedelta(hours=1)),
             internal_destinations=InternalDestinations.DISABLED,
+            tombstones=tombstones,
         )
         yield World(
             db,
@@ -369,6 +378,7 @@ async def build_world(
             containment,
             credential_audit,
             registry=registry,
+            tombstones=tombstones,
         )
 
 

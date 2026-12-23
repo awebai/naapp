@@ -43,6 +43,7 @@ from aweb_secrets.owners import hold_owner as hold_owner_holding
 from aweb_secrets.principal import is_principal
 from aweb_secrets.revisions import bump_config_revision
 from aweb_secrets.tokens import TokenCache
+from aweb_secrets.tombstones import Tombstones
 
 if TYPE_CHECKING:
     from aweb_naapp.runtime.credential_audit import CredentialAudit, PreparedContainment
@@ -273,6 +274,7 @@ class Containment:
         tokens: TokenCache,
         governance: GovernanceEnqueue,
         credential_audit: "CredentialAudit",
+        tombstones: Tombstones,
         deregister_runner: RunnerDeregistration | None = None,
         prepare_key_bound: KeyBoundPreparation | None = None,
     ) -> None:
@@ -285,6 +287,7 @@ class Containment:
         self.tokens = tokens
         self.governance = governance
         self.credential_audit = credential_audit
+        self.tombstones = tombstones
         self.deregister_runner = deregister_runner
         self._prepare_key_bound = prepare_key_bound
 
@@ -588,6 +591,7 @@ class Containment:
                 tx,
                 self.approvals,
                 self.custody,
+                self.tombstones,
                 grant_id=target,
                 **kwargs,
             )

@@ -237,3 +237,12 @@ async def test_a_restore_to_an_earlier_state_never_revives_a_withdrawn_run(
         await restore_ledger.reapply()
 
     assert await db.fetch_value("SELECT state FROM {{tables.dispatches}}") == "cancelled"
+
+
+def test_a_dispatch_closing_applies_from_its_state_or_any_earlier_one():
+    from aweb_secrets.tombstones import restorable
+
+    assert restorable("awaiting_approval") == {"received", "awaiting_approval"}
+    assert restorable("admitted") == {"received", "awaiting_approval", "admitted"}
+    # not_sent can go back to dispatching: dispatching may follow it, so it is not a guard.
+    assert restorable("not_sent") == {"received", "awaiting_approval", "admitted", "not_sent"}

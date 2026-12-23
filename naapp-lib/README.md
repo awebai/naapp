@@ -443,7 +443,9 @@ human_origin=...)` is one ASGI app that dispatches on `Host`:
   direction, so its only authority is the team-auth signature;
 - the human origin refuses any request carrying `Authorization`, `X-AWEB-*` or
   `X-AWID-*` (`403 team_auth_refused`);
-- any other host is `421 unknown_origin`.
+- any other host is `421 unknown_origin`, except `GET /live`, which checks
+  nothing and is the agent app's on every host, because a platform's health
+  check (Render's) names a host of its own choosing.
 
 A route exists on one origin because it is declared in one of the two apps. The
 lifespan is the agent app's.

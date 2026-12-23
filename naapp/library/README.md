@@ -53,9 +53,9 @@ The e2e suite (`-m e2e`) is docker-backed and uses real `aw`/AWID tooling.
 
 ## Continuous integration
 
-Pull requests and pushes to `main` run the `Lint, test, and real-stack e2e`
-check. Branch protection requires that exact check before merging to `main`,
-including for administrators.
+Library's checks are the naapp repository's: the full check
+(`make release-checks`, [docs/release.md](../../docs/release.md)) runs them,
+and the repository's test workflow runs them only when started by hand.
 
 ### Gate-authorized integration
 

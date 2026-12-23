@@ -352,22 +352,26 @@ async def held_any(content) -> bool:
     ))
 
 
-async def test_a_crash_in_the_commit_window_of_the_live_database_reduces_nothing(
-    test_db_factory,
-):
+async def test_a_crash_in_the_commit_window_is_settled_unconfirmed(test_db_factory):
+    """Nothing proves the crashed act did not commit, so it is never abandoned:
+    its kind's unconfirmed reducer decides, at every start, on any database."""
     content, ledger, restore = await _ledger(test_db_factory)
+    kept = []
+
+    async def keep(tx, key, record) -> None:
+        kept.append(key["id"])
+
+    restore.reducer("row-kept", _delete_row, unconfirmed=keep)
     await content.execute(ROWS)
     await content.execute("INSERT INTO {{tables.rows}} VALUES (1, 'live')")
-    await _crash_mid_commit(content, ledger, 1)
-    assert [r for r, _ in (await _snapshot(content))[0]] == [1]
+    await _crash_mid_commit(content, ledger, 1, kind="row-kept")
 
+    await restore.reapply()
     await restore.reapply()
 
     assert [r for r, _ in (await _snapshot(content))[0]] == [1]
-    # The record of what happened is kept, settled as abandoned.
-    assert await ledger.fetch_value(f"SELECT state FROM {ENTRIES}") == "abandoned"
-    await restore.reapply()
-    assert [r for r, _ in (await _snapshot(content))[0]] == [1]
+    assert kept == [1, 1]
+    assert await ledger.fetch_value(f"SELECT state FROM {ENTRIES}") == "unconfirmed"
 
 
 async def test_a_restore_takes_the_unconfirmed_reducer_for_a_crashed_entry(test_db_factory):
@@ -411,18 +415,19 @@ async def test_a_commit_that_raises_leaves_its_entries_for_reapply_to_settle(tes
     await content.execute(
         "CREATE TABLE {{tables.once}} (id INTEGER UNIQUE DEFERRABLE INITIALLY DEFERRED)"
     )
-    await content.execute("INSERT INTO {{tables.rows}} VALUES (1, 'a')")
+    await content.execute("INSERT INTO {{tables.rows}} VALUES (1, 'a'), (2, 'b')")
     with pytest.raises(Exception, match="unique|duplicate"):
         async with restore.transaction() as tx:
             restore.defer(tx, "row-deleted", {"id": 1}, {})
             await _delete_row(tx, {"id": 1}, {})
             await tx.execute("INSERT INTO {{tables.once}} VALUES (1), (1)")
     # A raised commit is no proof that nothing committed: the entry stays
-    # pending, and reapply settles it by its marker (here none: abandoned).
+    # pending, and reapply settles it unconfirmed (no marker). A pure
+    # reduction's unconfirmed reducer is the reducer: the act is completed.
     assert await ledger.fetch_value(f"SELECT state FROM {ENTRIES}") == "pending"
     await restore.reapply()
-    assert await ledger.fetch_value(f"SELECT state FROM {ENTRIES}") == "abandoned"
-    assert [r for r, _ in (await _snapshot(content))[0]] == [1]
+    assert await ledger.fetch_value(f"SELECT state FROM {ENTRIES}") == "unconfirmed"
+    assert [r for r, _ in (await _snapshot(content))[0]] == [2]
 
 
 async def test_reapply_waits_for_a_writer_in_its_commit(test_db_factory):
@@ -526,3 +531,54 @@ async def test_an_entry_recorded_after_the_settlement_is_not_applied(test_db_fac
     await restore.reapply()
 
     assert [r for r, _ in (await _snapshot(content))[0]] == [1, 2]
+
+
+async def test_a_lost_confirmation_never_loses_the_reduction_on_a_restore(test_db_factory):
+    """A writer commits, its confirmation is refused, the service goes on; a
+    restore of a backup taken before the act must still apply the kind's
+    unconfirmed reducer, never abandon the entry."""
+    content, ledger, restore = await _ledger(test_db_factory)
+    kept = []
+
+    async def keep(tx, key, record) -> None:
+        kept.append(key["id"])
+
+    restore.reducer("row-kept", _delete_row, unconfirmed=keep)
+    await content.execute(ROWS)
+    await content.execute("INSERT INTO {{tables.rows}} VALUES (1, 'a')")
+    backup = await _snapshot(content)
+    await ledger.execute("""
+        CREATE FUNCTION {{tables.refuse_confirm}}() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN RAISE EXCEPTION 'confirmation refused'; END $$;
+        CREATE TRIGGER refuse_confirm BEFORE UPDATE ON {{tables.restore_entries}}
+            FOR EACH ROW EXECUTE FUNCTION {{tables.refuse_confirm}}();
+    """)
+    async with restore.transaction() as tx:
+        restore.defer(tx, "row-kept", {"id": 1}, {})
+        await _delete_row(tx, {"id": 1}, {})
+    await ledger.execute("DROP TRIGGER refuse_confirm ON {{tables.restore_entries}}")
+    assert await ledger.fetch_value(f"SELECT state FROM {ENTRIES}") == "pending"
+
+    await _restore(content, backup)
+    await restore.reapply()
+
+    assert kept == [1]
+    assert await ledger.fetch_value(f"SELECT state FROM {ENTRIES}") == "unconfirmed"
+
+
+async def test_the_recovery_pass_confirms_a_committed_entry_while_serving(test_db_factory):
+    """A committed write whose confirmation failed is confirmed by its marker
+    within one recovery pass, not only at the next start; the pass applies no
+    reducer."""
+    content, ledger, restore = await _ledger(test_db_factory)
+    await content.execute(ROWS)
+    await content.execute("INSERT INTO {{tables.rows}} VALUES (1, 'a'), (2, 'b')")
+    await _crash_mid_commit(content, ledger, 1, after_commit=True)
+    await _crash_mid_commit(content, ledger, 2)  # never committed: no marker
+    states = f"SELECT state FROM {ENTRIES} ORDER BY seq"
+    assert [r["state"] for r in await ledger.fetch_all(states)] == ["pending", "pending"]
+
+    assert await restore.confirm_pending() == 1
+
+    assert [r["state"] for r in await ledger.fetch_all(states)] == ["confirmed", "pending"]
+    assert [r for r, _ in (await _snapshot(content))[0]] == [2]

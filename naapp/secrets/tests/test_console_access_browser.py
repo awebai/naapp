@@ -7,6 +7,7 @@ import pytest
 import uvicorn
 from aweb_naapp.idempotency import apply_idempotency_migrations
 from aweb_naapp.ratelimit import apply_ratelimit_migrations
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.runtime.approvals import Approvals, PgApprovalStore
 from aweb_naapp.runtime.passkeys import RelyingParty
 from playwright.async_api import expect
@@ -63,7 +64,7 @@ async def serving(
     await apply_ratelimit_migrations(world.db)
     clock = Clock()
     approvals = Approvals(
-        store=PgApprovalStore(world.db),
+        store=PgApprovalStore(world.db, reductions=NO_RESTORE_LEDGER),
         policies=UsePolicies(world.db),
         approvers=UseApprovers(world.db, world.passkeys, world.directory),
         delivery=world.inbox,

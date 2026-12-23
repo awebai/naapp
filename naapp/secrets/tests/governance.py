@@ -3,6 +3,7 @@
 from datetime import UTC, datetime, timedelta
 
 from aweb_naapp.hooks.producer import Registration, RegistrationView
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 
 TEAM = "backend:acme.com"
 
@@ -47,7 +48,7 @@ async def credential_audit(
 
     if migrate_schema:
         await apply_outbox_migrations(db)
-    store = PgApprovalStore(db)
+    store = PgApprovalStore(db, reductions=NO_RESTORE_LEDGER)
     if producer is None:
         producer = HookProducer(
             ServerProducer.app(

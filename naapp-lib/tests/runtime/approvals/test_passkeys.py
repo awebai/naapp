@@ -23,6 +23,7 @@ from aweb_naapp_testing.owner_acts import (
 from aweb_naapp_testing.webauthn import SoftAuthenticator, b64url
 
 from aweb_naapp.hooks.owner_act_nonces import apply_owner_act_migrations
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.runtime.approvals import (
     Approval,
     ApprovalRefused,
@@ -125,7 +126,7 @@ async def passkey_world(test_db_factory, registry, **passkeys_options) -> Passke
     await audit.create()
     clock = Clock()
     contacts = Contacts()
-    store = PgApprovalStore(db)
+    store = PgApprovalStore(db, reductions=NO_RESTORE_LEDGER)
     await store.migrate()
     await db.execute("CREATE TABLE {{tables.proof_test_context}} (generation INTEGER NOT NULL)")
     await db.execute("INSERT INTO {{tables.proof_test_context}} VALUES(1)")
@@ -846,7 +847,7 @@ async def test_recovery_freezes_approvals_for_the_cooling_off_and_tells_prior_co
 
 
 def passkeys_with(pw, **lockout):
-    store = PgApprovalStore(pw.passkeys.db)
+    store = PgApprovalStore(pw.passkeys.db, reductions=NO_RESTORE_LEDGER)
     return Passkeys(
         pw.passkeys.db,
         rp=pw.passkeys.rp,

@@ -19,7 +19,7 @@ import json
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -396,3 +396,113 @@ class RestoreLedger:
 
 def _json(value: Any) -> Mapping[str, Any]:
     return json.loads(value) if isinstance(value, str) else dict(value)
+
+
+def restorable(transitions: Mapping[str, frozenset[str]], from_state: str) -> frozenset[str]:
+    """The states a restored row may hold when an act moved it from
+    ``from_state``: that state, or one that can precede it and cannot follow
+    it in ``transitions``. A restore puts a row back to an earlier state,
+    never a later one; live, a row never returns to a predecessor, so a guard
+    on this set matches only ``from_state`` until a restore. States that can
+    follow it are excluded, so a reduction whose transaction failed never
+    lands on a later live attempt."""
+
+    def reachable(state: str) -> frozenset[str]:
+        seen: set[str] = set()
+        frontier = set(transitions.get(state, ()))
+        while frontier:
+            seen |= frontier
+            frontier = {after for s in frontier for after in transitions.get(s, ())} - seen
+        return frozenset(seen)
+
+    states = set(transitions) | {s for after in transitions.values() for s in after}
+    after = reachable(from_state)
+    return frozenset(
+        {from_state} | {s for s in states if from_state in reachable(s) and s not in after}
+    )
+
+
+class Reductions:
+    """One app's restore ledger, as its components record reductions to it.
+
+    A component takes one as a required argument and registers its kinds.
+    :data:`NO_RESTORE_LEDGER` is the named value for an app that keeps no
+    restore ledger: it records nothing."""
+
+    def __init__(self, restore: RestoreLedger, *, max_backup_age: timedelta) -> None:
+        if max_backup_age <= timedelta(0):
+            raise ValueError("max_backup_age must be positive")
+        self.restore, self._age = restore, max_backup_age
+        self._registered: dict[str, tuple[str, str]] = {}
+
+    @property
+    def content(self) -> AsyncDatabaseManager:
+        return self.restore.content
+
+    def register(self, kind: str, reduce: Reducer, *, unconfirmed: Reducer) -> None:
+        """Register ``kind`` once. A second component instance registering the
+        same module-level functions for it is the same registration."""
+        names = (_name(reduce), _name(unconfirmed))
+        if kind in self._registered:
+            if self._registered[kind] != names:
+                raise ValueError(f"{kind} is already registered with other reducers")
+            return
+        self.restore.reducer(kind, reduce, unconfirmed=unconfirmed)
+        self._registered[kind] = names
+
+    async def record(
+        self,
+        tx: TransactionManager,
+        kind: str,
+        key: Mapping[str, Any],
+        record: Mapping[str, Any],
+        *,
+        from_state: str,
+    ) -> None:
+        """Commit a reduction the act verified under lock from ``from_state``,
+        before ``tx`` commits; mark it seen in ``tx``."""
+        seq = await self.restore.record(
+            kind, key, {**record, "from_state": from_state}, recoverable_until=self._horizon()
+        )
+        await self.restore.seen(tx, seq)
+
+    async def defer(
+        self, tx: TransactionManager, kind: str, key: Mapping[str, Any], record: Mapping[str, Any]
+    ) -> None:
+        await self.restore.defer(tx, kind, key, record, recoverable_until=self._horizon())
+
+    def _horizon(self) -> datetime:
+        return datetime.now(UTC) + self._age
+
+
+class _RecordsNothing(Reductions):
+    def __init__(self) -> None:
+        self._registered = {}
+
+    @property
+    def content(self) -> AsyncDatabaseManager:
+        raise AttributeError("NO_RESTORE_LEDGER has no content database")
+
+    def register(self, kind: str, reduce: Reducer, *, unconfirmed: Reducer) -> None:
+        return None
+
+    async def record(self, tx, kind, key, record, *, from_state) -> None:  # type: ignore[no-untyped-def]
+        return None
+
+    async def defer(self, tx, kind, key, record) -> None:  # type: ignore[no-untyped-def]
+        return None
+
+
+#: For an app that keeps no restore ledger: its components record nothing.
+NO_RESTORE_LEDGER: Reductions = _RecordsNothing()
+
+
+def _name(function: Any) -> str:
+    """A reducer's identity: its module-level function, and the schema of the
+    manager a ``functools.partial`` binds it to, so two components rendering
+    different schemas never share one registration."""
+    inner = getattr(function, "func", function)
+    bound = getattr(function, "args", ())
+    config = getattr(bound[0], "config", None) if bound else None
+    schema = f"@{getattr(config, 'schema', None)}" if config is not None else ""
+    return f"{inner.__module__}.{inner.__qualname__}{schema}"

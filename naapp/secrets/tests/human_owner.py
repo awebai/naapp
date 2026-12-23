@@ -15,6 +15,7 @@ from functools import partial
 from aweb_naapp.hooks.owner_act import HUMAN_ROLE_ACTS, HumanCredential
 from aweb_naapp.hooks.owner_act_nonces import OwnerActVerifier
 from aweb_naapp.hooks.strictjson import canonical
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.roles import PrincipalKey, read_holding_of_scope
 from aweb_naapp.runtime.human_member import check_human_member
 from aweb_naapp.runtime.passkeys import RelyingParty, contact_sha256, prepare_retirement
@@ -305,7 +306,7 @@ async def bind_owner(db, fence, registry, *, team_id):
     from tests.governance import credential_audit
     from tests.test_owner_directory import Audit, Contacts
 
-    store = PgApprovalStore(db)
+    store = PgApprovalStore(db, reductions=NO_RESTORE_LEDGER)
     await store.migrate()
     await apply_roles_migrations(db)
     await apply_owner_act_migrations(db)

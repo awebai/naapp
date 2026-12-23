@@ -13,6 +13,7 @@ from aweb_naapp.hooks.commitment import CommitmentKey, Purpose, RequestBytes
 from aweb_naapp.hooks.producer import HookProducer, ServerProducer
 from aweb_naapp.hooks.strictjson import encode_base64url
 from aweb_naapp.nonces import apply_nonce_migrations
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.runtime.approvals import Approvals, PgApprovalStore
 from aweb_naapp.runtime.authorization import Authorization, DeclaredTool
 from aweb_naapp.runtime.installation import InstallationFence
@@ -237,7 +238,7 @@ async def setup(
             clock=producer_clock,
         )
 
-    store = PgApprovalStore(db)
+    store = PgApprovalStore(db, reductions=NO_RESTORE_LEDGER)
 
     async def approval(tx, approval_id):
         return await store.get_in(approval_id, tx)

@@ -34,6 +34,7 @@ from aweb_naapp.hooks.owner_act import APP_ACTS, HUMAN_ROLE_ACTS, LOGS_ACTS, Ver
 from aweb_naapp.hooks.owner_act_nonces import apply_owner_act_migrations
 from aweb_naapp.hooks.producer import HookProducer, Registration, RegistrationView, ServerProducer
 from aweb_naapp.outbox import apply_outbox_migrations
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.roles import apply_roles_migrations, is_holding_scope
 from aweb_naapp.runtime.approvals import ApprovalRevocation, DeliveryStatus, PgApprovalStore
 from aweb_naapp.runtime.authorization import Grant
@@ -190,7 +191,7 @@ async def world(test_db_factory) -> AsyncIterator[World]:
         apply_roles_migrations,
     ):
         await migrate(db)
-    store = PgApprovalStore(db)
+    store = PgApprovalStore(db, reductions=NO_RESTORE_LEDGER)
     await store.migrate()
     installations = Installations()
     fence = InstallationFence(db, app_id=APP_ID, grants=installations)

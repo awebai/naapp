@@ -27,6 +27,7 @@ from aweb_naapp.egress import InternalDestinations
 from aweb_naapp.hooks.owner_act_nonces import apply_owner_act_migrations
 from aweb_naapp.hooks.producer import HookProducer, ServerProducer
 from aweb_naapp.outbox import apply_outbox_migrations
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.roles import (
     PrincipalKey,
     apply_roles_migrations,
@@ -217,7 +218,7 @@ async def migrate_change_set_world(db: AsyncDatabaseManager) -> None:
     await db.execute(
         "CREATE TABLE {{tables.audit_outbox}} (id SERIAL PRIMARY KEY, kind TEXT, details TEXT)"
     )
-    await PgApprovalStore(db).migrate()
+    await PgApprovalStore(db, reductions=NO_RESTORE_LEDGER).migrate()
     await migrate_passkeys(db)
     await AsyncMigrationManager(
         db, migrations_path=str(MIGRATIONS_PATH), module_name=MODULE_NAME
@@ -277,7 +278,7 @@ async def build_world(
         await db.disconnect()
         db.config = db.config.model_copy(update=options)
         await db.connect()
-    store = PgApprovalStore(db)
+    store = PgApprovalStore(db, reductions=NO_RESTORE_LEDGER)
     audit = Audit(db)
     inbox = Inbox()
     passkeys = Passkeys(

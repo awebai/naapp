@@ -14,6 +14,7 @@ import asyncpg
 import httpx
 import pytest
 from aweb_naapp.egress import InternalDestinations
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.runtime.approvals import Approvals, PgApprovalStore
 from aweb_naapp.runtime.origins import split_origins
 from aweb_naapp_testing.owner_acts import INSTALLATION_ID
@@ -146,7 +147,7 @@ async def confirmation_journey(journey, tmp_path):  # noqa: F811
     custody = Custody(LocalKeyFileProvider(key_file), w.db)
     inbox = Inbox()
     approvals = Approvals(
-        store=PgApprovalStore(w.db),
+        store=PgApprovalStore(w.db, reductions=NO_RESTORE_LEDGER),
         policies=ChangeSetPolicies(w.db, w.directory),
         approvers=w.directory,
         delivery=inbox,

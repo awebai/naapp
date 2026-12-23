@@ -11,6 +11,7 @@ from contextlib import asynccontextmanager
 
 import asyncpg
 import pytest
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.runtime.approvals import ApprovalState, PgApprovalStore
 from pgdbm import AsyncDatabaseManager
 from pgdbm.core import TransactionManager
@@ -86,7 +87,7 @@ async def test_reconciliation_presentation_uses_its_original_fenced_connection(u
         # Wire a real PgApprovalStore over the SAME pool into the existing real
         # approval service. All policies/authenticators/audit and HTTP stay real.
         prior_store = uses.approvals._store
-        uses.approvals._store = PgApprovalStore(reads)
+        uses.approvals._store = PgApprovalStore(reads, reductions=NO_RESTORE_LEDGER)
         try:
             try:
                 response = await human.post(

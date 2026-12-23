@@ -11,6 +11,7 @@ import pytest
 from aweb_naapp.hooks.envelope import verify
 from aweb_naapp.hooks.producer import Registration, RegistrationView
 from aweb_naapp.hooks.strictjson import Refused
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.runtime.approvals import PgApprovalStore
 from aweb_naapp.runtime.credential_audit import CredentialAudit, GovernanceUnavailable
 from aweb_naapp.runtime.passkeys import EnrolmentRefused, contact_sha256
@@ -113,7 +114,7 @@ async def audit_for(world, *, registration_view=None, shared_producer=None):
         assert team_id == TEAM
         return target()
 
-    store = PgApprovalStore(world.db)
+    store = PgApprovalStore(world.db, reductions=NO_RESTORE_LEDGER)
 
     async def approval(tx, approval_id):
         return await store.get_in(approval_id, tx)
@@ -371,7 +372,7 @@ async def approved_designation(world):
             designation = await world.passkeys.designate(
                 tx, scope=scope, contact=target_contact, evidence=evidence
             )
-        approval = await PgApprovalStore(world.db).get_in(approval_id, tx)
+        approval = await PgApprovalStore(world.db, reductions=NO_RESTORE_LEDGER).get_in(approval_id, tx)
         commitment = await world.passkeys.evidence_commitment(
             approval.decided_by.evidence_ref,
             context=PasskeyInstallationContext(APP_ID, TEAM, INSTALLATION_ID, 1),

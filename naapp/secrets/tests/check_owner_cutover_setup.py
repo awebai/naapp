@@ -488,6 +488,7 @@ def main():
     from aweb_naapp.hooks.owner_act import APP_ACTS
     from aweb_naapp.hooks.owner_act_nonces import OwnerActVerifier
     from aweb_naapp.hooks.producer import HookProducer, ServerProducer
+    from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
     from aweb_naapp.roles import is_holding_scope
     from aweb_naapp.runtime.approvals import ApprovalRevocation, PgApprovalStore
     from aweb_naapp.runtime.credential_audit import CredentialAudit
@@ -522,7 +523,7 @@ def main():
         )
     )
     audit = Audit(db)
-    store = PgApprovalStore(db)
+    store = PgApprovalStore(db, reductions=NO_RESTORE_LEDGER)
     passkeys = Passkeys(
         db,
         rp=RelyingParty(origin="https://secrets.example.com", name="Secrets"),

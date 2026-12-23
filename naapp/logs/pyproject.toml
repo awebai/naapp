@@ -8,7 +8,7 @@ authors = [{ name = "aweb.ai", email = "hello@aweb.ai" }]
 requires-python = ">=3.12"
 dependencies = [
   "aweb-naapp[egress,hooks,runtime]",
-  "awid-service",
+  "awid-service>=0.5.44",
   "pgdbm>=0.5.0",
   "uvicorn[standard]>=0.35.0",
 ]
@@ -28,7 +28,6 @@ packages = ["src/aweb_logs"]
 # logs runs on the naapp-lib of the checkout it lives in, so its Docker build uses the
 # repository root as its context (see Dockerfile). awid-service resolves from PyPI.
 [tool.uv.sources]
-awid-service = { git = "https://github.com/awebai/aweb", rev = "14d887f31047953a16704db12e73ad56741d13bd", subdirectory = "awid" }
 aweb-naapp = { path = "../../naapp-lib", editable = true }
 aweb-naapp-testing = { path = "../../naapp-lib/testing", editable = true }
 

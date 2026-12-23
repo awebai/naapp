@@ -324,10 +324,17 @@ class RestoreLedger:
                 await reduce(tx, _json(row["key"]), _json(row["record"]))
                 await self.seen(tx, row["seq"])
 
-    async def _settle_pending(self) -> None:
-        """Settle every pending entry, with no writer in flight: confirmed by
-        its marker; with none, abandoned on the live database (the act never
-        committed) or unconfirmed on an older restore."""
+    async def confirm_pending(self) -> int:
+        """Confirm, by exact marker, pending entries whose content committed;
+        how many. For the recovery pass while serving: it applies no reducer,
+        and leaves an unmarked entry pending, for reapply."""
+        return await self._settle_pending(unmarked=None)
+
+    async def _settle_pending(self, *, unmarked: str | None = "unconfirmed") -> int:
+        """Settle pending entries with no writer in flight, by proof only:
+        confirmed by an exact marker; without one, ``unmarked`` (reapply:
+        unconfirmed, for the kind's unconfirmed reducer; the recovery pass:
+        left pending). Nothing here abandons: no marker proves no commit."""
         async with self.content.transaction() as tx:
             await tx.execute(
                 "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", self._lock_name
@@ -339,26 +346,19 @@ class RestoreLedger:
                 )
             ]
             if not pending:
-                return
-            seen = await tx.fetch_value("SELECT seq FROM {{tables.restore_high_water}}")
-            marked = {
+                return 0
+            marked = sorted(
                 row["seq"]
                 for row in await tx.fetch_all(
                     "SELECT seq FROM {{tables.restore_applied}} WHERE seq = ANY($1::bigint[])",
                     pending,
                 )
-            }
-            latest_confirmed = await self.ledger.fetch_value(
-                "SELECT max(seq) FROM {{tables.restore_entries}} WHERE state = 'confirmed'"
             )
-            # Every confirmed entry committed, and was seen, in the live content
-            # database; one that has not seen them all is an older restore.
-            live = (seen or 0) >= (latest_confirmed or 0)
-            unmarked = [seq for seq in pending if seq not in marked]
             # A failure propagates: reapply raises and the gate stays unready.
-            await self._mark(sorted(marked), "confirmed")
-            await self._mark(unmarked, "abandoned" if live else "unconfirmed")
-
+            await self._mark(marked, "confirmed")
+            if unmarked is not None:
+                await self._mark([seq for seq in pending if seq not in set(marked)], unmarked)
+            return len(marked)
 
 def _json(value: Any) -> Mapping[str, Any]:
     return json.loads(value) if isinstance(value, str) else dict(value)

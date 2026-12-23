@@ -17,6 +17,7 @@ from aweb_naapp.restore_ledger import (
 
 HIGH_WATER = "{{tables.restore_high_water}}"
 ENTRIES = "{{tables.restore_entries}}"
+APPLIED = "{{tables.restore_applied}}"
 
 
 async def test_a_deletion_ledger_must_be_a_database_of_its_own(test_db_factory) -> None:
@@ -61,13 +62,17 @@ async def _snapshot(content):
     """The content database's state as a backup would hold it."""
     rows = await content.fetch_all("SELECT id, value FROM {{tables.rows}} ORDER BY id")
     seen = await content.fetch_value(f"SELECT seq FROM {HIGH_WATER}")
-    return [(r["id"], r["value"]) for r in rows], seen
+    applied = [r["seq"] for r in await content.fetch_all(f"SELECT seq FROM {APPLIED}")]
+    return [(r["id"], r["value"]) for r in rows], seen, applied
 
 
 async def _restore(content, snapshot) -> None:
     """Put the content database back to ``snapshot``, as a restore would."""
-    rows, seen = snapshot
+    rows, seen, applied = snapshot
     async with content.transaction() as tx:
+        await tx.execute(f"DELETE FROM {APPLIED}")
+        for seq in applied:
+            await tx.execute(f"INSERT INTO {APPLIED} VALUES ($1)", seq)
         await tx.execute("DELETE FROM {{tables.rows}}")
         for row_id, value in rows:
             await tx.execute("INSERT INTO {{tables.rows}} VALUES ($1, $2)", row_id, value)
@@ -514,9 +519,14 @@ async def test_an_entry_recorded_after_the_settlement_is_not_applied(test_db_fac
     ledger itself, recording a pending entry with the settlement's update,
     for content that never changes."""
     content, ledger, restore = await _ledger(test_db_factory)
+
+    async def keep(tx, key, record) -> None:
+        pass
+
+    restore.reducer("row-kept", _delete_row, unconfirmed=keep)
     await content.execute(ROWS)
     await content.execute("INSERT INTO {{tables.rows}} VALUES (1, 'live'), (2, 'b')")
-    await _crash_mid_commit(content, ledger, 2)  # gives the settlement an update
+    await _crash_mid_commit(content, ledger, 2, kind="row-kept")  # gives the settlement an update
     await ledger.execute("""
         CREATE FUNCTION {{tables.late_writer}}() RETURNS trigger LANGUAGE plpgsql AS $$
         BEGIN

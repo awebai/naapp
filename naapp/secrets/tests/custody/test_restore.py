@@ -218,3 +218,60 @@ async def test_a_crash_mid_rebinding_keeps_the_binding_that_was_live(
     await ledger.restore.reapply()  # the next start
 
     assert (await active_binding(db, staged.context)).credential_context == token
+
+
+@pytest.mark.parametrize(
+    "lock",
+    [
+        "FOR UPDATE",  # the backend credential and binding confirmations
+        "FOR SHARE",  # the value replacement's read (records.secret_by_ref)
+    ],
+)
+async def test_an_unconfirmed_destroy_waits_for_a_confirmation_activating_its_version(
+    db, provider, ledger, lock
+):
+    """Two processes on one database (a rolling deploy): reapply on the new
+    one settles an unconfirmed destroy of a candidate while the old one's
+    confirmation is making that candidate active. The destroy must see the
+    confirmation's outcome, not the active version before it."""
+    import json
+
+    from aweb_secrets import records
+
+    custody = Custody(provider, db, ledger=ledger)
+    async with custody.transaction() as tx:
+        await records.create_secret(tx, INSTALLATION, TEAM, initial_record(SECRET))
+    live = await _ingest(custody, db, b"live")
+    candidate = await _ingest(custody, db, b"candidate")
+    async with db.transaction() as tx:
+        await records.set_active_version(tx, INSTALLATION, TEAM, SECRET, live)
+    # The candidate's destroy, left unconfirmed by a close that crashed in its
+    # commit window, as the ledger holds it.
+    await ledger.restore.ledger.execute(
+        "INSERT INTO {{tables.restore_entries}} (kind, key, record, state)"
+        " VALUES ('custody-destroyed', $1::jsonb, '{}', 'unconfirmed')",
+        json.dumps({"installation_id": INSTALLATION, "team_id": TEAM,
+                    "secret_id": SECRET, "version": candidate}),
+    )
+
+    async with db.transaction() as confirmation:
+        # The old instance's confirmation locks the secret and activates the candidate.
+        await confirmation.fetch_value(
+            f"SELECT active_version FROM {{{{tables.secrets}}}} WHERE secret_id = $1 {lock}",
+            SECRET,
+        )
+        # It has validated the candidate under that lock; reapply starts now.
+        reapplying = asyncio.create_task(ledger.restore.reapply())
+
+        async def blocked_or_done() -> bool:
+            return reapplying.done() or bool(await db.fetch_value(
+                "SELECT count(*) FROM pg_stat_activity"
+                " WHERE datname = current_database() AND wait_event_type = 'Lock'"
+            ))
+
+        await _until(blocked_or_done)
+        await records.set_active_version(confirmation, INSTALLATION, TEAM, SECRET, candidate)
+    await asyncio.wait_for(reapplying, 20)
+
+    opened = await custody.opener.open(SealContext(INSTALLATION, TEAM, SECRET, candidate))
+    assert opened.reveal()

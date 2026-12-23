@@ -216,7 +216,11 @@ previous key (`SECRETS_PREVIOUS_CUSTODY_KEY_FILE` or
 key, opens under either, and its recovery pass rewraps every carrier's data
 key under the new key: secret versions, the backend credential, run redaction
 keys and sealed repeat requests. Ciphertext is untouched; between two KMS keys
-KMS re-encrypts the data key itself. Once no stored row names the old key,
+KMS re-encrypts the data key itself, with `ReEncrypt`. A KMS-to-KMS rotation
+therefore needs both keys in one Region, `kms:ReEncryptFrom` on the old key's
+policy and `kms:ReEncryptTo` on the new key's for the service's role, also
+across accounts; without them every row fails closed and the rotation does
+not advance. Rotations from or to a local key file rewrap in process. Once no stored row names the old key,
 remove the previous key and restart: from then on a restart with only the old
 key is not ready. Backups taken before the rotation still need the old key;
 keep it, offline and decrypt-only, as the retirement rules below say.

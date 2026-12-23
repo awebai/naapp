@@ -4,17 +4,33 @@ The ledger is a database of its own beside the content database, so a content
 backup can never restore it. Each reduction (an erasure, a revocation) is
 committed to the ledger before the content changes. Before the content
 database serves, every registered reapply step runs again, in order, and
-readiness waits for the pass. The page store's deletion ledger, Logs' purge
-ledger and Secrets' custody ledger are its consumers.
+readiness waits for the pass (:class:`RestoreGate`).
+
+:class:`RestoreLedger` keeps such reductions for its consumers: a sequence,
+the content database's high-water of what it has seen, pruning past each
+entry's recoverable horizon, and a reducer registered per kind. The page
+store and Logs keep their own deletion and purge ledgers and use the gate and
+the separate-database binding; Secrets records through RestoreLedger.
 """
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+import json
+from collections.abc import Awaitable, Callable, Mapping
+from datetime import datetime
+from pathlib import Path
+from typing import Any
 
-from pgdbm import AsyncDatabaseManager
+from pgdbm import AsyncDatabaseManager, AsyncMigrationManager
+from pgdbm.core import TransactionManager
 
 Reapply = Callable[[], Awaitable[None]]
+# Applies one recorded reduction to the content database, in its transaction.
+# A reducer must be monotone: applied again, or after a later and stronger
+# reduction of the same thing, it changes nothing and never adds authority.
+Reducer = Callable[[TransactionManager, Mapping[str, Any], Mapping[str, Any]], Awaitable[None]]
+
+_ROOT = Path(__file__).resolve().parent
 
 
 async def require_separate_database(
@@ -52,3 +68,119 @@ class RestoreGate:
         for step in self._steps:
             await step()
         self.ready = True
+
+
+class RestoreRefused(RuntimeError):
+    """The content database and its ledger cannot be reconciled; do not serve."""
+
+
+class RestoreLedger:
+    """Reductions recorded in a ledger database before the content changes,
+    and reapplied to the content database before it serves.
+
+    The caller records a reduction (:meth:`record`), commits it, then makes
+    the content change and marks the sequence seen in that same content
+    transaction (:meth:`seen`). :meth:`reapply` runs every recorded reduction
+    through its kind's registered reducer, in sequence order, and refuses a
+    content database older than the ledger's pruning or a ledger older than
+    the content database."""
+
+    def __init__(
+        self, content: AsyncDatabaseManager, ledger: AsyncDatabaseManager, *, name: str
+    ) -> None:
+        self.content, self.ledger, self.name = content, ledger, name
+        self._reducers: dict[str, Reducer] = {}
+
+    def reducer(self, kind: str, reduce: Reducer) -> None:
+        if kind in self._reducers:
+            raise ValueError(f"a reducer for {kind} is already registered")
+        self._reducers[kind] = reduce
+
+    async def migrate(self) -> None:
+        await require_separate_database(self.content, self.ledger, ledger_name=self.name)
+        for manager, directory, module in (
+            (self.ledger, "ledger_migrations", "aweb_naapp_restore_ledger"),
+            (self.content, "content_migrations", "aweb_naapp_restore_content"),
+        ):
+            await AsyncMigrationManager(
+                manager, migrations_path=str(_ROOT / directory), module_name=module
+            ).apply_pending_migrations()
+
+    async def record(
+        self,
+        kind: str,
+        key: Mapping[str, Any],
+        record: Mapping[str, Any],
+        *,
+        recoverable_until: datetime | None = None,
+    ) -> int:
+        """Commit one reduction to the ledger; its sequence number."""
+        seq = await self.ledger.fetch_value(
+            "INSERT INTO {{tables.restore_entries}} (kind, key, record, recoverable_until)"
+            " VALUES ($1, $2::jsonb, $3::jsonb, $4) RETURNING seq",
+            kind,
+            json.dumps(dict(key), sort_keys=True),
+            json.dumps(dict(record), sort_keys=True),
+            recoverable_until,
+        )
+        return int(seq)
+
+    async def seen(self, tx: TransactionManager, seq: int) -> None:
+        """Mark ``seq`` applied, in the content transaction that applied it."""
+        await tx.execute(
+            "INSERT INTO {{tables.restore_high_water}} (singleton, seq) VALUES (TRUE, $1)"
+            " ON CONFLICT (singleton) DO UPDATE"
+            " SET seq = greatest({{tables.restore_high_water}}.seq, EXCLUDED.seq)",
+            seq,
+        )
+
+    async def prune(self, now: datetime) -> int:
+        """Delete entries past their recoverable horizon; how many."""
+        async with self.ledger.transaction() as tx:
+            pruned = await tx.fetch_all(
+                "DELETE FROM {{tables.restore_entries}}"
+                " WHERE recoverable_until IS NOT NULL AND recoverable_until < $1 RETURNING seq",
+                now,
+            )
+            if pruned:
+                await tx.execute(
+                    "INSERT INTO {{tables.restore_pruned}} (singleton, through) VALUES (TRUE, $1)"
+                    " ON CONFLICT (singleton) DO UPDATE"
+                    " SET through = greatest({{tables.restore_pruned}}.through, EXCLUDED.through)",
+                    max(row["seq"] for row in pruned),
+                )
+        return len(pruned)
+
+    async def reapply(self) -> None:
+        seen = await self.content.fetch_value("SELECT seq FROM {{tables.restore_high_water}}")
+        pruned = await self.ledger.fetch_value("SELECT through FROM {{tables.restore_pruned}}")
+        latest = await self.ledger.fetch_value(
+            "SELECT greatest(max(seq), (SELECT through FROM {{tables.restore_pruned}}))"
+            " FROM {{tables.restore_entries}}"
+        )
+        if pruned is not None and (seen is None or seen < pruned):
+            raise RestoreRefused(
+                f"the content database is older than the ledger's pruning ({self.name}):"
+                " restore a backup within its maximum age"
+            )
+        if seen is not None and (latest is None or latest < seen):
+            raise RestoreRefused(
+                f"the {self.name} is older than the content database: restore the ledger"
+                " the content database has seen"
+            )
+        entries = await self.ledger.fetch_all(
+            "SELECT seq, kind, key, record FROM {{tables.restore_entries}} ORDER BY seq"
+        )
+        unknown = {row["kind"] for row in entries} - set(self._reducers)
+        if unknown:
+            raise RestoreRefused(
+                f"the {self.name} holds reductions with no reducer: {', '.join(sorted(unknown))}"
+            )
+        for row in entries:
+            async with self.content.transaction() as tx:
+                await self._reducers[row["kind"]](tx, _json(row["key"]), _json(row["record"]))
+                await self.seen(tx, row["seq"])
+
+
+def _json(value: Any) -> Mapping[str, Any]:
+    return json.loads(value) if isinstance(value, str) else dict(value)

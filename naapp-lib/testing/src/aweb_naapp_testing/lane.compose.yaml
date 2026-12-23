@@ -30,7 +30,7 @@ services:
       retries: 30
 
   awid:
-    # The commit behind the released PyPI version above. The lane's registry
+    # The commit tagged awid-service-v0.5.44. The lane's registry
     # builds from that immutable source with its own release Dockerfile.
     build: {context: "https://github.com/awebai/aweb.git#d2b509ced278ac143b90ab3f747062a3c9fca0ce", dockerfile: awid/Dockerfile.release}
     dns: ["${NAAPP_E2E_DNS_IP:-127.0.0.11}"]

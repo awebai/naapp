@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import re
 import tomllib
 from pathlib import Path
@@ -197,7 +198,9 @@ def test_the_e2e_stack_runs_the_awid_the_projects_pin() -> None:
     build = lane["services"]["awid"]["build"]
     assert set(build) == {"context", "dockerfile"}
     assert build["dockerfile"] == "awid/Dockerfile.release"
-    assert re.fullmatch(r"https://github\.com/awebai/aweb\.git#[0-9a-f]{40}", build["context"])
+    vector_pin = _ROOT / "naapp-lib" / "tests" / "vectors" / "aweb-vector-pin.json"
+    release_rev = json.loads(vector_pin.read_text(encoding="utf-8"))["rev"]
+    assert build["context"] == f"https://github.com/awebai/aweb.git#{release_rev}"
 
 
 def test_ci_also_covers_naapp_lib() -> None:

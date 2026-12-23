@@ -11,6 +11,7 @@ fence AFTER all awaited transition/outbox writes, before publication commits.
 from __future__ import annotations
 
 import json
+import logging
 import secrets
 from collections.abc import Callable, Mapping
 from datetime import datetime
@@ -28,8 +29,10 @@ from pgdbm.core import TransactionManager
 
 from aweb_secrets.admission import Admission
 from aweb_secrets.broker_fence import PreparedBrokerCall
+from aweb_secrets.broker_repeat import original_of
 from aweb_secrets.use_context import UseCommitments, note_dispatch_started, use_context
 
+_LOG = logging.getLogger(__name__)
 _HOOK = "post-secret-use-hook"
 _COMPLETED = frozenset(
     {
@@ -148,6 +151,7 @@ async def freeze_broker_audit(
         "op_kind": "broker",
         "use_ref": admission.intent_id,
         "secret_id": record.secret_id,
+        "secret_ref": record.ref,
         "secret_version": call.secret.version,
         "secret_kind": record.kind,
         "secret_backend": record.backend,
@@ -216,11 +220,14 @@ class BrokerAudit:
         self._completed = None if completed is None else dict(completed)
 
     async def __call__(self, tx: TransactionManager, event: Transition) -> None:
-        stored = await use_context(tx, event.dispatch_id)
+        # A repeat records under its original's frozen use and audit context;
+        # its events name its own dispatch (§11.4).
+        audited = await original_of(tx, event.dispatch_id) or event.dispatch_id
+        stored = await use_context(tx, audited)
         row = await tx.fetch_one(
             "SELECT actor,payload,signed_trace_id,correlation FROM {{tables.broker_audit_contexts}}"
             " WHERE dispatch_id=$1",
-            event.dispatch_id,
+            audited,
         )
         if row is None or stored.commitments.context.tool != "request":
             raise ValueError("broker transition has no frozen request audit context")
@@ -265,14 +272,14 @@ class BrokerAudit:
             "SELECT i.approval_required FROM {{tables.use_contexts}} c"
             " JOIN {{tables.intents}} i USING(intent_id,installation_id,team_id,install_generation)"
             " WHERE c.dispatch_id=$1",
-            event.dispatch_id,
+            audited,
         )
         if required:
             approval = await tx.fetch_one(
                 "SELECT a.approval_id,a.request_ref,p.commitment FROM {{tables.use_approval_audits}} a"
                 " JOIN {{tables.use_approval_audit_proofs}} p USING(approval_id)"
                 " WHERE a.dispatch_id=$1 AND p.purpose='approve'",
-                event.dispatch_id,
+                audited,
             )
             if approval is None:
                 raise ValueError(
@@ -305,7 +312,7 @@ class BrokerAudit:
             status = "failed"
         elif event.to_state in (State.OUTCOME_UNKNOWN, State.RECONCILED_UNKNOWN):
             status = "outcome_unknown"
-        if event.to_state is State.DISPATCHING:
+        if event.to_state is State.DISPATCHING and audited == event.dispatch_id:
             await note_dispatch_started(tx, event.dispatch_id, event.occurred_at)
         options = dict(
             team_id=context.team_id,
@@ -328,7 +335,7 @@ class BrokerAudit:
             tx,
             event_id=event_id,
             context=context,
-            dispatch_id=event.dispatch_id,
+            dispatch_id=audited,
             occurred_at=event.occurred_at,
             payload=payload,
             actor=json.loads(row["actor"]),
@@ -393,6 +400,25 @@ async def _activity(
 def mint_refusal_ref() -> str:
     """A fresh 128-bit audit correlation, with no caller data or lookup rights."""
     return "use_" + secrets.token_urlsafe(16)
+
+
+def log_unrecorded_refusal(tool: str, team_id: str, code: str) -> None:
+    """One value-free warning for a refusal the team's ledger does not record.
+
+    Fence refusals and configuration or context failures are answered without
+    a refused event (design: which refusals are audited); this line is their
+    operator trace, in the runtime's shape: tool, team and reason code only.
+    """
+    _LOG.warning("Refused %s for team %s: %s", tool, team_id, code)
+
+
+def catalogued_refusal(code: str) -> bool:
+    """Whether a refused event may carry ``code``.
+
+    A refusal is recorded only with a code in the catalogue's refusal_code
+    enum; any other is answered and never handed to the recorder.
+    """
+    return packaged_catalog().hooks[_HOOK].fields["refusal_code"].accepts(code)
 
 
 async def record_use_refusal(

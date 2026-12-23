@@ -73,6 +73,9 @@ class ServiceSettings(SecretsSettings):
     )
     sweep_margin_seconds: int = Field(default=5, gt=0)
     sweep_interval_seconds: int = Field(default=15, gt=0)
+    # How long after the original call its sealed request is kept for the one
+    # automatic repeat (design/secrets.md §11.4). Past it nothing is repeated.
+    broker_repeat_ceiling_seconds: int = Field(default=300, ge=60, le=900)
     runner_assignment_ttl_seconds: int = Field(default=60, ge=1, le=300)
     runner_claim_wait_seconds: int = Field(default=1, ge=0, le=30)
     # How long an admitted run waits for a runner's claim before recovery
@@ -85,6 +88,23 @@ class ServiceSettings(SecretsSettings):
         if self.broker_team_response_budget_bytes > self.broker_response_budget_bytes:
             raise ValueError(
                 "broker_team_response_budget_bytes must not exceed broker_response_budget_bytes"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def repeat_ceiling_reaches_the_longest_delay(self) -> Self:
+        # The original can be swept unknown at max dispatch plus the margin,
+        # waits up to 60 s, and the repeat runs on the next recovery pass.
+        reach = (
+            self.broker_max_dispatch_seconds
+            + self.sweep_margin_seconds
+            + 60
+            + self.sweep_interval_seconds
+        )
+        if self.broker_repeat_ceiling_seconds <= reach:
+            raise ValueError(
+                "broker_repeat_ceiling_seconds must exceed broker_max_dispatch_seconds"
+                " + sweep_margin_seconds + 60 + sweep_interval_seconds"
             )
         return self
 

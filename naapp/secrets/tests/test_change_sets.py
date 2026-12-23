@@ -129,6 +129,8 @@ class Installations:
 
     # Whether the authority answers; :func:`unreachable` turns it off.
     reachable = True
+    # The installation's generation, as the authority reports it.
+    generation = 1
 
     def __init__(self, *, team_id: str = TEAM, app_id: str = APP_ID) -> None:
         self.team_id = team_id
@@ -139,7 +141,7 @@ class Installations:
         return Grant(
             team_id=self.team_id,
             installation_id=INSTALLATION_ID,
-            generation=1,
+            generation=self.generation,
             scopes=frozenset({"secrets:use"}),
             fresh_until=time.monotonic_ns() + seconds_to_ns(55),
         )
@@ -158,7 +160,7 @@ class Installations:
             app_id=self.app_id,
             state="active",
             installation_id=INSTALLATION_ID,
-            generation=1,
+            generation=self.generation,
             granted_scopes=grant.scopes,
             fresh_until=grant.fresh_until,
         )

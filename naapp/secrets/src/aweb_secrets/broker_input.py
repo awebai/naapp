@@ -3,7 +3,9 @@
 Dispatch only within an authenticated submission carrying these inputs. A
 resubmission supplies them again and must match the committed intent before
 any outbound request is built. This stores no raw request, grants no authority
-and does not replace K4's initial authenticated-byte audit commitments.
+and does not replace K4's initial authenticated-byte audit commitments. The
+one exception is broker_repeat's sealed copy for an operation that opted in
+to the automatic repeat (design/secrets.md §11.4).
 """
 
 from __future__ import annotations
@@ -133,6 +135,11 @@ class BrokerInput:
         ):
             raise AdmissionRefused("params_invalid", 400) from None
         return cls(canonical)
+
+    @property
+    def canonical(self) -> bytes:
+        """The canonical bytes, sealed only for the automatic repeat (broker_repeat)."""
+        return self._canonical
 
     def _model(self) -> dict[str, Any]:
         return json.loads(self._canonical)

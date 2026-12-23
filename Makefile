@@ -16,11 +16,12 @@ PRODUCTION_AWID_PROJECT := scripts/test-egress/production-awid
 # The aw release the e2e journeys run, installed by scripts/install-aw.sh.
 AW_DIR ?= $(abspath .tools/bin)
 
-SCRIPT_TESTS := test_affected_packages test_ci_result test_ci_workflow test_release_files test_served_manifest_digests \
+SCRIPT_TESTS := test_affected_packages test_check_migrations test_ci_result test_ci_workflow test_release_files \
+	test_served_manifest_digests \
 	test_secrets_shards test_shipping test_generate_owner_act_delivery_vector test_naapp_image_users \
 	test_naapp_packaged_identity test_naapp_packaged_images
 
-.PHONY: affected sync lint lint-scripts test test-scripts production-awid-sync browsers renderer-deps test-renderer image-smoke-folio image-smoke-library image-smoke-tasks check-library-dev aw \
+.PHONY: affected sync lint lint-scripts check-migrations test test-scripts production-awid-sync browsers renderer-deps test-renderer image-smoke-folio image-smoke-library image-smoke-tasks check-library-dev aw \
 	check-library-aatk check-secrets-shards secrets-aw-tools e2e-folio e2e-library e2e-secrets e2e-tasks rehearse-secrets-graph release-checks \
 	release-candidate release-publish
 
@@ -77,6 +78,10 @@ test: production-awid-sync $(SECRETS_AW_TOOLS)
 # Pyflakes and syntax errors in the repository's scripts, which no package lints.
 lint-scripts:
 	uv run --frozen --project naapp-lib ruff check --select F,E9 scripts
+
+# A migration released at Secrets', Logs' or naapp-lib's latest tag never changes.
+check-migrations:
+	python3 scripts/check_migrations.py
 
 test-scripts:
 	cd scripts && uv run --frozen --project ../naapp-lib python -m unittest -q $(SCRIPT_TESTS)
@@ -155,7 +160,6 @@ release-checks:
 	$(MAKE) lint-scripts
 	$(MAKE) test-scripts
 	$(MAKE) check-library-aatk
-	$(MAKE) check-secrets-shards
 	$(MAKE) test PACKAGES="$(ALL_PACKAGES)"
 	$(MAKE) aw
 	$(MAKE) e2e-folio

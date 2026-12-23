@@ -33,8 +33,7 @@ designed here but comes after the first release (aweb-acgh.41, decision 95).
 The build plan lists, by task, what the first release still needs. The
 largest pieces are the deploy (§15), the end-to-end suite and its real
 environment (§16), the tools that are declared but not served and the dashboard
-surface (§13), the automatic repeat and owner settlement of uncertain calls
-(§11.4), run-approval decisions in the console (§10), and role-member removal
+surface (§13), run-approval decisions in the console (§10), and role-member removal
 and runner-deregistration effects (§12). Usage reporting comes after the first
 release (§17).
 
@@ -510,6 +509,15 @@ with a pre-send failure recorded as `not_sent`. See
   key outside agent-readable mounts and protect any key backup with the same
   read boundary. This is a T4 deployment
   boundary, not a protection supplied by the loader or by grants and policy.
+- **Values sealed besides secret versions.** The same provider and envelope
+  seal three other kinds of value, each under its own bound context in place
+  of a secret id: the 1Password service-account token (`bkc_onepassword`),
+  each run's redaction MAC key (`run_redaction_key:<dispatch>:<secret>`), and
+  an opted-in operation's sealed request for the automatic repeat
+  (`broker_repeat_request:<dispatch>`, §11.4). A key-encryption-key rotation
+  or a restore covers them all. The sealed request lives minutes at most: a
+  restored one is past its ceiling and is deleted by the next recovery pass
+  before any repeat.
 - **Proof.** Record which provider a run exercised. A key-file run establishes
   key-file coverage only; KMS coverage requires a separate real KMS run.
 - **Destroy.** Destroying a version deletes its wrapped data key and
@@ -1975,12 +1983,12 @@ original persisted association; it is the same locator as `request_ref`.
 Status remains a read under current authorization. Possessing or reading the
 locator never authorizes a send, a settlement or approval consumption.
 
-**One explicitly safe automatic repeat.** **In flight (aweb-acgh.18.14):**
-operation validation of `outcome_unknown_retry` and the shared continuation
-primitive (`Dispatches.continue_dispatch` in `aweb_naapp.dispatch`) are on
-main; no secrets code calls it, so no automatic repeat happens. The rule
-is Juan's ruling on §11.4 safe repeat. An operation may opt in with the
-optional `outcome_unknown_retry` object:
+**One explicitly safe automatic repeat.** Built (aweb-aeiv): the broker's
+repeat worker (`BrokerRequests.repeat`, a step of the recovery loop) on the
+shared continuation primitive (`Dispatches.continue_dispatch` and
+`resolve_original` in `aweb_naapp.dispatch`). The rule is Juan's ruling on
+§11.4 safe repeat. An operation may opt in with the optional
+`outcome_unknown_retry` object:
 
 ```json
 {"delay_s": 2, "upstream_honours_idempotency_key": true}
@@ -2029,10 +2037,52 @@ original call did; it leaves the original for manual settlement. The one-repeat
 budget is never replenished. This automatic path applies to broker operations,
 not runner jobs or open requests without explicit operation terms.
 
-**Owner settlement.** **In flight (aweb-acgh.18.14):** the settlement service
-and console page (`aweb_secrets.reconciliation_service`,
-`aweb_secrets.console_reconciliation`) are on main; the production composition
-does not mount them, so an `outcome_unknown` stays unsettled. Everything else,
+How it is built:
+
+- **The key.** The upstream idempotency key is `secrets-<dispatch_id>` of the
+  original dispatch; the repeat sends the original's.
+- **What is kept, and why.** `BrokerInput` keeps no raw request, with one
+  exception: the repeat is automatic, so no resubmission supplies its inputs.
+  For an operation whose frozen terms carry `outcome_unknown_retry`, and only
+  for it, the canonical request (the params and the allowed headers the
+  member supplied) is sealed by native custody under its own context, in the
+  transaction that commits the original's dispatch, with the frozen delay and
+  the member's signing team key (`broker_repeat_requests`). It is at most
+  16 KiB (`MAX_REPEAT_REQUEST_BYTES`); a larger opted-in request is refused
+  `params_invalid` at admission. Nothing is kept for any other request.
+- **How long.** The sealed request is deleted, never updated, at the first of:
+  the original ends in any state but `outcome_unknown` (completed, refused,
+  closed, not sent, or settled by the owner or by its repeat); its repeat
+  ends, whatever the outcome; the repeat becomes impossible (a final refusal
+  before the claim: revoked grant, edited template, rotated or revoked
+  certificate, removed member, generation change, an approval that no longer
+  covers it); or `SECRETS_BROKER_REPEAT_CEILING_SECONDS` after sealing
+  (default 300, from 60 to 900, and above the dispatch bound, the sweep
+  margin, the 60 s maximum delay and the recovery interval together), after
+  which no automatic repeat is attempted.
+- **Who opens it.** Only the repeat worker, inside its pre-checks, and it is
+  dropped on every exit. It is never logged, recorded in an audit payload or
+  given to a hook.
+- **The checks.** Outside any lock, the recorded member's certificate and
+  team key are checked against the registry (refused: final; registry
+  unavailable: retried on a later pass). The claim transaction then takes the
+  installation fence, the original's broker authority rebuilt from its stored
+  intent (principal, generation, grant, policy, frozen operation digest,
+  secret version) and, for an approved original, the continuation of its one
+  consumed approval (`Approvals.prepare_continuation`). No attestation
+  evidence is kept, so a policy that requires one refuses the repeat. An
+  unavailable dependency (503) leaves the repeat for a later pass; any other
+  refusal is final.
+- **The settlement.** The upstream honours the original key, so the repeat's
+  definite response is the original call's result: 2xx settles the original
+  `reconciled_completed`, any other status `reconciled_failed`. An approved
+  original's consumed approval is reconciled with it (by `secrets`), never
+  rearmed. The repeat's events use the original's frozen audit context and
+  `use_ref`, and name the repeat's own `dispatch_id`.
+
+**Owner settlement.** The settlement service and console page
+(`aweb_secrets.reconciliation_service`, `aweb_secrets.console_reconciliation`)
+are mounted in the production composition. Everything else,
 including a template declaring a
 `reconcile` lookup, uses the console manual path in the first release. There is
 no generic lookup dispatch: its input mapping and result interpretation are
@@ -2105,6 +2155,21 @@ SOT §2), reached through the hook.
   ordinary catalog-classified `enqueue`. `refused` keeps `enqueue_refusal`:
   a refused event is recorded durably, exempt only from the availability gate,
   and owed to the targets active at `occurred_at` (decision 94).
+- **Which refusals are audited.** Every refusal of a use that reached an
+  admitted installation is recorded as `refused`, with a code from the
+  catalogue's `refusal_code` enum. A refusal whose code is not in that enum is
+  answered and never handed to the recorder. Three classes are not recorded in
+  the team's ledger:
+  - Refusals before a principal exists (signature, certificate, standing).
+    Recording them would let anyone write into a team's ledger.
+  - Installation fence refusals. The refusal says that this grant may not
+    write under that installation, and recording it would be such a write.
+  - Configuration and context failures. These are a service fault, not a
+    decision about a member's use.
+
+  This narrows the secrets SOT's rule that every refusal fires
+  `post-secret-use-hook`. Seat secrets put the narrowing to Juan as its
+  recommendation (aweb-aeir item 9).
   All retain catalog/envelope/key checks and local transaction atomicity.
   The actor stays the original requester, with the frozen use scope/trace.
   Recording never authorizes child/grant creation (including

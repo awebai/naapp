@@ -21,6 +21,7 @@ from fastapi import Request, Response
 
 from aweb_secrets import broker as broker_module
 from aweb_secrets import records
+from aweb_secrets.authority_integrity import AuthorityIntegrityKey
 from aweb_secrets.broker_service import BrokerRequests
 from aweb_secrets.custody import (
     Custody,
@@ -88,10 +89,13 @@ async def setup(
     *,
     max_dispatch=timedelta(seconds=30),
     registration_view=None,
+    integrity_key=None,
     clock=None,
     sweep_margin=timedelta(seconds=5),
     response_budget_bytes=None,
     policy_body=None,
+    membership=None,
+    repeat_ceiling=timedelta(minutes=5),
 ):
     await _install(db, installation_id=INSTALLATION, active_version=None, policy_body=policy_body)
     for migration in (
@@ -135,17 +139,41 @@ async def setup(
         await records.create_destination(tx, INSTALLATION, TEAM, destination)
 
     return broker_for(
-        db, fence, custody, upstream, max_dispatch=max_dispatch,
-        registration_view=registration_view, clock=clock, sweep_margin=sweep_margin,
+        db,
+        fence,
+        custody,
+        upstream,
+        max_dispatch=max_dispatch,
+        registration_view=registration_view,
+        clock=clock,
+        sweep_margin=sweep_margin,
         response_budget_bytes=response_budget_bytes,
+        integrity_key=integrity_key,
+        membership=membership,
+        repeat_ceiling=repeat_ceiling,
     )
 
 
 def broker_for(
-    db, fence, custody, upstream, *, max_dispatch=timedelta(seconds=30),
-    registration_view=None, clock=None, sweep_margin=timedelta(seconds=5),
+    db,
+    fence,
+    custody,
+    upstream,
+    *,
+    max_dispatch=timedelta(seconds=30),
+    registration_view=None,
+    clock=None,
+    sweep_margin=timedelta(seconds=5),
     response_budget_bytes=None,
+    integrity_key=None,
+    membership=None,
+    repeat_ceiling=timedelta(minutes=5),
 ):
+    async def recorded_member(team_id, *, certificate_id, team_did_key):
+        # No AWID registry here: the recorded requester is current. Removal
+        # is tested through the production root's registry.
+        assert team_id == TEAM
+
     def producer(*, installation_id, generation):
         original = source(installation_id, generation)
         return original if clock is None else HookProducer(original.producer, clock=clock)
@@ -179,6 +207,10 @@ def broker_for(
         derived_max_ttl_s=3600,
         internal_destinations=InternalDestinations.ALLOWED,
         clock=clock or (lambda: NOW),
+        integrity_key=integrity_key,
+        repeat_requests=custody.repeat_requests,
+        membership=membership or recorded_member,
+        repeat_ceiling=repeat_ceiling,
         **(
             {}
             if response_budget_bytes is None
@@ -281,6 +313,18 @@ async def test_fresh_authenticated_submission_sends_once_and_replays_stored_resu
             raise AssertionError("credential appeared in reply or audit")
 
 
+async def test_every_broker_use_event_names_the_secret_ref_the_member_used(db, fence, tmp_path):
+    async with running_upstream(tmp_path) as upstream:
+        service = await setup(db, fence, tmp_path, upstream)
+        reply = await service.submit(secret=SECRET["ref"], submission=submission(upstream))
+        assert reply.body["state"] == "completed"
+
+        events = await envelopes(db)
+
+        assert [e["payload"]["action"] for e in events] == ["admitted", "dispatching", "completed"]
+        assert {e["payload"].get("secret_ref") for e in events} == {SECRET["ref"]}
+
+
 async def test_changed_effect_with_same_request_id_refuses_without_a_second_send(
     db, fence, tmp_path
 ):
@@ -312,6 +356,62 @@ async def test_an_expired_request_id_is_refused_without_a_refusal_event(db, fenc
         assert result.status == 410 and result.body["code"] == "idempotency_expired"
         assert await envelopes(db) == recorded
         assert upstream.paths == ["/bearer/echo"]
+
+
+async def test_a_refusal_without_a_catalogued_code_is_answered_and_not_recorded(
+    db, fence, tmp_path
+):
+    # Authority integrity is checked, and nothing was published: admission
+    # refuses with a code the hook catalogue has no refusal code for.
+    async with running_upstream(tmp_path) as upstream:
+        service = await setup(
+            db, fence, tmp_path, upstream, integrity_key=AuthorityIntegrityKey(b"\x01" * 32)
+        )
+
+        result = await service.submit(secret=SECRET["ref"], submission=submission(upstream))
+
+        assert result.status == 503 and result.body["code"] == "authority_integrity_invalid"
+        assert await envelopes(db) == []
+        assert upstream.paths == []
+
+
+def refusal_lines(caplog, code):
+    return [
+        r.getMessage()
+        for r in caplog.records
+        if r.name.startswith("aweb_secrets") and code in r.getMessage()
+    ]
+
+
+async def test_a_fence_refusal_leaves_one_value_free_log_line(db, fence, tmp_path, caplog):
+    async with running_upstream(tmp_path) as upstream:
+        service = await setup(db, fence, tmp_path, upstream)
+        async with db.transaction() as tx:
+            await fence.admit(tx, _grant_source_grant(INSTALLATION, GENERATION + 1))
+
+        with caplog.at_level("WARNING"):
+            result = await service.submit(secret=SECRET["ref"], submission=submission(upstream))
+
+        assert result.body["code"] == "generation_superseded"
+        [line] = refusal_lines(caplog, "generation_superseded")
+        assert "first-use" not in line and SECRET["ref"] not in line
+        assert await envelopes(db) == []
+
+
+async def test_a_context_refusal_leaves_one_value_free_log_line(db, fence, tmp_path, caplog):
+    async with running_upstream(tmp_path) as upstream:
+        service = await setup(db, fence, tmp_path, upstream)
+        await service.submit(secret=SECRET["ref"], submission=submission(upstream))
+        await db.execute(
+            "UPDATE {{tables.idempotency_keys}} SET expires_at=now()-interval '1 second'"
+        )
+
+        with caplog.at_level("WARNING"):
+            result = await service.submit(secret=SECRET["ref"], submission=submission(upstream))
+
+        assert result.body["code"] == "idempotency_expired"
+        [line] = refusal_lines(caplog, "idempotency_expired")
+        assert "first-use" not in line and SECRET["ref"] not in line
 
 
 async def test_revoked_use_grant_prevents_replay_and_other_principal_cannot_read_receipt(

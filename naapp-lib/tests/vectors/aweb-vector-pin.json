@@ -5,10 +5,13 @@
     "approval-request-v1.json": "c668bcb7be15bdedfe60dfffc7f52913a7889ef6a706767adedf8cc88dba2eec",
     "canonical-json-v1.json": "5ac1ea7ba988ac197c01263af6b0b0a29c1329b8cef9fcc61d4904d836356483",
     "decision-display-v1.json": "b293da1bab4777b15bf86bffad69e801190d3f01d702362eb8f87749ba030b53",
+    "egress-address-v1.json": "464052379636875c060f4fe739fa3724aa4aea91d2103233a8654f6464a27a09",
+    "egress-url-v2.json": "a99a8b411f5d0f69a77a236bac63abad950533e3855172683ef19c6e222741bd",
     "hook-binding-cases-v1.json": "d9b8189423493ce4155bdd0263fb3ca4cc2f77ad3e353584552179dd6acf1458",
     "hook-catalog-v1.json": "b1ad891711c9ef6ffa27394d38e32de3227af5c750778e8324b4c7759a558283",
     "hook-delivery-credential-v2.json": "fc1d7a09afea44ed41e2c99769bef8c9d14b9def59d6eb52267a99b60381af8c",
     "hook-event-envelope-v1.json": "2a171429be95dca868a3963fbcd601d5459b907e5b47e8f740bb126c072ce1e1",
+    "human-role-holding-v1.json": "33d444c0a611ff33d38a18a7ba419806b466d50e3120d0567860c9388f02e924",
     "link-capability-v1.json": "0b16caaba9823f41d8bb16660e3f9877d9d5d6343c1601f56a21855e608ce7f9",
     "link-request-v1.json": "4615a1e0be81b2422146ff8069105586563bf29ef9b88a3c551f133cd66f071d",
     "logs-chain-v1.json": "acc800d9bb05cb8a6e1088a3792cf5d9daab3c4822ea3dfd4af6c5cd7f335d11",
@@ -31,14 +34,9 @@
     "app-grant-status-v1.json",
     "app-request-credential-v1.json",
     "hook-resolution-v1.json",
+    "page-format-v1.json",
+    "secrets-runner-http-v1.json",
     "task-answer-v1.json"
   ],
-  "rev": "2417f3eceb4e1a106a948e299fb8539cb7500197",
-  "unruled": [
-    "egress-address-v1.json",
-    "egress-url-v2.json",
-    "human-role-holding-v1.json",
-    "page-format-v1.json",
-    "secrets-runner-http-v1.json"
-  ]
+  "rev": "14d887f31047953a16704db12e73ad56741d13bd"
 }

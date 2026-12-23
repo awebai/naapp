@@ -18,6 +18,9 @@ graph-rehearsal:
 	test -x "$$NAAPP_AW_BINARY"
 	uv run --no-sync pytest -q -m e2e tests/test_graph_mailbox_rehearsal.py
 
+# Static checks, and the collection-only check that every test module is in
+# exactly one shard of ../../candidate-gate/secrets-shards.json.
 lint:
 	uv run ruff check .
 	uv run mypy src e2e
+	$(MAKE) check-shards

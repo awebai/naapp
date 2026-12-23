@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator
+from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -23,6 +24,7 @@ from aweb_naapp.runtime.event_emit import build_emit_request
 from aweb_naapp_testing import Member
 from aweb_naapp_testing.server import Coordination, coordination_server
 from awid_service.testing import REGISTRY_URL, SERVICE_TOKEN, dns_naming
+from pgdbm import AsyncDatabaseManager
 
 from aweb_tasks.app import create_app
 from aweb_tasks.config import TasksSettings
@@ -144,13 +146,64 @@ async def _until(condition, seconds: float = 15) -> None:
             await asyncio.sleep(0.05)
 
 
-async def test_each_teams_event_reaches_only_its_own_mounted_server(journey: Journey) -> None:
+class _Held:
+    """A table held in SHARE mode on a connection of its own until released:
+    reads and row locks go on, writes to it wait."""
+
+    def __init__(self, db: AsyncDatabaseManager, table: str) -> None:
+        self._db, self._table = db, table
+        self._transaction: Any = None
+        self.pid = 0
+
+    async def __aenter__(self) -> _Held:
+        self._transaction = self._db.transaction()
+        tx = await self._transaction.__aenter__()
+        await tx.execute(f"LOCK TABLE {{{{tables.{self._table}}}}} IN SHARE MODE")
+        self.pid = await tx.fetch_value("SELECT pg_backend_pid()")
+        return self
+
+    async def release(self) -> None:
+        transaction, self._transaction = self._transaction, None
+        if transaction is not None:
+            await transaction.__aexit__(None, None, None)
+
+    async def __aexit__(self, *exc: object) -> None:
+        await self.release()
+
+    async def blocks_a_write(self) -> bool:
+        return bool(await self._db.fetch_value(
+            "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted"
+            " AND $1 = ANY(pg_blocking_pids(pid)))",
+            self.pid,
+        ))
+
+
+@pytest.fixture
+async def held(journey: Journey) -> AsyncIterator[AsyncExitStack]:
+    """Locks a test holds; released before the journey stops, whatever the test's outcome."""
+    async with AsyncExitStack() as stack:
+        yield stack
+
+
+async def test_each_teams_event_reaches_only_its_own_mounted_server(
+    journey: Journey, held: AsyncExitStack
+) -> None:
     server_a, server_b = journey.servers["a"], journey.servers["b"]
     team_a, team_b = journey.teams["a"].team_id, journey.teams["b"].team_id
     record_reads = _team_server_record_reads(server_a)
+    # Team B's event is the last one sent. Its server's store waits, so the
+    # send is in flight; the app's outbox then takes no write, so the drain
+    # records team B's delivery only after server B has stored the event.
+    store_b = await held.enter_async_context(
+        _Held(server_b.server.db.get_manager("aweb"), "app_events")
+    )
 
     await _create_task(journey, journey.teams["a"], "Ours")
     await _create_task(journey, journey.teams["b"], "Theirs")
+
+    await _until(store_b.blocks_a_write)
+    outbox = await held.enter_async_context(_Held(journey.runtime.db(), "outbox_deliveries"))
+    await store_b.release()
 
     async def both_delivered() -> bool:
         return bool(await _stored_events(server_a)) and bool(await _stored_events(server_b))
@@ -163,9 +216,21 @@ async def test_each_teams_event_reaches_only_its_own_mounted_server(journey: Jou
         targets = [seen.request_line.split(" ")[1] for seen in coordination.site.tls.seen]
         assert "/api/v1/events/app" in targets
         assert all(target.startswith("/api/") for target in targets), targets
-    delivered = await journey.runtime.db().fetch_all(
-        "SELECT target_id, state FROM {{tables.outbox_deliveries}}"
-    )
+
+    # A server stores the event before it answers; the drain records the
+    # delivery once the answer is back.
+    await outbox.release()
+
+    async def deliveries() -> list[Any]:
+        return await journey.runtime.db().fetch_all(
+            "SELECT target_id, state FROM {{tables.outbox_deliveries}}"
+        )
+
+    async def both_recorded() -> bool:
+        return [row["state"] for row in await deliveries()] == ["delivered", "delivered"]
+
+    await _until(both_recorded)
+    delivered = await deliveries()
     assert [(row["target_id"], row["state"]) for row in delivered] == [
         ("app-events:team-server", "delivered"),
         ("app-events:team-server", "delivered"),

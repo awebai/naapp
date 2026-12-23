@@ -9,7 +9,7 @@ import hashlib
 
 from aweb_secrets.manifest import MANIFEST_PATH
 
-AWEB_FIXTURE_SHA256 = "a4016cef63a56fb10233580df9ff1e231129404cf8c60c8d103382cf66b9cac5"
+AWEB_FIXTURE_SHA256 = "cae7220f66a6def53c291c648362a35ab754cdf25248e68feb30edadad408c2e"
 
 
 def test_the_template_matches_the_copy_aweb_tests_its_cli_against():

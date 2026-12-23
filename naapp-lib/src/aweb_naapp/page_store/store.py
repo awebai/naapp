@@ -26,7 +26,7 @@ from aweb_naapp.page_store.lifecycle import LifecycleMixin
 from aweb_naapp.page_store.models import Access, RetentionPolicy, Scope, StoreError
 from aweb_naapp.page_store.support import canonical, decoded, identity, validated, widgets
 from aweb_naapp.pages import PAGE_SCHEMA, inline_schema_errors, inline_value_valid
-from aweb_naapp.runtime.db import require_separate_database
+from aweb_naapp.restore_ledger import RestoreGate, require_separate_database
 
 if TYPE_CHECKING:
     from aweb_naapp.runtime.team_auth import Principal
@@ -97,20 +97,23 @@ class PageStore(LifecycleMixin):
         self.lifecycle = lifecycle
         self.lifecycle_authorizer = lifecycle_authorizer
         self.record_validator = record_validator
-        self._ready = False
+        self.restore = RestoreGate()
+        self.restore.register(self._reapply_deletions)
 
     async def start(self) -> None:
         """Reapply erasure fences before serving a restored content database."""
-        self._ready = False
+        self.restore.ready = False
         await self.db.execute(
             "INSERT INTO {{tables.page_store_generation}} VALUES(TRUE,$1) ON CONFLICT(singleton) DO UPDATE SET generation=$1",
             uuid4(),
         )
+        await self.restore.reapply()
+
+    async def _reapply_deletions(self) -> None:
         for row in await self.ledger.fetch_all(
             "SELECT scope, tombstone_rev FROM {{tables.page_deletions}}"
         ):
             await self._purge_content(Scope(*row["scope"]), row["tombstone_rev"])
-        self._ready = True
 
     def _policy(self) -> RetentionPolicy:
         if self.retention is None:
@@ -118,7 +121,7 @@ class PageStore(LifecycleMixin):
         return self.retention
 
     async def _fence(self, scope: Scope) -> None:
-        if not self._ready:
+        if not self.restore.ready:
             raise StoreError("restore_not_ready", 503)
         if await self.ledger.fetch_value(
             "SELECT 1 FROM {{tables.page_deletions}} WHERE scope=$1", scope.key

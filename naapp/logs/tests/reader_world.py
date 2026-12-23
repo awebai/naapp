@@ -26,7 +26,7 @@ from aweb_naapp.runtime.approvals import DeliveryStatus
 from aweb_naapp.runtime.authorization import Grant
 from aweb_naapp.runtime.clock import seconds_to_ns
 from aweb_naapp.runtime.credential_audit import CredentialAudit
-from aweb_naapp.runtime.db import require_separate_database
+from aweb_naapp.restore_ledger import require_separate_database
 from aweb_naapp.runtime.human_member import HumanMemberProof, check_human_member
 from aweb_naapp.runtime.installation import InstallationFence, apply_installation_migrations
 from aweb_naapp.runtime.passkeys import Passkeys, RelyingParty

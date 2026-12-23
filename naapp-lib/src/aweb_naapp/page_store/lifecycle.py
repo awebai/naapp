@@ -293,7 +293,7 @@ class LifecycleMixin:
             ) + timedelta(days=policy["retry_horizon_days"]):
                 raise StoreError("idempotency_expired", 410)
             return receipt["request_receipt"]
-        if not self._ready:
+        if not self.restore.ready:
             raise StoreError("restore_not_ready", 503)
         async with self.db.transaction() as tx:
             row = await tx.fetch_one(

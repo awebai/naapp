@@ -230,19 +230,21 @@ class RestoreLedger:
         await self.seen(tx, max(recorded))
 
     async def _settle(self, recorded: list[int], state: str) -> None:
-        """Mark pending entries confirmed or abandoned. A failure here leaves
-        them pending, for reapply to settle against the content database."""
-        if not recorded:
-            return
+        """After a commit: mark its entries. A failure here leaves them
+        pending, which is safe; reapply settles them by their markers."""
         try:
+            await self._mark(recorded, state)
+        except Exception as exc:
+            _LOG.warning("restore ledger entries left pending: %s", type(exc).__name__)
+
+    async def _mark(self, recorded: list[int], state: str) -> None:
+        if recorded:
             await self.ledger.execute(
                 "UPDATE {{tables.restore_entries}} SET state = $2"
                 " WHERE seq = ANY($1::bigint[]) AND state = 'pending'",
                 recorded,
                 state,
             )
-        except Exception as exc:
-            _LOG.warning("restore ledger entries left pending: %s", type(exc).__name__)
 
     async def seen(self, tx: TransactionManager, seq: int) -> None:
         """Mark ``seq`` applied, in the content transaction that applied it."""
@@ -306,6 +308,10 @@ class RestoreLedger:
             reduce, unconfirmed = self._reducers[row["kind"]]
             if row["state"] == "unconfirmed":
                 reduce = unconfirmed
+            elif row["state"] != "confirmed":
+                # A writer recorded it after the settlement: its commit is in
+                # flight. The next reapply settles it.
+                continue
             async with self.content.transaction() as tx:
                 await reduce(tx, _json(row["key"]), _json(row["record"]))
                 await self.seen(tx, row["seq"])
@@ -341,8 +347,9 @@ class RestoreLedger:
             # database; one that has not seen them all is an older restore.
             live = (seen or 0) >= (latest_confirmed or 0)
             unmarked = [seq for seq in pending if seq not in marked]
-            await self._settle(sorted(marked), "confirmed")
-            await self._settle(unmarked, "abandoned" if live else "unconfirmed")
+            # A failure propagates: reapply raises and the gate stays unready.
+            await self._mark(sorted(marked), "confirmed")
+            await self._mark(unmarked, "abandoned" if live else "unconfirmed")
 
 
 def _json(value: Any) -> Mapping[str, Any]:

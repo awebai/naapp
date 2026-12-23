@@ -7,12 +7,10 @@ name: naapp CI
 # Every step calls a root Makefile target, so any runner can run the same
 # checks: make sync, lint and test PACKAGES=<package>, and the e2e targets.
 #
-# Which packages a pull request tests is decided by scripts/affected_packages.py,
-# never by a path filter: a changed path selects its package and every package
-# that depends on it, and a path inside no package selects them all. A push to
-# main and a manual run test everything. The "naapp CI" job is the single
-# required check: scripts/ci_result.py fails it unless every selected job
-# succeeded.
+# It starts only by hand. A release qualifies by the full check on merak
+# (make release-checks, docs/release.md), not by a run of this workflow. A run
+# tests every package; the "naapp CI" job fails unless every selected job
+# succeeded (scripts/ci_result.py).
 #
 # Folio's document-change and browser-wake acceptance (aweb's
 # scripts/e2e-folio-wakes.sh) is not run here: it tests aweb's server and
@@ -20,21 +18,16 @@ name: naapp CI
 # published Folio image by digest.
 
 on:
-  push:
-    branches: [main]
-  pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
 
-# One run per ref at a time. On a pull request a newer run replaces the running
-# one. On main the running one finishes and the newest push waits behind it,
-# replacing any older waiting run, so main's long jobs complete while several
-# seats push.
+# One run per ref at a time: the running one finishes and the newest waits
+# behind it.
 concurrency:
   group: naapp-ci-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: false
 
 jobs:
   plan:
@@ -51,15 +44,8 @@ jobs:
 
       - name: Select
         id: select
-        env:
-          EVENT: ${{ github.event_name }}
-          BASE: ${{ github.event.pull_request.base.sha }}
         run: |
-          if [ "$EVENT" = pull_request ]; then
-            packages=$(make -s affected BASE="$BASE")
-          else
-            packages=$(python3 scripts/affected_packages.py --all)
-          fi
+          packages=$(python3 scripts/affected_packages.py --all)
           echo "packages=$packages" >> "$GITHUB_OUTPUT"
           echo "Selected: $packages"
 

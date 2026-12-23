@@ -23,8 +23,8 @@ values version.
 A migration released by a tag never changes. Migrations apply forward at
 startup and pgdbm refuses a store whose applied file changed, so every later
 head carries the `.sql` files of the latest `secrets-v`, `logs-v` and
-`aweb-naapp-v` tags unchanged, and a change is a new migration. CI's scripts
-job enforces it (`make check-migrations`, `scripts/check_migrations.py`).
+`aweb-naapp-v` tags unchanged, and a change is a new migration. The full check
+enforces it (`make check-migrations`, `scripts/check_migrations.py`).
 
 The [customer Secrets/Logs/runner procedure](../naapp/secrets/deploy/RELEASE.md)
 uses these same entry points. Neither an image recipe nor these tag mappings
@@ -37,8 +37,8 @@ The Python lanes also accept strict `X.Y.ZrcN` versions, with `N >= 1`:
 the runner's lockstep values package, must equal the tag. The image lanes accept
 final versions only.
 
-RCs are optional: a final needs no prior RC. One fully green CI run qualifies
-the exact tree that is tagged, and that tree is what publishes. Python
+RCs are optional: a final needs no prior RC. The full check green on merak
+qualifies the exact tree that is tagged, and that tree is what publishes. Python
 RCs publish to PyPI. On every image lane only a final published by its own tag
 push moves `latest`. A `workflow_dispatch` of the image workflow publishes an
 existing tag's image again as a recovery (`--recovery`): it publishes and reads
@@ -49,48 +49,70 @@ moves `latest` for a final, with no serialization against workflow runs.
 
 Tags are immutable. Run `git fetch --tags` before either entry point.
 
-## 1. Qualify the commit and tag it
+## 1. Run the full check on merak
 
-Choose the commit and every artifact tag it should publish, then run one
-command (`SOURCE` defaults to `HEAD`):
+A release needs the full check green on merak at the exact commit it tags.
+GitHub runs no tests for a release: it is used only for the publication
+workflows. The full check is one command at the repository root:
 
 ```sh
-make release-candidate SOURCE=<sha> TAGS='secrets-v0.2.0 logs-v0.2.0'
+make release-checks SHA=<commit> DATABASE_URL=<postgresql url>
+```
+
+It runs, for every package, everything `.github/workflows/ci.yml` runs:
+locked syncs, the test browsers and the page renderer's packages, `make lint`
+(with Secrets' shard check), the repository scripts' lint and tests, the
+released-migration check, Library's AATK check, the PyPI release files (built
+twice, identical, each lane installed and imported), `make test` (with the
+browser tests), the page renderer's tests, the Secrets mailbox rehearsal with
+the pinned aw, Library's developer targets, the Folio, Library and Tasks image
+smokes, and the Folio, Library, Secrets and Tasks real-stack journeys. `SHA`
+names the commit for the image smokes, and `DATABASE_URL` the PostgreSQL the
+image smokes and Library's dev server start against. The host needs
+PostgreSQL with `max_prepared_transactions` above 0 (Tasks) and its client of
+the same major version, Redis, Docker, Node 22, the network for the syncs, and
+the release tags (for `check-migrations`).
+
+Dispatch (`aweb-expert-gate-dispatch`) runs it from a packet: the repository,
+the exact commit and that command. Its receipt names the commit, the tree and
+the sha256 of the archive the run tested, and the release packet cites it.
+
+## 2. Tag the qualified commit
+
+Choose every artifact tag the commit should publish, then run one command
+(`SOURCE` defaults to `HEAD`) with the receipt's three fields:
+
+```sh
+make release-candidate SOURCE=<sha> TAGS='secrets-v0.2.0 logs-v0.2.0' \
+  RECEIPT='<commit> <tree> <archive sha256>'
 ```
 
 The commit must be on `origin/main`, every tag must match its manifests at that
-commit, and no tag may already exist. The commit qualifies only through a CI
-run of exactly that commit (`ci.yml`), read with `gh`: a push to `main` or a
-manual run, both of which test every package, completed with every job a
-success, the `naapp CI` check among them. A skipped job is a package the run did
-not test, so it does not qualify. A push run that waited behind a newer push is
-replaced and never runs; qualify that commit with a manual run of it
-(`gh workflow run ci.yml --ref <branch at the commit>`). The command then
-creates the annotated tags locally on that SHA, each naming its run.
+commit, and no tag may already exist. The receipt's commit must be that commit
+and its tree that commit's tree. The command then creates the annotated tags
+locally on that SHA, each citing the receipt.
 
 A tag of a PyPI lane (`aweb-naapp-v`, `aweb-secrets-runner-v`, `secrets-v`)
 also needs `FILES=<directory>`:
 
 ```sh
-make release-candidate SOURCE=<sha> TAGS='secrets-v0.2.0' FILES=~/naapp-release-files
+make release-candidate SOURCE=<sha> TAGS='secrets-v0.2.0' FILES=~/naapp-release-files \
+  RECEIPT='<commit> <tree> <archive sha256>'
 ```
 
-Every CI run's `release-files` job builds the wheel and sdist of every PyPI
-package twice and fails unless both builds are byte for byte the same. It then
-installs each lane's wheels, by path, into a clean environment that imports them,
-and keeps the files with their `SHA256SUMS` as the run's `release-files`
-artifact. The command downloads that artifact from the qualifying run, refuses
-unless the files match its `SHA256SUMS`, and copies exactly the tag's lane files
-(one wheel and one sdist of each of its packages at the tag version) into
-`<directory>/<tag>/`. The annotated tag's message lists each of those files as a
-`sha256sum` line, the lowercase sha256, two spaces and the file's basename, so
+The command builds the release files from a detached checkout of the commit,
+with that commit's `scripts/release_files.py build`, the same build the full
+check runs: the wheel and sdist of every PyPI package twice, refused unless
+both builds are byte for byte the same, each lane's wheels installed by path
+into a clean environment that imports them, and a `SHA256SUMS`. It then
+copies exactly the tag's lane files (one wheel and one sdist of each of its
+packages at the tag version) into `<directory>/<tag>/`. The annotated tag's
+message lists each of those files as a `sha256sum` line, the lowercase sha256,
+two spaces and the file's basename, so
 `git tag -l --format='%(contents)' <tag> | grep -E '^[0-9a-f]{64}  ' | sha256sum -c`
 checks a local copy.
 
-`make release-checks` runs the same checks on one host, for example to
-reproduce a CI failure.
-
-## 2. Publish the tested tags
+## 3. Publish the tested tags
 
 Push the tags explicitly, one command at a time:
 

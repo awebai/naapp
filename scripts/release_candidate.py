@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""Tag a commit of main that a fully green CI run tested, with the requested local tags.
+"""Tag a commit of main that the full check passed on merak, with the requested local tags.
 
-A PyPI tag also locks, in its annotated message, the sha256 of each release file
-that run built, and keeps those files for the tag's GitHub release."""
+The commit qualifies by Dispatch's receipt of that run (docs/release.md): the
+commit, its tree and the sha256 of the archive the run tested, which each tag's
+annotated message cites. A PyPI tag also locks, in its message, the sha256 of
+each release file built from that commit, and keeps those files for the tag's
+GitHub release."""
 
 from __future__ import annotations
 
 import argparse
-import json
 import re
 import shutil
 import subprocess
@@ -64,11 +66,9 @@ def run(
     return completed.stdout.strip() if capture else ""
 
 
-# The workflow whose runs qualify a commit, and its single required check.
-CI_WORKFLOW = "ci.yml"
-RESULT_JOB = "naapp CI"
-# The artifact in which a CI run keeps the PyPI release files it built.
-RELEASE_FILES_ARTIFACT = "release-files"
+# Dispatch's receipt of a full-check run: each field's name and its length in
+# lowercase hex digits.
+RECEIPT_FIELDS = (("commit", 40), ("tree", 40), ("archive sha256", 64))
 
 
 def validate_tags(root: Path, tags: list[str], source: str = "HEAD") -> tuple[str, dict[str, str]]:
@@ -98,70 +98,51 @@ def validate_tags(root: Path, tags: list[str], source: str = "HEAD") -> tuple[st
     return source_sha, versions
 
 
-def ci_runs(root: Path, source_sha: str) -> list[dict]:
-    """Every run of the CI workflow on ``source_sha``, with its jobs, read through gh."""
-    repository = run(root, "gh", "repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner")
-    listed = json.loads(run(
-        root, "gh", "api", f"repos/{repository}/actions/workflows/{CI_WORKFLOW}/runs?head_sha={source_sha}&per_page=100"
-    ))
-    runs = []
-    for item in listed["workflow_runs"]:
-        jobs = json.loads(run(root, "gh", "api", f"repos/{repository}/actions/runs/{item['id']}/jobs?per_page=100"))
-        runs.append({
-            **{key: item[key] for key in
-               ("id", "head_sha", "event", "head_branch", "status", "conclusion", "html_url")},
-            "jobs": [{"name": job["name"], "conclusion": job["conclusion"]} for job in jobs["jobs"]],
-        })
-    return runs
+def receipt_of(root: Path, source_sha: str, fields: list[str]) -> dict[str, str]:
+    """Dispatch's receipt of the full check, as given, if it names ``source_sha`` and its tree."""
+    if len(fields) != len(RECEIPT_FIELDS):
+        raise CandidateRefusal("a receipt is the commit, the tree and the archive sha256 of the full-check run")
+    for (name, length), value in zip(RECEIPT_FIELDS, fields):
+        if not re.fullmatch(f"[0-9a-f]{{{length}}}", value):
+            raise CandidateRefusal(f"the receipt's {name} {value!r} is not {length} lowercase hex digits")
+    commit, tree, archive = fields
+    if commit != source_sha:
+        raise CandidateRefusal(f"the receipt is for {commit}, not {source_sha}")
+    source_tree = run(root, "git", "rev-parse", f"{source_sha}^{{tree}}")
+    if tree != source_tree:
+        raise CandidateRefusal(f"the receipt's tree {tree} is not {source_sha}'s tree {source_tree}")
+    return {"commit": commit, "tree": tree, "archive": archive}
 
 
-def qualifying_run(runs: list[dict], source_sha: str) -> dict:
-    """The run that qualifies ``source_sha``: a completed CI run of exactly that
-    commit, pushed to main or started by hand (both test every package), in which
-    every job succeeded, the required check among them. A skipped job is a
-    package the run did not test, so it does not qualify."""
-    reasons = []
-    for candidate in runs:
-        if candidate["head_sha"] != source_sha:
-            continue
-        label = f"run {candidate['id']}"
-        event, branch = candidate["event"], candidate["head_branch"]
-        if not (event == "push" and branch == "main") and event != "workflow_dispatch":
-            reasons.append(f"{label}: a {event} run on {branch} does not test every package")
-        elif candidate["status"] != "completed" or candidate["conclusion"] != "success":
-            reasons.append(f"{label}: {candidate['status']} {candidate['conclusion'] or ''}".rstrip())
-        elif unsuccessful := [f"{job['name']} {job['conclusion']}" for job in candidate["jobs"]
-                              if job["conclusion"] != "success"]:
-            reasons.append(f"{label}: " + ", ".join(unsuccessful))
-        elif RESULT_JOB not in {job["name"] for job in candidate["jobs"]}:
-            reasons.append(f"{label}: no {RESULT_JOB} job")
-        else:
-            return candidate
-    detail = "".join(f"\n  {reason}" for reason in reasons) or ": no CI run of it"
-    raise CandidateRefusal(f"no CI run qualifies {source_sha}{detail}")
-
-
-def download_release_files(root: Path, run_id: int, directory: Path) -> None:
-    """Download a CI run's release-files artifact into ``directory``."""
-    run(root, "gh", "run", "download", str(run_id), "--name", RELEASE_FILES_ARTIFACT, "--dir", str(directory))
+def build_release_files(root: Path, source_sha: str, directory: Path) -> None:
+    """Build, lock and install-check the release files of ``source_sha`` into ``directory``,
+    with that commit's own scripts/release_files.py in a detached checkout of it."""
+    with tempfile.TemporaryDirectory(prefix="naapp-release-source-") as temporary:
+        checkout = Path(temporary) / "source"
+        run(root, "git", "worktree", "add", "--quiet", "--detach", str(checkout), source_sha, timeout=120)
+        try:
+            run(checkout, sys.executable, str(checkout / "scripts/release_files.py"), "build",
+                "--out", str(directory))
+        finally:
+            run(root, "git", "worktree", "remove", "--force", str(checkout), timeout=120)
 
 
 def lock_release_files(
     root: Path,
     tags: list[str],
-    run_id: int,
+    source_sha: str,
     files: Path,
-    download: Callable[[Path, int, Path], None],
+    build: Callable[[Path, str, Path], None],
 ) -> dict[str, dict[str, str]]:
-    """Copy each PyPI tag's lane files from the run's artifact into ``files/<tag>``; return their sha256s."""
+    """Copy each PyPI tag's lane files, built from ``source_sha``, into ``files/<tag>``; return their sha256s."""
     locked: dict[str, dict[str, str]] = {}
     with tempfile.TemporaryDirectory(prefix="naapp-release-files-") as temporary:
-        downloaded = Path(temporary)
-        download(root, run_id, downloaded)
-        sums = read_sums(downloaded)
+        built = Path(temporary)
+        build(root, source_sha, built)
+        sums = read_sums(built)
         for tag in tags:
             prefix, version = tag_parts(tag)
-            names = lane_files(downloaded, prefix, version)
+            names = lane_files(built, prefix, version)
             locked[tag] = {name: sums[name] for name in names}
         for tag in locked:
             if (files / tag).exists():
@@ -170,35 +151,37 @@ def lock_release_files(
             target = files / tag
             target.mkdir(parents=True)
             for name in lane:
-                shutil.copyfile(downloaded / name, target / name)
+                shutil.copyfile(built / name, target / name)
     return locked
 
 
 def create_candidate(
     root: Path,
     tags: list[str],
+    receipt: list[str],
     source: str = "HEAD",
-    runs: Callable[[Path, str], list[dict]] = ci_runs,
     files: Path | None = None,
-    download: Callable[[Path, int, Path], None] = download_release_files,
+    build: Callable[[Path, str, Path], None] = build_release_files,
 ) -> str:
     run(root, "git", "fetch", "--quiet", "origin", "main", "+refs/tags/*:refs/tags/*")
     source_sha, _versions = validate_tags(root, tags, source)
     pypi_tags = [tag for tag in tags if tag_parts(tag)[0] in PYPI_LANES]
     if pypi_tags and files is None:
         raise CandidateRefusal(
-            f"{', '.join(pypi_tags)} upload the files CI built to PyPI: pass --files <directory> to keep them"
+            f"{', '.join(pypi_tags)} upload their release files to PyPI: pass --files <directory> to keep them"
         )
     on_main = subprocess.run(["git", "merge-base", "--is-ancestor", source_sha, "origin/main"],
                              cwd=root, capture_output=True, check=False)
     if on_main.returncode:
         raise CandidateRefusal(f"{source_sha} is not on origin/main")
-    qualified = qualifying_run(runs(root, source_sha), source_sha)
-    locked = lock_release_files(root, pypi_tags, qualified["id"], files, download) if pypi_tags else {}
+    cited = receipt_of(root, source_sha, receipt)
+    locked = lock_release_files(root, pypi_tags, source_sha, files, build) if pypi_tags else {}
     for tag in tags:
-        message = f"naapp {tag}\n\nCI run {qualified['html_url']} passed every job for {source_sha}."
+        message = (f"naapp {tag}\n\nThe full check (make release-checks) passed on merak for {source_sha}.\n"
+                   f"Dispatch receipt: commit {cited['commit']}, tree {cited['tree']}, "
+                   f"archive sha256 {cited['archive']}.")
         if tag in locked:
-            message += f"\n\nRelease files built by that run:\n{tag_lines(locked[tag])}"
+            message += f"\n\nRelease files built from that commit:\n{tag_lines(locked[tag])}"
         run(root, "git", "tag", "-a", tag, source_sha, "-m", message)
     print(f"candidate PASSED: {source_sha}")
     for tag in tags:
@@ -215,18 +198,20 @@ def create_candidate(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", default="HEAD", help="the commit of main to tag (default HEAD)")
+    parser.add_argument("--receipt", nargs=3, required=True, metavar=("COMMIT", "TREE", "ARCHIVE_SHA256"),
+                        help="Dispatch's receipt of the full check on merak for that commit")
     parser.add_argument("--files", type=Path,
                         help="where to keep each PyPI tag's release files, in <files>/<tag>")
     parser.add_argument("tags", nargs="+")
     arguments = parser.parse_args(argv)
     try:
-        create_candidate(Path.cwd().resolve(), arguments.tags, arguments.source, files=arguments.files)
+        create_candidate(Path.cwd().resolve(), arguments.tags, arguments.receipt, arguments.source,
+                         files=arguments.files)
     except (
         CandidateRefusal,
         OSError,
         KeyError,
         TypeError,
-        json.JSONDecodeError,
         subprocess.TimeoutExpired,
     ) as error:
         print(f"candidate refused: {error}", file=sys.stderr)

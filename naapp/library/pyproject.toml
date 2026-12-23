@@ -17,7 +17,7 @@ classifiers = [
 ]
 dependencies = [
   "aweb-naapp[runtime]",
-  "awid-service>=0.5.22",
+  "awid-service>=0.5.44",
   "bleach>=6.4.0",
   "fastapi>=0.116.1",
   "httpx>=0.28.1",
@@ -48,7 +48,6 @@ packages = ["src/library"]
 # resolve from PyPI; tokenless certificate verification requires awid's status route
 # (AWID >=0.5.22).
 [tool.uv.sources]
-awid-service = { git = "https://github.com/awebai/aweb", rev = "14d887f31047953a16704db12e73ad56741d13bd", subdirectory = "awid" }
 aweb-naapp = { path = "../../naapp-lib", editable = true }
 aweb-naapp-testing = { path = "../../naapp-lib/testing", editable = true }
 

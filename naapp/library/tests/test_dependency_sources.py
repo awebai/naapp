@@ -1,4 +1,4 @@
-"""Library builds and tests against the naapp-lib of the checkout it lives in and the aweb commit its lock pins for awid."""
+"""Library builds and tests against the naapp-lib of the checkout it lives in and the AWID release its lock pins."""
 
 from __future__ import annotations
 
@@ -24,9 +24,8 @@ def test_aweb_naapp_imports_from_this_checkouts_naapp_lib() -> None:
     )
 
 
-def test_awid_is_the_aweb_commit_naapp_lib_pins() -> None:
-    """awid comes from git at the one aweb one-organisation commit every naapp
-    project pins, the same as naapp-lib's lock, so no project mixes awid."""
+def test_awid_is_the_pypi_release_naapp_lib_locks() -> None:
+    """The application and library resolve the same published AWID artifacts."""
     lock = tomllib.loads((_LIBRARY_ROOT / "uv.lock").read_text(encoding="utf-8"))
     lib_lock = tomllib.loads(
         (_REPO_ROOT / "naapp-lib" / "uv.lock").read_text(encoding="utf-8")
@@ -37,16 +36,19 @@ def test_awid_is_the_aweb_commit_naapp_lib_pins() -> None:
         return package
 
     locked = awid(lock)
-    assert set(locked["source"]) == {"git"}
-    assert locked["source"]["git"].startswith("https://github.com/awebai/aweb?subdirectory=awid&rev=")
-    assert locked["source"] == awid(lib_lock)["source"]
+    shared = awid(lib_lock)
+    assert locked["source"] == {"registry": "https://pypi.org/simple"}
+    assert locked["source"] == shared["source"]
+    assert locked["version"] == shared["version"]
+    assert locked["sdist"] == shared["sdist"]
+    assert locked["wheels"] == shared["wheels"]
     assert version("awid-service") == locked["version"]
 
 
-def test_the_lock_fetches_nothing_but_awid_from_git() -> None:
+def test_the_lock_fetches_nothing_from_git() -> None:
     lock = tomllib.loads((_LIBRARY_ROOT / "uv.lock").read_text(encoding="utf-8"))
     from_git = sorted(p["name"] for p in lock["package"] if "git" in p.get("source", {}))
-    assert from_git == ["awid-service"], from_git
+    assert from_git == [], from_git
 
 
 def test_the_source_check_rejects_a_module_from_elsewhere(tmp_path: Path) -> None:

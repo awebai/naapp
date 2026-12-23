@@ -94,8 +94,21 @@ async def test_a_restore_never_reopens_a_closed_change_set(world, closing):
     assert await world.db.fetch_value(state, change["change_id"]) == closing
 
 
+async def _confirm(world, change, tx) -> None:
+    from tests.governance import view
+
+    await world.change_sets.confirm(
+        tx,
+        change["change_id"],
+        operation_id=f"apply-{change['change_id']}",
+        fence=world.fence,
+        admitted=world.admitted,
+        governance_view=view(),
+    )
+
+
 async def test_a_restore_never_reopens_an_applied_change_set(world):
-    from tests.test_change_sets import confirm, decide
+    from tests.test_change_sets import decide
 
     await enrol_owner(world, ALICE, "alice@acme.com")
     sealed = await sealed_value(world)
@@ -103,7 +116,9 @@ async def test_a_restore_never_reopens_an_applied_change_set(world):
     approval_id = await draft(world, change, sealed=[sealed])
     await decide(world, approval_id, "alice@acme.com")
     taken = await backup(world.db, "change_sets")
-    await confirm(world, change)
+    # As the console confirms: in custody's restore transaction.
+    async with world.custody.transaction() as tx:
+        await _confirm(world, change, tx)
 
     await restore(world.db, taken)
     state = "SELECT state FROM {{tables.change_sets}} WHERE change_id = $1"
@@ -137,3 +152,56 @@ async def test_a_restore_never_reopens_a_cancelled_request(root, production_ledg
         await restore_ledger.reapply()
 
     assert await db.fetch_value("SELECT state FROM {{tables.dispatches}}") == "cancelled"
+
+
+async def test_a_confirm_refused_after_it_applied_leaves_the_set_pending(world):
+    """A later step of the confirm's transaction fails (the console session
+    expired, the fence refused): nothing was applied, and a start applies
+    nothing either. naapp-review F1 on #157."""
+    from tests.test_change_sets import decide
+
+    class Refused(Exception):
+        pass
+
+    await enrol_owner(world, ALICE, "alice@acme.com")
+    sealed = await sealed_value(world)
+    change = change_set(drafter=by_member(CAROL), changes=new_secret(sealed))
+    approval_id = await draft(world, change, sealed=[sealed])
+    await decide(world, approval_id, "alice@acme.com")
+    with pytest.raises(Refused):
+        async with world.custody.transaction() as tx:
+            await _confirm(world, change, tx)
+            raise Refused
+
+    await world.restore.reapply()  # the next start
+
+    state = "SELECT state FROM {{tables.change_sets}} WHERE change_id = $1"
+    assert await world.db.fetch_value(state, change["change_id"]) == "pending"
+
+
+async def test_a_cancel_that_loses_to_an_admission_leaves_the_run_admitted(uses):
+    """The member's withdrawal runs in a savepoint and loses when the run is
+    no longer awaiting approval; the admission stands, and a start leaves it
+    standing. naapp-review F2 on #157."""
+    from contextlib import suppress
+
+    from aweb_naapp.dispatch import InvalidTransition
+
+    from aweb_secrets.run_context import original_run
+    from tests.test_run_dispatch_service import setup as run_setup
+
+    context = await run_setup(uses)
+    admitted = await context.service.submit(job=context.job.job_id, submission=context.submission)
+    assert admitted.status == 202 and admitted.body["state"] == "admitted"
+    db = uses.world.db
+    dispatch_id = await db.fetch_value("SELECT dispatch_id FROM {{tables.dispatches}}")
+    async with db.transaction() as tx:
+        original = await original_run(tx, dispatch_id)
+        with suppress(InvalidTransition):
+            async with tx.transaction() as narrowing:
+                await context.service._close_waiting(narrowing, original, "approval_expired")
+    assert await db.fetch_value("SELECT state FROM {{tables.dispatches}}") == "admitted"
+
+    await uses.world.restore.reapply()  # the next start
+
+    assert await db.fetch_value("SELECT state FROM {{tables.dispatches}}") == "admitted"

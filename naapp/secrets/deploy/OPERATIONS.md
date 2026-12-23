@@ -309,7 +309,10 @@ Set both before deploying the new image:
      values. The team deployment's descriptor (aweb
      `deploy/team/descriptors/secrets.md`) names Secrets' values; it gains
      `secrets.maxBackupAgeSeconds` and the ledger file mount with this
-     release, as does its vendored `deploy/team/services/compose.secrets.yaml`.
+     release, as does its Compose service: on aweb one-organisation the
+     vendored `deploy/team/services/compose.secrets.yaml`, which
+     `deploy/team/compose.secrets.yaml` extends; on aweb main,
+     `deploy/team/compose.secrets.yaml` itself.
 
 The first start on the new release migrates the ledger database and finds
 nothing to reapply. Nothing earlier is recorded in it: destroys made before

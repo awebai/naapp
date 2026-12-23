@@ -93,6 +93,7 @@ class RestoreLedger:
         self, content: AsyncDatabaseManager, ledger: AsyncDatabaseManager, *, name: str
     ) -> None:
         self.content, self.ledger, self.name = content, ledger, name
+        self._lock_name = f"aweb_naapp.restore_ledger:{name}"
         self._reducers: dict[str, tuple[Reducer, Reducer]] = {}
         self._pending: dict[int, list[tuple[str, dict[str, Any], dict[str, Any], datetime | None]]] = {}
 
@@ -134,6 +135,7 @@ class RestoreLedger:
         ledger commit, the next start applies the recorded reductions, though
         whatever else the body did is lost with the content transaction."""
         recorded: list[int] = []
+        committing = False
         try:
             async with opened if opened is not None else self.content.transaction() as tx:
                 pending: list[tuple[str, dict[str, Any], dict[str, Any], datetime | None]] = []
@@ -141,12 +143,22 @@ class RestoreLedger:
                 try:
                     yield tx
                     if pending:
+                        # Held until this transaction ends: reapply settles
+                        # pending entries only when no writer is in flight.
+                        await tx.execute(
+                            "SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))",
+                            self._lock_name,
+                        )
                         recorded = await self._record_all(pending)
                         await self._applied(tx, recorded)
                 finally:
                     del self._pending[id(tx)]
+                committing = True
         except BaseException:
-            if recorded:
+            # Abandon only what this transaction failed before its commit. A
+            # commit that raises may still have committed: those entries stay
+            # pending, for reapply to settle by their markers.
+            if recorded and not committing:
                 await self._settle(recorded, "abandoned")
             raise
         if recorded:
@@ -220,6 +232,8 @@ class RestoreLedger:
     async def _settle(self, recorded: list[int], state: str) -> None:
         """Mark pending entries confirmed or abandoned. A failure here leaves
         them pending, for reapply to settle against the content database."""
+        if not recorded:
+            return
         try:
             await self.ledger.execute(
                 "UPDATE {{tables.restore_entries}} SET state = $2"
@@ -278,6 +292,7 @@ class RestoreLedger:
                 f"the {self.name} is older than the content database: restore the ledger"
                 " the content database has seen"
             )
+        await self._settle_pending()
         entries = await self.ledger.fetch_all(
             "SELECT seq, kind, key, record, state FROM {{tables.restore_entries}}"
             " WHERE state <> 'abandoned' ORDER BY seq"
@@ -287,27 +302,47 @@ class RestoreLedger:
             raise RestoreRefused(
                 f"the {self.name} holds reductions with no reducer: {', '.join(sorted(unknown))}"
             )
-        confirmed = [row["seq"] for row in entries if row["state"] == "confirmed"]
-        # Every confirmed entry committed, and was seen, in the live content
-        # database; a database that has not seen them all is an older restore.
-        live = (seen or 0) >= max(confirmed, default=0)
         for row in entries:
             reduce, unconfirmed = self._reducers[row["kind"]]
-            if row["state"] == "pending":
-                if await self.content.fetch_value(
-                    "SELECT 1 FROM {{tables.restore_applied}} WHERE seq = $1", row["seq"]
-                ):
-                    await self._settle([row["seq"]], "confirmed")
-                elif live:
-                    # The process stopped before its content transaction
-                    # committed: the act never happened.
-                    await self._settle([row["seq"]], "abandoned")
-                    continue
-                else:
-                    reduce = unconfirmed
+            if row["state"] == "unconfirmed":
+                reduce = unconfirmed
             async with self.content.transaction() as tx:
                 await reduce(tx, _json(row["key"]), _json(row["record"]))
                 await self.seen(tx, row["seq"])
+
+    async def _settle_pending(self) -> None:
+        """Settle every pending entry, with no writer in flight: confirmed by
+        its marker; with none, abandoned on the live database (the act never
+        committed) or unconfirmed on an older restore."""
+        async with self.content.transaction() as tx:
+            await tx.execute(
+                "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", self._lock_name
+            )
+            pending = [
+                row["seq"]
+                for row in await self.ledger.fetch_all(
+                    "SELECT seq FROM {{tables.restore_entries}} WHERE state = 'pending'"
+                )
+            ]
+            if not pending:
+                return
+            seen = await tx.fetch_value("SELECT seq FROM {{tables.restore_high_water}}")
+            marked = {
+                row["seq"]
+                for row in await tx.fetch_all(
+                    "SELECT seq FROM {{tables.restore_applied}} WHERE seq = ANY($1::bigint[])",
+                    pending,
+                )
+            }
+            latest_confirmed = await self.ledger.fetch_value(
+                "SELECT max(seq) FROM {{tables.restore_entries}} WHERE state = 'confirmed'"
+            )
+            # Every confirmed entry committed, and was seen, in the live content
+            # database; one that has not seen them all is an older restore.
+            live = (seen or 0) >= (latest_confirmed or 0)
+            unmarked = [seq for seq in pending if seq not in marked]
+            await self._settle(sorted(marked), "confirmed")
+            await self._settle(unmarked, "abandoned" if live else "unconfirmed")
 
 
 def _json(value: Any) -> Mapping[str, Any]:

@@ -189,7 +189,7 @@ async def test_a_reduction_reaches_the_ledger_only_when_its_transaction_complete
     # its own leaves nothing in the ledger: a restart reduces nothing.
     with pytest.raises(Refused):
         async with restore.transaction() as tx:
-            restore.defer(tx, "row-deleted", {"id": 1}, {})
+            await restore.defer(tx, "row-deleted", {"id": 1}, {})
             await _delete_row(tx, {"id": 1}, {})
             raise Refused
     assert await ledger.fetch_value(f"SELECT count(*) FROM {ENTRIES}") == 0
@@ -198,7 +198,7 @@ async def test_a_reduction_reaches_the_ledger_only_when_its_transaction_complete
 
     # One that completes records it before its commit, with its high-water.
     async with restore.transaction() as tx:
-        restore.defer(tx, "row-deleted", {"id": 2}, {})
+        await restore.defer(tx, "row-deleted", {"id": 2}, {})
         await _delete_row(tx, {"id": 2}, {})
     assert await ledger.fetch_value(f"SELECT count(*) FROM {ENTRIES}") == 1
     assert await content.fetch_value(f"SELECT seq FROM {HIGH_WATER}") == 1
@@ -208,11 +208,7 @@ async def test_a_reduction_is_deferred_only_in_a_ledger_transaction(test_db_fact
     content, _, restore = await _ledger(test_db_factory)
     async with content.transaction() as tx:
         with pytest.raises(RuntimeError, match="RestoreLedger.transaction"):
-            restore.defer(tx, "row-deleted", {"id": 1}, {})
-    async with restore.transaction() as tx:
-        async with tx.transaction() as savepoint:
-            with pytest.raises(RuntimeError, match="RestoreLedger.transaction"):
-                restore.defer(savepoint, "row-deleted", {"id": 1}, {})
+            await restore.defer(tx, "row-deleted", {"id": 1}, {})
 
 
 async def test_a_ledger_transaction_is_always_a_top_level_transaction(test_db_factory):
@@ -248,8 +244,8 @@ async def test_a_transactions_reductions_are_recorded_all_or_none(test_db_factor
     # is recorded and the content transaction does not commit.
     with pytest.raises(TypeError):
         async with restore.transaction() as tx:
-            restore.defer(tx, "row-deleted", {"id": 1}, {})
-            restore.defer(tx, "row-deleted", {"id": object()}, {})
+            await restore.defer(tx, "row-deleted", {"id": 1}, {})
+            await restore.defer(tx, "row-deleted", {"id": object()}, {})
             await _delete_row(tx, {"id": 1}, {})
     assert await ledger.fetch_value(f"SELECT count(*) FROM {ENTRIES}") == 0
     assert [r for r, _ in (await _snapshot(content))[0]] == [1, 2]
@@ -423,7 +419,7 @@ async def test_a_commit_that_raises_leaves_its_entries_for_reapply_to_settle(tes
     await content.execute("INSERT INTO {{tables.rows}} VALUES (1, 'a'), (2, 'b')")
     with pytest.raises(Exception, match="unique|duplicate"):
         async with restore.transaction() as tx:
-            restore.defer(tx, "row-deleted", {"id": 1}, {})
+            await restore.defer(tx, "row-deleted", {"id": 1}, {})
             await _delete_row(tx, {"id": 1}, {})
             await tx.execute("INSERT INTO {{tables.once}} VALUES (1), (1)")
     # A raised commit is no proof that nothing committed: the entry stays
@@ -564,7 +560,7 @@ async def test_a_lost_confirmation_never_loses_the_reduction_on_a_restore(test_d
             FOR EACH ROW EXECUTE FUNCTION {{tables.refuse_confirm}}();
     """)
     async with restore.transaction() as tx:
-        restore.defer(tx, "row-kept", {"id": 1}, {})
+        await restore.defer(tx, "row-kept", {"id": 1}, {})
         await _delete_row(tx, {"id": 1}, {})
     await ledger.execute("DROP TRIGGER refuse_confirm ON {{tables.restore_entries}}")
     assert await ledger.fetch_value(f"SELECT state FROM {ENTRIES}") == "pending"

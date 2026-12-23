@@ -95,13 +95,13 @@ class Tombstones:
             tx, CHANGE_SET_CLOSED, {"change_id": change_id}, {"state": state, "from_state": from_state}
         )
 
-    def change_set_applied(self, tx: TransactionManager, change_id: str, *, from_state: str) -> None:
+    async def change_set_applied(self, tx: TransactionManager, change_id: str, *, from_state: str) -> None:
         """A change set applied in ``tx``, the confirm's restore transaction:
         deferred, so a confirm refused later in that transaction records nothing."""
         if from_state != "pending":
             raise ValueError(f"a change set is not applied from {from_state}")
         if self._restore is not None:
-            self._restore.defer(
+            await self._restore.defer(
                 tx,
                 CHANGE_SET_APPLIED,
                 {"change_id": change_id},

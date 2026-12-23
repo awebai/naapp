@@ -13,6 +13,7 @@ from aweb_naapp.chrome import COPY_BTN, SiteConfig, page
 from aweb_naapp.manifest import (
     cert_tools,
     example_path,
+    identity_tools,
     is_fully_substituted,
     params_by_loc,
     public_tools,
@@ -51,12 +52,13 @@ VECTOR_URL = (
     "vectors/team-auth-envelope-v2.json"
 )
 
-_SIGNED_HEADERS = (
+_ENVELOPE_HEADERS = (
     "Authorization: DIDKey <did:key> <base64 Ed25519 signature, standard alphabet, no padding>\n"
     "X-AWEB-Timestamp: <RFC3339 UTC, equal to the envelope timestamp field>\n"
-    "X-AWEB-Signed-Payload: <base64url WITHOUT padding of the canonical JSON payload bytes>\n"
-    "X-AWID-Team-Certificate: <standard base64 of the team certificate JSON>"
+    "X-AWEB-Signed-Payload: <base64url WITHOUT padding of the canonical JSON payload bytes>"
 )
+_SIGNED_HEADERS = _ENVELOPE_HEADERS + "\nX-AWID-Team-Certificate: <standard base64 of the team certificate JSON>"
+_IDENTITY_HEADERS = _ENVELOPE_HEADERS + "\nX-AWEB-DID-AW: <the signed did_aw, or empty for a local did:key>"
 
 _COUNT_WORDS = {
     0: "zero", 1: "one", 2: "two", 3: "three", 4: "four", 5: "five",
@@ -109,12 +111,12 @@ def _aw_id_request(origin: str, tool: dict[str, Any]) -> str:
     return cmd
 
 
-def _wire_block(origin: str, tool: dict[str, Any], values: dict[str, str]) -> str:
+def _wire_block(origin: str, tool: dict[str, Any], values: dict[str, str], *, identity: bool = False) -> str:
     if tool.get("auth") == "none":
         return f"curl -s {origin}{example_path(tool, values)}"
     locs = params_by_loc(tool)
     req, opt = tool_params(tool)
-    lines = [f"{tool['method']} {tool['path']}", _SIGNED_HEADERS]
+    lines = [f"{tool['method']} {tool['path']}", _IDENTITY_HEADERS if identity else _SIGNED_HEADERS]
     body = tool.get("body") or {}
     if body.get("mode") == "raw":
         lines.append(f"Content-Type: {body.get('content_type', 'application/octet-stream')}")
@@ -158,26 +160,30 @@ def _params_table(tool: dict[str, Any]) -> str:
           </table>"""
 
 
-def _operation(origin: str, tool: dict[str, Any], verb: str, values: dict[str, str]) -> str:
+def _operation(
+    origin: str, tool: dict[str, Any], verb: str, values: dict[str, str], *, identity: bool = False
+) -> str:
     is_public = tool.get("auth") == "none"
     name = tool["name"]
     auth_tag = (
         '<span class="ref-auth-tag ref-auth-tag--public">public</span>'
         if is_public
-        else '<span class="ref-auth-tag ref-auth-tag--team">team cert</span>'
+        else f'<span class="ref-auth-tag ref-auth-tag--team">{"identity" if identity else "team cert"}</span>'
     )
     scope_tags = "".join(
-        f'<span class="ref-scope-tag">{escape(s)}</span>' for s in tool.get("scopes") or []
+        f'<span class="ref-scope-tag">{escape(s)}</span>' for s in (tool.get("scopes") or []) if not identity
     )
     method_cls = "ref-op-method ref-op-method--write" if tool.get("mutation") else "ref-op-method"
     aw_cmd = escape(_aw_command(tool, verb, examples=values if is_public else None), quote=False)
-    wire = escape(_wire_block(origin, tool, values), quote=False)
+    wire = escape(_wire_block(origin, tool, values, identity=identity), quote=False)
     if is_public:
         runnable = " — copy-paste runnable" if is_fully_substituted(tool, values) else ""
         wire_body = (
             f'<p class="ref-wire-note">Raw HTTP, no auth{runnable}.</p>'
             f'<div class="cmd"><pre>{wire}</pre>{COPY_BTN}</div>'
         )
+    elif identity:
+        wire_body = f'<div class="cmd"><pre>{wire}</pre>{COPY_BTN}</div>'
     else:
         signed = escape(_aw_id_request(origin, tool), quote=False)
         wire_body = (
@@ -247,6 +253,7 @@ def render_reference(
     btn = COPY_BTN
     publics = public_tools(manifest)
     certs = cert_tools(manifest)
+    identities = identity_tools(manifest)
     events = manifest.get("events") or []
     has_public = bool(publics)
 
@@ -260,6 +267,12 @@ def render_reference(
         auth_intro = (
             f"Every operation is team-scoped and authenticated with your AWID team "
             f"certificate. {_AUTH_TAIL}"
+        )
+    if identities:
+        auth_intro = (
+            (f"The {_count_word(len(publics))} public {text.reads_phrase} take no auth. " if has_public else "")
+            + (f"Team operations use your AWID team certificate. {_AUTH_TAIL} " if certs else "")
+            + "Identity operations require the identity-only v2 envelope."
         )
 
     ref_header = """    <div class="wrap ref-page-header">
@@ -283,6 +296,13 @@ def render_reference(
         nav_groups += _nav_group(
             "Authenticated",
             "\n          ".join(f'<a href="#op-{escape(t["name"])}">{escape(t["name"])}</a>' for t in certs),
+        )
+    if identities:
+        nav_groups += _nav_group(
+            "Identity",
+            "\n          ".join(
+                f'<a href="#op-{escape(t["name"])}">{escape(t["name"])}</a>' for t in identities
+            ),
         )
     if events:
         nav_groups += _nav_group(
@@ -313,6 +333,15 @@ def render_reference(
 {team_ops}"""
 
     events_section = _events_section(events, text)
+    identity_section = ""
+    if identities:
+        operations = "\n".join(_operation(raw_origin, tool, verb, values, identity=True) for tool in identities)
+        identity_section = (
+            '<div class="ref-section-label"><h2>Identity operations</h2></div>\n'
+            "<p>Sign the v2 envelope with <code>did_aw</code> in place of <code>team_id</code>. "
+            "Match <code>X-AWEB-DID-AW</code>, or use an empty claim for a local did:key. "
+            "Send no team certificate or grant.</p>\n" + operations
+        )
 
     auth = f"""        <div class="ref-section-label" id="auth"><h2>Authentication</h2></div>
         <p class="ref-op-desc">{auth_intro}</p>
@@ -325,7 +354,10 @@ def render_reference(
         <p class="ref-wire-note">The bytes signed are <strong>canonical JSON</strong>: sorted keys, no insignificant whitespace, UTF-8, no HTML escaping (the awid <code>canonical_json_bytes</code> convention). The signature is over those canonical payload bytes <strong>after</strong> the timestamp is injected — not over the base64url <code>X-AWEB-Signed-Payload</code> header value.</p>
         <p class="ref-wire-note">Reserved fields are <code>aud</code>, <code>body_sha256</code>, <code>method</code>, <code>path</code>, <code>team_id</code>, <code>timestamp</code>, and <code>v</code>; a surface may add custom fields only in addition to these. aw sets <code>aud</code> to this origin (scheme and host), <code>method</code> uppercase, <code>path</code> to the exact escaped request target the server receives (root-mounted <code>/v1/...</code> with query string, no <code>/api</code> prefix), <code>body_sha256</code> to the lowercase hex SHA-256 of the exact body bytes, <code>timestamp</code> equal to <code>X-AWEB-Timestamp</code>, and <code>team_id</code> from the certificate. The server recomputes and verifies all of it within a 300-second replay window.</p>"""
 
-    content = "\n".join(s for s in [public_section, team_section, events_section, auth] if s)
+    if identities and not certs:
+        auth = f'<div class="ref-section-label" id="auth"><h2>Authentication</h2></div><p>{auth_intro}</p>'
+
+    content = "\n".join(s for s in [public_section, team_section, identity_section, events_section, auth] if s)
     layout = f"""    <div class="wrap ref-layout">
 {sidebar}
       <div class="ref-content">

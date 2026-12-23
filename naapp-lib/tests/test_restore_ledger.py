@@ -705,3 +705,20 @@ async def test_reapply_refuses_a_content_database_holding_a_staged_reduction(tes
     )
     with pytest.raises(RestoreRefused, match="staged"):
         await restore.reapply()
+
+
+async def test_a_ledger_transaction_refuses_to_commit_around_a_leftover_staged_row(test_db_factory):
+    """A staged row still visible after the transaction removed its own can
+    only be a committed leftover: the transaction refuses before its commit."""
+    content, ledger, restore = await _ledger(test_db_factory)
+    await content.execute(ROWS)
+    await content.execute("INSERT INTO {{tables.rows}} VALUES (1, 'a')")
+    await content.execute(
+        f"INSERT INTO {STAGED} (kind, key, record) VALUES ('row-deleted', '{{}}', '{{}}')"
+    )
+    with pytest.raises(RestoreRefused, match="outlived"):
+        async with restore.transaction() as tx:
+            await restore.defer(tx, "row-deleted", {"id": 1}, {})
+            await _delete_row(tx, {"id": 1}, {})
+    assert await ledger.fetch_value(f"SELECT count(*) FROM {ENTRIES}") == 0
+    assert await _rows(content) == [1]

@@ -94,7 +94,7 @@ async def pending(w, scope, items, contexts):
 
 async def apply(w, change, *, registration=True):
     registration_view = view() if registration else None
-    async with w.db.transaction() as tx:
+    async with w.change_sets.transaction() as tx:
         return await w.change_sets.confirm(
             tx,
             change["change_id"],

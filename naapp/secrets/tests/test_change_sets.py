@@ -208,6 +208,7 @@ class World:
     credential_audit: CredentialAudit
     devices: dict[str, SoftAuthenticator] = field(default_factory=dict)
     registry: Any = None
+    restore: Any = None
 
 
 async def migrate_change_set_world(db: AsyncDatabaseManager) -> None:
@@ -267,6 +268,7 @@ async def build_world(
     *,
     origin: str = ORIGIN,
     options: dict[str, Any] | None = None,
+    custody_ledger: Any = None,
 ) -> AsyncIterator[World]:
     if options:
         # Reconfigure the factory-owned manager without changing its cleanup.
@@ -305,7 +307,7 @@ async def build_world(
     key = tmp_path / "kek"
     key.write_text(os.urandom(32).hex())
     key.chmod(0o600)
-    custody = Custody(LocalKeyFileProvider(key), db)
+    custody = Custody(LocalKeyFileProvider(key), db, ledger=custody_ledger)
     producer = HookProducer(
         ServerProducer.app(
             origin=ORIGIN,

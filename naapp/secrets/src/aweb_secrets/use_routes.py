@@ -88,7 +88,7 @@ def use_router(
         authorization: Annotated[Authorization, Depends(authorized)],
     ):
         # A request id belongs to one of the caller's uses or runs, or to neither.
-        submission = await _submission(request, authorization)
+        submission = await _submission(request, authorization, standing_guard(request))
         reply = await services.broker().cancel(request_id=request_id, submission=submission)
         if reply is None:
             reply = await services.runs().cancel(request_id=request_id, submission=submission)

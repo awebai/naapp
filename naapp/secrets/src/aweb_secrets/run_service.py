@@ -410,7 +410,7 @@ class RunDispatch:
         view = await self._registration_view(auth.grant.team_id)
         try:
             with self._use_audit.prepared_view(view):
-                async with self._db.transaction() as tx:
+                async with member_write(self._db, submission.standing_guard) as tx:
                     scope = await self._fence.admit(tx, auth.grant)
                     row = await tx.fetch_one(
                         "SELECT dispatch_id FROM {{tables.run_contexts}} WHERE installation_id=$1"

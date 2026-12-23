@@ -533,7 +533,7 @@ class BrokerRequests:
                 if self._use_audit is not None
                 else nullcontext()
             ):
-                async with self._db.transaction() as tx:
+                async with member_write(self._db, submission.standing_guard) as tx:
                     scope = await self._fence.admit(tx, auth.grant)
                     use = await self._own_use(tx, scope, auth.principal, request_id)
                     if use is None:

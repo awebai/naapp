@@ -124,6 +124,24 @@ async def save_form(page, origin):
     }
 
 
+async def test_the_drafting_owner_confirms_on_the_review_page_without_the_link(
+    world, browser, service
+):
+    async with await browser.new_context() as context:
+        page, _, _ = await enrolled_page(world, context, service)
+        await page.goto(service + "/runners/new")
+        await page.get_by_label("Runner name", exact=True).fill("Build runner")
+        await page.get_by_label("Allowed job IDs (comma-separated)", exact=True).fill("deploy")
+        await page.get_by_label("Reason for this change", exact=True).fill("Register a runner")
+        draft = await save_form(page, service)
+        await page.get_by_role("button", name="Confirm with your passkey").click()
+        await expect(page.locator("#form-status")).to_have_attribute("data-state", "applied")
+    state = await world.db.fetch_value(
+        "SELECT state FROM {{tables.change_sets}} WHERE change_id=$1", draft["change_id"]
+    )
+    assert state == "applied"
+
+
 @pytest.mark.parametrize("width", [375, 1440])
 async def test_job_runner_drafts_confirm_through_canonical_writer(
     world, browser, service, width, tmp_path
@@ -201,7 +219,8 @@ async def test_job_runner_drafts_confirm_through_canonical_writer(
         job_draft = await save_form(page, service)
         await page.reload()
         assert await world.db.fetch_value("SELECT count(*) FROM {{tables.current_jobs}}") == 0
-        await expect(page.get_by_role("button", name="Confirm with your passkey")).to_be_disabled()
+        # The drafting owner may confirm in place; the mailed link still works too.
+        await expect(page.get_by_role("button", name="Confirm with your passkey")).to_be_enabled()
         await page.screenshot(path=tmp_path / f"job-pending-review-{width}.png", full_page=True)
         await confirm_from_email(world, page, service, job_draft)
         async with world.db.transaction() as tx:

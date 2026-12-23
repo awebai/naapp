@@ -264,6 +264,17 @@ class PendingApproval:
 
 
 @dataclass(frozen=True)
+class SessionPresentation:
+    """The second way to present a decision: the app has authenticated a
+    current session on its own origin for this approver scope and subject.
+    It locates only the requester's own candidate; the fresh assertion over
+    the frozen request is still the authority, and no link is used."""
+
+    scope: str
+    subject: str
+
+
+@dataclass(frozen=True)
 class LinkedApproval:
     """The approver-facing read behind an approval link; it consumes nothing.
     `request` is None until the approver authenticates, unless the policy lets

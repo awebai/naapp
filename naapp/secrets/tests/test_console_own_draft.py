@@ -1,7 +1,7 @@
 """An owner confirms their own console draft in place (aweb-aejz).
 
 The signed-in owner who drafted a change confirms it on the same page with a
-fresh passkey assertion over the frozen request; no link is mailed for it
+fresh passkey assertion over the frozen request, without the mailed link
 (design-credentials-in-one-organisation.md s.8.2). The authority is the
 assertion bound to the request, never the mailbox. Another owner's session, an
 expired session, or the session cookie without the owner's passkey cannot use
@@ -15,10 +15,6 @@ from tests.human_owner import apply_holder, fixture_principal, holder_credential
 from tests.test_change_sets import SECRET
 from tests.test_production_bootstrap import enrolled_owner
 from tests.test_production_bootstrap import root as root
-
-
-def _mail_to(smtp, contact: str) -> int:
-    return sum(1 for received in smtp.received if received.rcpt_tos == [contact])
 
 
 async def _draft(root, owner) -> str:
@@ -46,11 +42,10 @@ async def _state(root) -> str:
     return await service.runtime.db().fetch_value("SELECT state FROM change_sets")
 
 
-async def test_the_drafting_owner_confirms_in_place_and_no_link_is_mailed(root):
-    _, client, _, _, _, smtp, *_ = root
+async def test_the_drafting_owner_confirms_in_place(root):
+    _, client, *_ = root
     owner = await enrolled_owner(root)
     headers = {"X-CSRF-Token": owner.csrf_token}
-    before = _mail_to(smtp, owner.body["contact"])
 
     path = await _draft(root, owner)
     options = await client.post(path + "/approval-options", json={}, headers=headers)
@@ -65,7 +60,6 @@ async def test_the_drafting_owner_confirms_in_place_and_no_link_is_mailed(root):
 
     assert confirmed.status_code == 200, confirmed.text
     assert await _state(root) == "applied"
-    assert _mail_to(smtp, owner.body["contact"]) == before
 
 
 async def test_the_session_cookie_without_the_owners_passkey_cannot_confirm(root):

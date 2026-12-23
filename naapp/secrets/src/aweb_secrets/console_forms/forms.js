@@ -281,6 +281,7 @@
   if (!confirm) return;
   let frozen;
   let decided = false;
+  let inPlace = false;
   let root;
 
   function fact(name, value) {
@@ -326,7 +327,9 @@
     document.querySelector("#change-summary").hidden = false;
     document.querySelector("#change-summary").dataset.state = projection.state;
     decided = projection.approval_state === "approved" && projection.can_confirm;
-    const pending = projection.approval_state === "pending" && Boolean(token);
+    // Your own draft is confirmed here; another owner's arrives by its mailed link.
+    inPlace = !token && projection.in_place === true;
+    const pending = projection.approval_state === "pending" && (Boolean(token) || inPlace);
     confirm.disabled = projection.state !== "pending" || (!decided && !pending);
     confirm.hidden = projection.state !== "pending";
     confirm.textContent = decided ? "Apply the approved change" : "Confirm with your passkey";
@@ -352,9 +355,9 @@
     status.textContent = decided ? "Applying the approved change…" : "Waiting for your passkey…";
     try {
       if (!decided) {
-        const options = await api.post(root + "/approval-options", {token});
+        const options = await api.post(root + "/approval-options", inPlace ? {} : {token});
         const assertion = await api.assertion(options);
-        await api.post(root + "/approve", {token, assertion});
+        await api.post(root + "/approve", inPlace ? {assertion} : {token, assertion});
         decided = true;
         token = "";
         confirm.textContent = "Apply the approved change";

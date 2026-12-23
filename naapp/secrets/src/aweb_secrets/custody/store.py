@@ -50,6 +50,7 @@ from aweb_secrets.secret import SecretRecord, sealed_shape
 
 from .providers import AwsKmsProvider, LocalKeyFileProvider, RotatingProvider, rewrap
 from .repeat_requests import RepeatRequests, request_context
+from .restore import CustodyLedger
 from .run_pins import RunPins, key_context
 from .sealing import (
     CustodyUnavailable,
@@ -85,8 +86,9 @@ async def apply_custody_migrations(db: AsyncDatabaseManager) -> None:
 class SecretSealer:
     """Seals and stores new versions of a secret's value."""
 
-    def __init__(self, provider: KeyProvider) -> None:
+    def __init__(self, provider: KeyProvider, *, ledger: CustodyLedger | None = None) -> None:
         self._provider = provider
+        self._ledger = ledger
 
     async def ingest(
         self,
@@ -172,6 +174,8 @@ class SecretSealer:
         context = SealContext(
             installation_id=installation_id, team_id=team_id, secret_id=secret_id, version=version
         )
+        if self._ledger is not None:
+            await self._ledger.allocated(tx, context)
         return context
 
     async def _store_validated(
@@ -355,8 +359,12 @@ class Custody:
         db: AsyncDatabaseManager,
         *,
         previous: KeyProvider | None = None,
+        ledger: CustodyLedger | None = None,
     ) -> None:
-        """``previous`` is the key-encryption key a rotation moves away from:
+        """``ledger`` records each allocation and destruction before the
+        content commits (aweb-acyp), so a restore reapplies them.
+
+        ``previous`` is the key-encryption key a rotation moves away from:
         it only opens what it wrapped, until :meth:`rotate` has rewrapped
         every carrier under ``provider``."""
         self._current, self._previous = provider, previous
@@ -364,8 +372,9 @@ class Custody:
             provider = RotatingProvider(provider, previous)
         self._provider = provider
         self._db = db
+        self._ledger = ledger
         self._rotation_complete = False
-        self.sealer = SecretSealer(provider)
+        self.sealer = SecretSealer(provider, ledger=ledger)
         self.opener = SecretOpener(provider, db)
         self.backend_credential_opener = BackendCredentialOpener(provider, db)
         self.backend_credential_preview = BackendCredentialPreview(provider, db)
@@ -783,31 +792,9 @@ class Custody:
         allocator and opaque local version handle survive its destruction;
         no provider write or deletion is performed. The caller prepares the
         complete affected S3/pin union before revision or per-secret effects."""
-        await run_pin_store.discard_secret(
-            tx,
-            installation_id=context.installation_id,
-            team_id=context.team_id,
-            secret_id=context.secret_id,
-            version=context.version,
-            backend_credential=context.secret_id == BACKEND_CREDENTIAL_ID,
-        )
-        await tx.execute(
-            "DELETE FROM {{tables.sealed_versions}}"
-            " WHERE installation_id = $1 AND team_id = $2 AND secret_id = $3 AND version = $4",
-            context.installation_id,
-            context.team_id,
-            context.secret_id,
-            context.version,
-        )
-        await tx.execute(
-            "UPDATE {{tables.onepassword_versions}} SET binding=NULL,"
-            " destroyed_at=COALESCE(destroyed_at,NOW())"
-            " WHERE installation_id=$1 AND team_id=$2 AND secret_id=$3 AND version=$4",
-            context.installation_id,
-            context.team_id,
-            context.secret_id,
-            context.version,
-        )
+        if self._ledger is not None:
+            await self._ledger.destroyed(tx, context)
+        await destroy_rows(tx, context)
 
     async def health(self) -> Health:
         """Probe the provider and refuse incompatible retained ciphertext.
@@ -939,6 +926,36 @@ class Custody:
             carriers.append("broker_repeat_requests")
         return carriers
 
+
+
+async def destroy_rows(tx: TransactionManager, context: SealContext) -> None:
+    """Delete one version's custody rows: its pins, its sealed value, and a
+    reference's binding. Applied again, it changes nothing."""
+    await run_pin_store.discard_secret(
+        tx,
+        installation_id=context.installation_id,
+        team_id=context.team_id,
+        secret_id=context.secret_id,
+        version=context.version,
+        backend_credential=context.secret_id == BACKEND_CREDENTIAL_ID,
+    )
+    await tx.execute(
+        "DELETE FROM {{tables.sealed_versions}}"
+        " WHERE installation_id = $1 AND team_id = $2 AND secret_id = $3 AND version = $4",
+        context.installation_id,
+        context.team_id,
+        context.secret_id,
+        context.version,
+    )
+    await tx.execute(
+        "UPDATE {{tables.onepassword_versions}} SET binding=NULL,"
+        " destroyed_at=COALESCE(destroyed_at,NOW())"
+        " WHERE installation_id=$1 AND team_id=$2 AND secret_id=$3 AND version=$4",
+        context.installation_id,
+        context.team_id,
+        context.secret_id,
+        context.version,
+    )
 
 def _sealed_context(row: Any) -> SealContext:
     return SealContext(row["installation_id"], row["team_id"], row["secret_id"], row["version"])

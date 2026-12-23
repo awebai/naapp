@@ -12,8 +12,8 @@ from __future__ import annotations
 from datetime import timedelta
 
 import pytest
-
 from aweb_naapp.restore_ledger import RestoreGate, RestoreLedger
+
 from aweb_secrets.custody import Custody, CustodyUnavailable, SealContext
 from aweb_secrets.custody.restore import CustodyLedger
 from tests.custody.conftest import initial_record, value_bytes

@@ -32,20 +32,28 @@ class CustodyLedger:
         if max_backup_age <= timedelta(0):
             raise ValueError("max_backup_age must be positive")
         self.restore, self._age = restore, max_backup_age
-        restore.reducer(ALLOCATED, _raise_allocation)
-        restore.reducer(DESTROYED, _destroy)
+        # Raising a counter replaces nothing: a pure reduction.
+        restore.reducer(ALLOCATED, _raise_allocation, unconfirmed=_raise_allocation)
+        # A destroy may have been half of a replacement whose content was lost:
+        # unconfirmed, it keeps a version that is still the active one.
+        restore.reducer(DESTROYED, _destroy, unconfirmed=_destroy_unless_active)
 
     async def allocated(self, tx: TransactionManager, context: SealContext) -> None:
-        await self._record(tx, ALLOCATED, _key(context))
-
-    async def destroyed(self, tx: TransactionManager, context: SealContext) -> None:
-        await self._record(tx, DESTROYED, _key(context))
-
-    async def _record(self, tx: TransactionManager, kind: str, key: Mapping[str, Any]) -> None:
+        """Record at once: a rolled-back allocation only skips a number."""
         seq = await self.restore.record(
-            kind, key, {}, recoverable_until=datetime.now(UTC) + self._age
+            ALLOCATED, _key(context), {}, recoverable_until=self._horizon()
         )
         await self.restore.seen(tx, seq)
+
+    def destroyed(self, tx: TransactionManager, context: SealContext) -> None:
+        """Defer to the end of the flow's restore transaction: a destroy in an
+        act refused later in the same transaction reaches no ledger."""
+        self.restore.defer(
+            tx, DESTROYED, _key(context), {}, recoverable_until=self._horizon()
+        )
+
+    def _horizon(self) -> datetime:
+        return datetime.now(UTC) + self._age
 
 
 def _key(context: SealContext) -> dict[str, Any]:
@@ -82,4 +90,32 @@ async def _destroy(
 ) -> None:
     from .store import destroy_rows
 
+    await destroy_rows(tx, _context(key))
+
+
+async def _destroy_unless_active(
+    tx: TransactionManager, key: Mapping[str, Any], record: Mapping[str, Any]
+) -> None:
+    """Destroy, unless the version is still the active one of its secret, or
+    of the installation's backend credential: then the act that would have
+    replaced it never committed, and destroying it would lose a live value."""
+    from .store import BACKEND_CREDENTIAL_ID, destroy_rows
+
+    if key["secret_id"] == BACKEND_CREDENTIAL_ID:
+        active = await tx.fetch_value(
+            "SELECT active_version FROM {{tables.onepassword_credentials}}"
+            " WHERE installation_id = $1 AND team_id = $2",
+            key["installation_id"],
+            key["team_id"],
+        )
+    else:
+        active = await tx.fetch_value(
+            "SELECT active_version FROM {{tables.secrets}}"
+            " WHERE installation_id = $1 AND team_id = $2 AND secret_id = $3",
+            key["installation_id"],
+            key["team_id"],
+            key["secret_id"],
+        )
+    if active == key["version"]:
+        return
     await destroy_rows(tx, _context(key))

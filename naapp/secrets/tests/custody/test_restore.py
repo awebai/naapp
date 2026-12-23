@@ -9,7 +9,10 @@ reduces them again before anything is served.
 
 from __future__ import annotations
 
+import asyncio
+import sys
 from datetime import timedelta
+from pathlib import Path
 
 import pytest
 from aweb_naapp.restore_ledger import RestoreGate, RestoreLedger
@@ -21,7 +24,7 @@ from tests.custody.conftest import initial_record, value_bytes
 INSTALLATION = "installation-1"
 TEAM = "team-1"
 SECRET = "sec_restore01"
-TABLES = ("custody_secrets", "sealed_versions", "restore_high_water")
+TABLES = ("custody_secrets", "sealed_versions", "restore_high_water", "restore_applied")
 
 
 @pytest.fixture
@@ -71,7 +74,7 @@ async def test_a_restore_never_serves_a_destroyed_version_or_reuses_its_number(
     first = await _ingest(custody, db, b"first")
     backup = await _backup(db)
     second = await _ingest(custody, db, canary)
-    async with db.transaction() as tx:
+    async with custody.transaction() as tx:
         await custody.destroy(tx, SealContext(INSTALLATION, TEAM, SECRET, first))
 
     await _restore(db, backup)
@@ -84,3 +87,89 @@ async def test_a_restore_never_serves_a_destroyed_version_or_reuses_its_number(
         await custody.opener.open(SealContext(INSTALLATION, TEAM, SECRET, first))
     # The version the lost timeline allocated after the backup is never issued again.
     assert await _ingest(custody, db, b"third") == second + 1
+
+
+async def test_a_secret_created_after_the_backup_is_never_reissued(db, provider, ledger):
+    custody = Custody(provider, db, ledger=ledger)
+    backup = await _backup(db)
+    await _ingest(custody, db, b"created after the backup")
+
+    await _restore(db, backup)
+    await ledger.restore.reapply()
+
+    # Its counter survives without a shape: the id takes no new initial record,
+    # and nothing opens under it.
+    with pytest.raises(CustodyUnavailable):
+        await _ingest(custody, db, b"again")
+    with pytest.raises(CustodyUnavailable):
+        await custody.opener.open(SealContext(INSTALLATION, TEAM, SECRET, 1))
+
+
+# The process dies between the ledger commit and the content commit of a
+# replacement: SIGKILL while a deferred trigger holds its content commit open,
+# then its content backend is terminated, so the transaction aborts.
+HOLD_COMMIT = """
+CREATE TABLE {{tables.release_commit}} (released BOOLEAN PRIMARY KEY);
+CREATE FUNCTION {{tables.hold_commit}}() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    LOOP
+        EXIT WHEN EXISTS (SELECT 1 FROM {{tables.release_commit}});
+        PERFORM pg_sleep(0.05);
+    END LOOP;
+    RETURN NULL;
+END $$;
+CREATE CONSTRAINT TRIGGER hold_commit AFTER UPDATE ON {{tables.secrets}}
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION {{tables.hold_commit}}();
+"""
+
+
+async def _until(condition, seconds: float = 20) -> None:
+    async with asyncio.timeout(seconds):
+        while not await condition():
+            await asyncio.sleep(0.05)
+
+
+async def test_a_crash_mid_replacement_keeps_the_value_that_was_live(
+    db, provider, ledger, kek_file
+):
+    from aweb_secrets import records
+
+    custody = Custody(provider, db, ledger=ledger)
+    async with custody.transaction() as tx:
+        await records.create_secret(tx, INSTALLATION, TEAM, initial_record(SECRET))
+    old = await _ingest(custody, db, b"live")
+    async with db.transaction() as tx:
+        await records.set_active_version(tx, INSTALLATION, TEAM, SECRET, old)
+    await db.execute(HOLD_COMMIT)
+    actor = await asyncio.create_subprocess_exec(
+        sys.executable, "-P", str(Path(__file__).with_name("restore_crash_actor.py")),
+        db.config.get_dsn(), ledger.restore.ledger.config.get_dsn(), db.config.schema_name,
+        str(kek_file), INSTALLATION, TEAM, SECRET,
+    )
+
+    async def held() -> bool:
+        return bool(await db.fetch_value(
+            "SELECT count(*) FROM pg_stat_activity"
+            " WHERE application_name = 'custody-crash-actor' AND wait_event = 'PgSleep'"
+        ))
+
+    try:
+        await _until(held)
+    finally:
+        actor.kill()
+        await actor.wait()
+    await db.execute(
+        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity"
+        " WHERE application_name = 'custody-crash-actor'"
+    )
+
+    async def gone() -> bool:
+        return not await db.fetch_value(
+            "SELECT count(*) FROM pg_stat_activity WHERE application_name = 'custody-crash-actor'"
+        )
+
+    await _until(gone)
+
+    await ledger.restore.reapply()  # the next start
+
+    assert (await custody.opener.open(SealContext(INSTALLATION, TEAM, SECRET, old))).reveal()

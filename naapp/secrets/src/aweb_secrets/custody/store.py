@@ -35,6 +35,7 @@ import json
 import logging
 import uuid
 from collections.abc import Mapping
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -793,8 +794,16 @@ class Custody:
         no provider write or deletion is performed. The caller prepares the
         complete affected S3/pin union before revision or per-secret effects."""
         if self._ledger is not None:
-            await self._ledger.destroyed(tx, context)
+            self._ledger.destroyed(tx, context)
         await destroy_rows(tx, context)
+
+    def transaction(self) -> AbstractAsyncContextManager[TransactionManager]:
+        """The transaction a flow that may destroy custody material opens
+        outermost: the restore ledger's, which records the flow's destroys
+        only if it completes."""
+        if self._ledger is None:
+            return self._db.transaction()
+        return self._ledger.restore.transaction()
 
     async def health(self) -> Health:
         """Probe the provider and refuse incompatible retained ciphertext.

@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping, Sequence
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -872,6 +873,12 @@ class ChangeSets:
         if int(drafted) >= self._draft_limit.count:
             raise ChangeRefused("too many change sets drafted recently", code="draft_rate_limited")
 
+    def transaction(self) -> AbstractAsyncContextManager[TransactionManager]:
+        """The transaction a confirmation runs in, opened by the flow's
+        outermost caller: custody's, so the flow's destroys reach the restore
+        ledger only if the confirmation completes."""
+        return self._custody.transaction()
+
     async def confirm(
         self,
         tx: TransactionManager,
@@ -1557,7 +1564,7 @@ class ChangeSets:
         )
         expired = 0
         for change in due:
-            async with self._db.transaction() as tx:
+            async with self._custody.transaction() as tx:
                 await self._approvals.lock_many(tx, [change["approval_id"]])
                 row = await tx.fetch_one(
                     "SELECT * FROM {{tables.change_sets}}"

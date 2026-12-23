@@ -454,7 +454,7 @@ class ConsoleChanges:
         admitted = await self._installation(current, installation_id)
         # The shared resolver may do network I/O. Fetch before authority locks.
         view = await self.registrations.view(admitted.team_id, "post-governance-hook")
-        async with self.console.db.transaction() as tx:
+        async with self.changes.transaction() as tx:
             await self._owner(tx, current, admitted)
             row = await self._row(tx, admitted, change_id)
             if row["confirm_in_aw"] and not isinstance(current, KeyBoundConsoleSession):

@@ -62,7 +62,7 @@ class BackendReconciler:
         old = observation.binding.context
         if (old.installation_id, old.team_id) != (admitted.installation_id, admitted.team_id):
             raise CustodyUnavailable("backend observation scope differs")
-        async with self._db.transaction() as tx:
+        async with self._custody.transaction() as tx:
             await self._fence.check(tx, admitted)
             await self._containment.prepare_replacements(
                 tx,

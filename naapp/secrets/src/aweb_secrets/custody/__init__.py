@@ -2,7 +2,7 @@
 
 from aweb_naapp.key_file import KeyFileError
 
-from .providers import AwsKmsProvider, LocalKeyFileProvider
+from .providers import AwsKmsProvider, LocalKeyFileProvider, rewrap
 from .sealing import (
     CustodyUnavailable,
     DataKey,
@@ -49,6 +49,7 @@ __all__ = [
     "SecretOpener",
     "SecretSealer",
     "apply_custody_migrations",
+    "rewrap",
     "seal",
     "seal_canary",
     "unseal",

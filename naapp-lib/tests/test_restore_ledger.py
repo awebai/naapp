@@ -592,3 +592,120 @@ async def test_the_recovery_pass_confirms_a_committed_entry_while_serving(test_d
 
     assert [r["state"] for r in await ledger.fetch_all(states)] == ["confirmed", "pending"]
     assert [r for r, _ in (await _snapshot(content))[0]] == [2]
+
+
+# --- Deferral from a savepoint (aweb-acyp 5b-0) ------------------------------
+#
+# A deferred reduction is staged in the content database, in the act's own
+# transaction or savepoint, so a savepoint that rolls back takes its deferral
+# with it. Only the top-level ledger transaction moves what survives to the
+# ledger, before its commit.
+
+STAGED = "{{tables.restore_deferred}}"
+
+
+async def _rows(content) -> list[int]:
+    return [r for r, _ in (await _snapshot(content))[0]]
+
+
+async def test_a_deferral_in_a_released_savepoint_is_recorded(test_db_factory):
+    content, ledger, restore = await _ledger(test_db_factory)
+    await content.execute(ROWS)
+    await content.execute("INSERT INTO {{tables.rows}} VALUES (1, 'a')")
+    async with restore.transaction() as tx:
+        async with tx.transaction() as savepoint:
+            await restore.defer(savepoint, "row-deleted", {"id": 1}, {})
+            await _delete_row(savepoint, {"id": 1}, {})
+    assert await ledger.fetch_value(f"SELECT count(*) FROM {ENTRIES} WHERE state = 'confirmed'") == 1
+    assert await content.fetch_value(f"SELECT count(*) FROM {STAGED}") == 0
+
+
+async def test_a_deferral_in_a_rolled_back_savepoint_is_not_recorded(test_db_factory):
+    content, ledger, restore = await _ledger(test_db_factory)
+    await content.execute(ROWS)
+    await content.execute("INSERT INTO {{tables.rows}} VALUES (1, 'a')")
+
+    class Refused(Exception):
+        pass
+
+    async with restore.transaction() as tx:
+        with pytest.raises(Refused):
+            async with tx.transaction() as savepoint:
+                await restore.defer(savepoint, "row-deleted", {"id": 1}, {})
+                await _delete_row(savepoint, {"id": 1}, {})
+                raise Refused
+    assert await ledger.fetch_value(f"SELECT count(*) FROM {ENTRIES}") == 0
+    await restore.reapply()
+    assert await _rows(content) == [1]
+
+
+async def test_a_rolled_back_act_retried_in_the_same_transaction_records_once(test_db_factory):
+    content, ledger, restore = await _ledger(test_db_factory)
+    await content.execute(ROWS)
+    await content.execute("INSERT INTO {{tables.rows}} VALUES (1, 'a')")
+
+    class Refused(Exception):
+        pass
+
+    async with restore.transaction() as tx:
+        with pytest.raises(Refused):
+            async with tx.transaction() as attempt:
+                await restore.defer(attempt, "row-deleted", {"id": 1}, {})
+                raise Refused
+        async with tx.transaction() as attempt:
+            await restore.defer(attempt, "row-deleted", {"id": 1}, {})
+            await _delete_row(attempt, {"id": 1}, {})
+    assert await ledger.fetch_value(f"SELECT count(*) FROM {ENTRIES}") == 1
+
+
+async def test_a_raw_savepoint_rollback_leaves_nothing(test_db_factory):
+    """The approvals store's pattern without pgdbm's context manager."""
+    content, ledger, restore = await _ledger(test_db_factory)
+    async with restore.transaction() as tx:
+        await tx.connection.execute("SAVEPOINT attempt")
+        await restore.defer(tx, "row-deleted", {"id": 1}, {})
+        await tx.connection.execute("ROLLBACK TO SAVEPOINT attempt")
+    assert await ledger.fetch_value(f"SELECT count(*) FROM {ENTRIES}") == 0
+
+
+async def test_a_deferral_through_another_managers_view_of_the_connection(test_db_factory):
+    """A component may re-wrap the connection with its own manager and schema:
+    the staged row still lands in the ledger's content schema."""
+    from pgdbm.core import TransactionManager
+
+    content, ledger, restore = await _ledger(test_db_factory)
+    other = AsyncDatabaseManager(
+        DatabaseConfig(connection_string=content.config.get_dsn(), schema="other_schema")
+    )
+    await other.connect()
+    try:
+        async with restore.transaction() as tx:
+            await restore.defer(
+                TransactionManager(tx.connection, other), "row-deleted", {"id": 1}, {}
+            )
+    finally:
+        await other.disconnect()
+    assert await ledger.fetch_value(f"SELECT count(*) FROM {ENTRIES}") == 1
+
+
+async def test_a_deferral_after_the_body_is_refused(test_db_factory):
+    content, ledger, restore = await _ledger(test_db_factory)
+    held = []
+    async with restore.transaction() as tx:
+        held.append(tx)
+    with pytest.raises(RuntimeError, match="RestoreLedger.transaction"):
+        await restore.defer(held[0], "row-deleted", {"id": 1}, {})
+    async with content.transaction() as plain:
+        with pytest.raises(RuntimeError, match="RestoreLedger.transaction"):
+            await restore.defer(plain, "row-deleted", {"id": 1}, {})
+
+
+async def test_reapply_refuses_a_content_database_holding_a_staged_reduction(test_db_factory):
+    """A committed content database never holds one; a database that does is
+    not a backup of a committed state."""
+    content, _, restore = await _ledger(test_db_factory)
+    await content.execute(
+        f"INSERT INTO {STAGED} (kind, key, record) VALUES ('row-deleted', '{{}}', '{{}}')"
+    )
+    with pytest.raises(RestoreRefused, match="staged"):
+        await restore.reapply()

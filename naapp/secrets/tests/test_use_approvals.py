@@ -127,7 +127,7 @@ async def designate(uses: Uses, ref: str, contact: str, *, principal: str | None
         base_revision=await config_revision(w.db, INSTALLATION_ID, team_id=TEAM),
     )
     await decide(w, await draft(w, change), "alice@acme.com")
-    async with w.db.transaction() as tx:
+    async with w.change_sets.transaction() as tx:
         confirmation = await w.change_sets.confirm(
             tx,
             change["change_id"],

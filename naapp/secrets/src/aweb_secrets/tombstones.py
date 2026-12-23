@@ -9,10 +9,19 @@ same marker again. A reducer only reduces: it changes a row only from a state
 the act moved it out of, so it never adds authority and never undoes a later
 act.
 
-Every kind here is a pure reduction (section 10): it replaces nothing, so its
-unconfirmed reducer is the reducer itself. If the act's content transaction
-fails after the record, the next start completes the act; it only ever takes
-away what the act took away.
+Two ways to record, by what a failed act may leave behind:
+
+- **Recorded at once, with its from-state** (:meth:`RestoreLedger.record`): a
+  reduction the act verified under lock. The entry carries the state the act
+  moved the row from, and the reducer moves a row only from that state, so it
+  can do no more than the act did. If the act's transaction fails after the
+  record, the next start completes the act on a row still in that state, and
+  changes nothing on a row that moved on. These kinds replace nothing, so the
+  unconfirmed reducer is the reducer.
+- **Deferred** (:meth:`RestoreLedger.defer`, in the act's restore
+  transaction): a closing that claims an effect, such as a change set
+  applied. It reaches the ledger only if the transaction's body completes, is
+  confirmed by its commit or its marker, and, unconfirmed, changes nothing.
 """
 
 from __future__ import annotations
@@ -27,13 +36,14 @@ from pgdbm.core import TransactionManager
 
 GRANT_REVOKED = "secrets-grant-revoked"
 CHANGE_SET_CLOSED = "secrets-change-set-closed"
+CHANGE_SET_APPLIED = "secrets-change-set-applied"
 DISPATCH_CLOSED = "secrets-dispatch-closed"
 
-# The states a change set closes into, and a never-sent dispatch.
-CHANGE_SET_CLOSINGS = frozenset({"applied", "cancelled", "expired"})
+# The states a change set is withdrawn into, and a never-sent dispatch closes into.
+CHANGE_SET_CLOSINGS = frozenset({"cancelled", "expired"})
 DISPATCH_CLOSINGS = frozenset({"approval_denied", "approval_expired", "cancelled"})
-# A dispatch a closing can still move: never sent.
-_UNSENT = ("received", "awaiting_approval", "admitted")
+# The states a dispatch closing moves a row from: never sent.
+DISPATCH_OPEN = frozenset({"awaiting_approval", "admitted", "not_sent"})
 
 
 class Tombstones:
@@ -51,6 +61,9 @@ class Tombstones:
             (DISPATCH_CLOSED, _close_dispatch),
         ):
             restore.reducer(kind, reduce, unconfirmed=reduce)
+        # Unconfirmed, the confirm may never have committed: the set stays
+        # pending, to be confirmed again or to expire.
+        restore.reducer(CHANGE_SET_APPLIED, _close_change_set, unconfirmed=_unchanged)
 
     @classmethod
     def recording_nothing(cls) -> Tombstones:
@@ -59,19 +72,57 @@ class Tombstones:
         return tombstones
 
     async def grant_revoked(
-        self, tx: TransactionManager, installation_id: str, grant_id: str
+        self, tx: TransactionManager, installation_id: str, grant_id: str, *, from_state: str
     ) -> None:
-        await self._record(tx, GRANT_REVOKED, {"installation_id": installation_id, "grant_id": grant_id}, {})
+        """A grant revoked while active (``revoked_at`` NULL, under the act's lock)."""
+        if from_state != "active":
+            raise ValueError("a grant is revoked only from active")
+        await self._record(
+            tx,
+            GRANT_REVOKED,
+            {"installation_id": installation_id, "grant_id": grant_id},
+            {"from_state": from_state},
+        )
 
-    async def change_set_closed(self, tx: TransactionManager, change_id: str, state: str) -> None:
-        if state not in CHANGE_SET_CLOSINGS:
-            raise ValueError(f"{state} does not close a change set")
-        await self._record(tx, CHANGE_SET_CLOSED, {"change_id": change_id}, {"state": state})
+    async def change_set_closed(
+        self, tx: TransactionManager, change_id: str, state: str, *, from_state: str
+    ) -> None:
+        """A change set withdrawn (cancelled or expired) from ``from_state``,
+        which the act checked under FOR UPDATE."""
+        if state not in CHANGE_SET_CLOSINGS or from_state != "pending":
+            raise ValueError(f"a change set is not withdrawn from {from_state} to {state}")
+        await self._record(
+            tx, CHANGE_SET_CLOSED, {"change_id": change_id}, {"state": state, "from_state": from_state}
+        )
 
-    async def dispatch_closed(self, tx: TransactionManager, dispatch_id: UUID, state: str) -> None:
-        if state not in DISPATCH_CLOSINGS:
-            raise ValueError(f"{state} does not close a dispatch")
-        await self._record(tx, DISPATCH_CLOSED, {"dispatch_id": str(dispatch_id)}, {"state": state})
+    def change_set_applied(self, tx: TransactionManager, change_id: str, *, from_state: str) -> None:
+        """A change set applied in ``tx``, the confirm's restore transaction:
+        deferred, so a confirm refused later in that transaction records nothing."""
+        if from_state != "pending":
+            raise ValueError(f"a change set is not applied from {from_state}")
+        if self._restore is not None:
+            self._restore.defer(
+                tx,
+                CHANGE_SET_APPLIED,
+                {"change_id": change_id},
+                {"state": "applied", "from_state": from_state},
+                recoverable_until=self._horizon(),
+            )
+
+    async def dispatch_closed(
+        self, tx: TransactionManager, dispatch_id: UUID, state: str, *, from_state: str
+    ) -> None:
+        """A never-sent dispatch closed from ``from_state``. A closing that then
+        loses its transition (a concurrent admission won) leaves an entry that
+        cannot apply: the row is no longer in ``from_state``."""
+        if state not in DISPATCH_CLOSINGS or from_state not in DISPATCH_OPEN:
+            raise ValueError(f"a dispatch is not closed from {from_state} to {state}")
+        await self._record(
+            tx,
+            DISPATCH_CLOSED,
+            {"dispatch_id": str(dispatch_id)},
+            {"state": state, "from_state": from_state},
+        )
 
     async def _record(
         self,
@@ -83,15 +134,18 @@ class Tombstones:
         """Commit at once, before ``tx`` commits; mark it seen in ``tx``."""
         if self._restore is None:
             return
-        seq = await self._restore.record(
-            kind, key, record, recoverable_until=datetime.now(UTC) + self._age
-        )
+        seq = await self._restore.record(kind, key, record, recoverable_until=self._horizon())
         await self._restore.seen(tx, seq)
+
+    def _horizon(self) -> datetime:
+        return datetime.now(UTC) + self._age
 
 
 async def _revoke_grant(
     tx: TransactionManager, key: Mapping[str, Any], record: Mapping[str, Any]
 ) -> None:
+    if record["from_state"] != "active":
+        return
     await tx.execute(
         "UPDATE {{tables.grants}} SET revoked_at = NOW()"
         " WHERE installation_id = $1 AND grant_id = $2 AND revoked_at IS NULL",
@@ -105,10 +159,17 @@ async def _close_change_set(
 ) -> None:
     await tx.execute(
         "UPDATE {{tables.change_sets}} SET state = $2, closed_at = NOW()"
-        " WHERE change_id = $1 AND state = 'pending'",
+        " WHERE change_id = $1 AND state = $3",
         key["change_id"],
         record["state"],
+        record["from_state"],
     )
+
+
+async def _unchanged(
+    tx: TransactionManager, key: Mapping[str, Any], record: Mapping[str, Any]
+) -> None:
+    return None
 
 
 async def _close_dispatch(
@@ -116,8 +177,8 @@ async def _close_dispatch(
 ) -> None:
     await tx.execute(
         "UPDATE {{tables.dispatches}} SET state = $2, updated_at = clock_timestamp()"
-        " WHERE dispatch_id = $1 AND state = ANY($3::text[])",
+        " WHERE dispatch_id = $1 AND state = $3",
         UUID(key["dispatch_id"]),
         record["state"],
-        list(_UNSENT),
+        record["from_state"],
     )

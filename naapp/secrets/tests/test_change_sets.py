@@ -472,7 +472,8 @@ async def decide(world: World, approval_id: str, contact: str) -> None:
 
 
 async def confirm(world: World, change: dict[str, Any]) -> None:
-    async with world.db.transaction() as tx:
+    # As the console confirms: in the change sets' restore transaction.
+    async with world.change_sets.transaction() as tx:
         await world.change_sets.confirm(
             tx,
             change["change_id"],

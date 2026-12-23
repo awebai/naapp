@@ -1654,5 +1654,7 @@ class BrokerRequests:
                 [approval.approval_id], revoked_by="secrets", reason=code, tx=tx
             )
             state = State.CANCELLED
-        await self._tombstones.dispatch_closed(tx, dispatch_id, state)
+        await self._tombstones.dispatch_closed(
+            tx, dispatch_id, state, from_state=State.AWAITING_APPROVAL
+        )
         await self._machine(view).close(tx, dispatch_id, state)

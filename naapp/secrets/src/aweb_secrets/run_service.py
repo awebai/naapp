@@ -805,7 +805,9 @@ class RunDispatch:
             await self._approvals.revoke_many(
                 [a.approval_id for a in approvals], revoked_by="secrets", reason=code, tx=tx
             )
-        await self._tombstones.dispatch_closed(tx, original.dispatch_id, _CLOSING[code])
+        await self._tombstones.dispatch_closed(
+            tx, original.dispatch_id, _CLOSING[code], from_state=State.AWAITING_APPROVAL
+        )
         await self._machine(original).close(tx, original.dispatch_id, _CLOSING[code])
 
     async def _close_unclaimed(
@@ -825,7 +827,9 @@ class RunDispatch:
         await self._approvals.revoke_many(
             [a.approval_id for a in approvals], revoked_by="secrets", reason=reason, tx=tx
         )
-        await self._tombstones.dispatch_closed(tx, original.dispatch_id, State.CANCELLED)
+        await self._tombstones.dispatch_closed(
+            tx, original.dispatch_id, State.CANCELLED, from_state=State.ADMITTED
+        )
         await self._machine(original, cancellation_reason=reason).close(
             tx, original.dispatch_id, State.CANCELLED
         )
@@ -1810,7 +1814,9 @@ class RunDispatch:
                     reason="runner_deregistered",
                     tx=tx,
                 )
-                await self._tombstones.dispatch_closed(tx, original.dispatch_id, State.CANCELLED)
+                await self._tombstones.dispatch_closed(
+                    tx, original.dispatch_id, State.CANCELLED, from_state=current["state"]
+                )
                 await self._machine(original, cancellation_reason="runner_deregistered").close(
                     tx, original.dispatch_id, State.CANCELLED
                 )

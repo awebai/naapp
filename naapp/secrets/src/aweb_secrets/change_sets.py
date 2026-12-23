@@ -1070,7 +1070,7 @@ class ChangeSets:
         if commitment is not None:
             for item in audited_items:
                 await self._creation_audit(tx, change, item, evidence, commitment, governance_view)
-        await self._tombstones.change_set_closed(tx, change_id, "applied")
+        self._tombstones.change_set_applied(tx, change_id, from_state="pending")
         await tx.execute(
             "UPDATE {{tables.change_sets}} SET state = 'applied', closed_at = NOW()"
             " WHERE change_id = $1",
@@ -1599,7 +1599,9 @@ class ChangeSets:
         )
         for context in sealed:
             await self._custody.destroy(tx, SealContext(**dict(context)))
-        await self._tombstones.change_set_closed(tx, row["change_id"], state)
+        await self._tombstones.change_set_closed(
+            tx, row["change_id"], state, from_state=row["state"]
+        )
         await tx.execute(
             "UPDATE {{tables.change_sets}} SET state = $2, closed_at = NOW() WHERE change_id = $1",
             row["change_id"],

@@ -286,8 +286,14 @@ without them refuses its configuration at startup, before serving anything.
 Set both before deploying the new image:
 
 1. **A ledger database of its own.** Create an empty PostgreSQL database
-   beside the content database, for the same dedicated role. It must not be
-   the content database, or any schema of it: startup refuses that. Never
+   beside the content database. Its name must differ from the content
+   database's: startup compares only the names, so it refuses the content
+   database, any schema of it, and a database of the same name on another
+   server. The ledger connection may use the content database's role or a
+   role of its own. That role must be able to create, in the ledger
+   database, the schema `SECRETS_DB_SCHEMA` names and its tables, because
+   each start runs the ledger's migrations there. Owning the ledger
+   database is enough. Never
    restore it from a content backup. Back it up on its own, and keep it at
    least as recent as any content backup you might restore; startup refuses a
    ledger older than the content database it guards.

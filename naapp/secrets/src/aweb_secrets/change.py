@@ -221,6 +221,8 @@ def _record(
     def derived(after: Mapping[str, Any], where: str) -> Mapping[str, Any]:
         try:
             record = parse(after)
+        except grant.TeamSubjectNotTemplatable as exc:
+            raise ChangeRefused(f"{where}: {exc}", code="team_subject_not_templatable") from None
         except ValueError as exc:
             raise ChangeRefused(f"{where}: {exc}") from None
         return {} if digest is None else {"digest": digest(record)}

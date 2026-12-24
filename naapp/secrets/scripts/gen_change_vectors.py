@@ -458,6 +458,44 @@ for index, (suffix, limit, expected) in enumerate(response_limits):
     )
 
 
+# aweb-aejx: grant/1's subject gains the whole team, beside a principal and a
+# role. The field set is unchanged and every earlier case stays byte-identical;
+# an older strict reader refuses a team subject, so the widening fails closed.
+TEAM_POLICY = {**REFUND_POLICY, "rate": [{"per": "secret", "capacity": 30, "window_s": 3600}]}
+TEAM_POLICY_DIGEST = Policy.from_body(TEAM_POLICY).digest
+POSITIVE.append(
+    (
+        "team-grant",
+        envelope(
+            "chg_team01",
+            MEMBER,
+            [
+                {
+                    "kind": "policy",
+                    "op": "create",
+                    "ref": TEAM_POLICY_DIGEST,
+                    "after": {"v": 1, **TEAM_POLICY},
+                },
+                {
+                    "kind": "grant",
+                    "op": "create",
+                    "ref": "grt_team01",
+                    "after": {
+                        "v": 1,
+                        "grant_id": "grt_team01",
+                        "secret_id": "sec_19ab42",
+                        "subject": {"team": "backend:acme.com"},
+                        **REFUND_GRANT_TERMS,
+                        "policy_digest": TEAM_POLICY_DIGEST,
+                    },
+                },
+            ],
+            "Let every agent of the team use the refund credential",
+        ),
+    )
+)
+
+
 def b64(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
 
@@ -647,6 +685,23 @@ refused_records = [
     (
         "grant-template-role-outside-secrets",
         mutated_records(setitem(["changes", 3, "after", "subject"], {"role": "logs.reader"})),
+    ),
+    (
+        "grant-template-names-the-team",
+        mutated_records(setitem(["changes", 3, "after", "subject"], {"team": "backend:acme.com"})),
+    ),
+    (
+        "grant-subject-team-not-a-team-id",
+        mutated_records(setitem(["changes", 2, "after", "subject"], {"team": "backend"})),
+    ),
+    (
+        "grant-subject-team-and-principal",
+        mutated_records(
+            setitem(
+                ["changes", 2, "after", "subject"],
+                {"team": "backend:acme.com", "principal": DID_KEY_B},
+            )
+        ),
     ),
 ]
 

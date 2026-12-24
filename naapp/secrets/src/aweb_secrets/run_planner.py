@@ -225,7 +225,7 @@ class RunPlanner:
                 candidates.append(
                     sorted(
                         (g for g in grants if g.capability == "run"),
-                        key=lambda g: (g.subject_principal is None, g.grant_id),
+                        key=lambda g: (g.subject_rank, g.grant_id),
                     )
                 )
             if selected_ref is not None:
@@ -235,7 +235,8 @@ class RunPlanner:
                     revoked = await tx.fetch_value(
                         "SELECT EXISTS(SELECT 1 FROM {{tables.grants}} WHERE installation_id=$1"
                         " AND team_id=$2 AND secret_id=$3 AND capability='run' AND revoked_at IS NOT NULL"
-                        " AND (subject_principal=$4 OR subject_role=ANY($5::text[])))",
+                        " AND (subject_principal=$4 OR subject_role=ANY($5::text[])"
+                        " OR subject_team=team_id))",
                         installation.installation_id,
                         installation.team_id,
                         path[-1].secret.record.secret_id,

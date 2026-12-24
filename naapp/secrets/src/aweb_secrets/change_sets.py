@@ -360,6 +360,42 @@ class ChangeSets:
         self._internal_destinations = internal_destinations
         self._integrity_key = integrity_key
 
+    async def _approval_terms(
+        self, tx: TransactionManager, change: Mapping[str, Any], *, confirm_in_aw: bool
+    ) -> tuple[str, str, str | None]:
+        """The policy, requester and in-place confirmer of a draft's approval."""
+        installation_id, team_id = change["installation_id"], change["team_id"]
+        drafter = change["drafter"]
+        if drafter["via"] == "team_auth":
+            return change_policy_ref(installation_id, team_id), drafter["principal"], None
+        owner = await self._directory.owner_of(tx, drafter["scope"])
+        if owner is None:
+            raise ChangeRefused("only an owner drafts on the console", code="owner_required")
+        # A console drafter confirms on the same page (design s.8.2), so their
+        # own link is not mailed; a draft confirmed in aw mails it.
+        return (
+            change_policy_ref(installation_id, team_id, drafter["scope"]),
+            owner.principal_did,
+            None if confirm_in_aw else drafter["subject"],
+        )
+
+    async def require_mail_for(
+        self, tx: TransactionManager, change: Mapping[str, Any], *, confirm_in_aw: bool = False
+    ) -> None:
+        """Refuse a draft that would mail a link while mail is unset, before the
+        caller does work outside the database for it (custody sealing a value).
+        Who would be mailed depends on the drafter, never on the items."""
+        policy_ref, requested_by, in_place = await self._approval_terms(
+            tx, change, confirm_in_aw=confirm_in_aw
+        )
+        await self._approvals.require_mail_for(
+            request=change,
+            policy_ref=policy_ref,
+            requested_by=requested_by,
+            in_place=in_place,
+            tx=tx,
+        )
+
     async def draft(
         self,
         tx: TransactionManager,
@@ -439,20 +475,19 @@ class ChangeSets:
                 code="base_revision_stale",
             )
         drafter = change["drafter"]
+        policy_ref, requested_by, in_place = await self._approval_terms(
+            tx, change, confirm_in_aw=confirm_in_aw
+        )
+        drafted_by = drafter["principal"] if drafter["via"] == "team_auth" else drafter["scope"]
         if drafter["via"] == "team_auth":
-            drafted_by = requested_by = drafter["principal"]
             await self._within_draft_limit(tx, installation_id, drafted_by)
-            policy_ref = change_policy_ref(installation_id, team_id)
-        else:
-            drafted_by = drafter["scope"]
-            owner = await self._directory.owner_of(tx, drafted_by)
-            if owner is None:
-                raise ChangeRefused("only an owner drafts on the console", code="owner_required")
-            requested_by = owner.principal_did
-            policy_ref = change_policy_ref(installation_id, team_id, drafted_by)
         try:
             pending = await self._approvals.mint(
-                request=change, policy_ref=policy_ref, requested_by=requested_by, tx=tx
+                request=change,
+                policy_ref=policy_ref,
+                requested_by=requested_by,
+                in_place=in_place,
+                tx=tx,
             )
         except ApprovalRefused as refused:
             raise ChangeRefused(str(refused), code="no_owner_to_confirm") from None

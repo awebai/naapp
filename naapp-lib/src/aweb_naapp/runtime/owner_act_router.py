@@ -24,7 +24,7 @@ from pgdbm import AsyncDatabaseManager
 
 from aweb_naapp import ratelimit
 from aweb_naapp.console import CONSOLE_HEADERS, ClientIdentity
-from aweb_naapp.email import EmailNotSent
+from aweb_naapp.email import EmailNotSent, MailNotConfigured
 from aweb_naapp.hooks.owner_act import (
     HUMAN_ROLE_ACTS,
     PREFIX,
@@ -64,6 +64,12 @@ _EMAIL_FAILURE_CODES = frozenset(
     }
 )
 logger = logging.getLogger(__name__)
+
+
+_MAIL_REMEDY = (
+    "This installation has no mail, and recovery sends its owner a notice. "
+    "Ask its operator to configure mail, then replace the credential again."
+)
 
 
 def _refuse(status: int = 403, code: str = "owner_required") -> HTTPException:
@@ -313,6 +319,14 @@ def mount_owner_act_routes(
                 prepared_act.require_fresh()
         except Refused:
             raise _refuse() from None
+        except MailNotConfigured as exc:
+            # A replacement owes its holder's notice contact a recovery notice;
+            # without mail it is refused, whole, before anything is recorded.
+            return JSONResponse(
+                {"detail": exc.code, "remedy": _MAIL_REMEDY},
+                status_code=409,
+                headers=CONSOLE_HEADERS,
+            )
         except OwnerActDeliveryRefused as exc:
             raise _refuse(
                 503 if exc.code == "principal_status_unavailable" else 403, exc.code

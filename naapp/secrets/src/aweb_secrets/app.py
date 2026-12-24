@@ -21,6 +21,7 @@ from functools import partial
 from pathlib import Path
 
 import httpx
+from aweb_naapp.email import MailNotConfigured
 from aweb_naapp.idempotency import apply_idempotency_migrations
 from aweb_naapp.ratelimit import apply_ratelimit_migrations
 from aweb_naapp.restore_ledger import Reductions
@@ -37,7 +38,8 @@ from aweb_naapp.runtime.operator_egress import OperatorEgress
 from aweb_naapp.runtime.origins import OriginApps
 from awid.dns_verify import DomainVerifier
 from awid.standing_clock import TimeInterval
-from fastapi import APIRouter, Depends, FastAPI, HTTPException
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from pgdbm import AsyncDatabaseManager
 from starlette.types import Message, Receive, Scope, Send
@@ -120,6 +122,13 @@ STORES = (
 )
 
 
+
+async def _mail_not_configured(request: Request, exc: Exception) -> JSONResponse:
+    """An act that owes mail, on an installation without it: refused by name.
+    The act raised before committing, so nothing of it was recorded."""
+    assert isinstance(exc, MailNotConfigured)
+    return JSONResponse({"detail": exc.code}, status_code=409)
+
 def installation_fence(
     db: AsyncDatabaseManager,
     *,
@@ -194,6 +203,7 @@ def create_app(
     )
 
     console = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    console.add_exception_handler(MailNotConfigured, _mail_not_configured)
     mount_health(console, settings, checks=checks, labels=health_labels)
 
     @asynccontextmanager
@@ -270,6 +280,7 @@ def create_app(
             console.router.routes[:] = console_routes
 
     api = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    api.add_exception_handler(MailNotConfigured, _mail_not_configured)
     mount_public_surfaces(
         api,
         runtime=runtime,

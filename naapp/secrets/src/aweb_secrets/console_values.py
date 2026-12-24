@@ -110,6 +110,12 @@ class ConsoleValues:
         async with self.console.db.transaction() as tx:
             await self._authorize(tx, current, admitted)
             items: list[dict[str, Any]] = []
+            change = await changes._change(tx, current, admitted, items=items, reason=reason)
+            # Custody seals the value below, outside the database: a draft that
+            # would mail a link with mail unset is refused before that.
+            await changes.changes.require_mail_for(
+                tx, change, confirm_in_aw=isinstance(current, KeyBoundConsoleSession)
+            )
             stored = await records.secret_by_ref(tx, installation_id, admitted.team_id, ref)
             if initial is None:
                 if stored is None or stored.record.backend != "native":
@@ -166,9 +172,9 @@ class ConsoleValues:
             })
             items.extend(granted)
             change_id, pending = await changes._record_draft(
-                tx, current, admitted, items=items, sealed=[context], reason=reason
+                tx, current, admitted, change, sealed=[context]
             )
-        await changes.deliver_to_others(pending, current)
+        await changes.approvals.deliver(pending)
         # The draft's id leads the drafting owner to its review page.
         return {
             "change_id": change_id,

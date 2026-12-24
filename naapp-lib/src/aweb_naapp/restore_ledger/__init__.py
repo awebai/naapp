@@ -151,10 +151,11 @@ class RestoreLedger:
                 try:
                     yield tx
                 finally:
-                    # Nothing defers once the body has returned or raised.
+                    # Nothing defers once the body has returned or raised, and
+                    # the connection is forgotten either way.
                     self._open.discard(connection)
-                deferred = connection in self._deferred
-                self._deferred.discard(connection)
+                    deferred = connection in self._deferred
+                    self._deferred.discard(connection)
                 # One statement: this transaction's staged rows, deleted, and
                 # whether any other staged row is left. A data-modifying CTE's
                 # outer query sees the table before the DELETE, so a leftover

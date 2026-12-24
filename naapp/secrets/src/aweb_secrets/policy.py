@@ -16,7 +16,6 @@ from datetime import datetime, time
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError, available_timezones
 
-from aweb_naapp.runtime.attestation import VerifiedAttestation
 from awid.signing import canonical_json_bytes
 
 from aweb_secrets.principal import is_principal
@@ -27,7 +26,6 @@ DIGEST_PREFIX = b"aweb.secrets.policy/1\n"
 APPROVALS = ("none", "per_use")
 DISTINCT_APPROVER = ("required", "not_required")
 RATE_SCOPES = ("principal_secret", "secret")
-CHANNELS = ("mcp_l2", "dashboard", "api")
 DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 MAX_APPROVAL_TTL_S = 86_400
 
@@ -45,7 +43,6 @@ FIELDS = frozenset(
         "open_request",
         "request",
         "result",
-        "requires_attestation",
         "distinct_approver",
     }
 )
@@ -171,33 +168,6 @@ def _check_operations(operations: Any) -> None:
     _require(len(set(pairs)) == len(pairs), "an operation is allowed once")
 
 
-def _check_attestation(predicates: Any) -> None:
-    if predicates is None:
-        return
-    _require(
-        isinstance(predicates, Mapping)
-        and len(predicates) > 0
-        and set(predicates) <= {"custodial_via", "channels", "human_principal"},
-        "requires_attestation is null or a non-empty set of predicates",
-    )
-    if "custodial_via" in predicates:
-        _require(
-            isinstance(predicates["custodial_via"], str) and predicates["custodial_via"] != "",
-            "custodial_via names a custodian",
-        )
-    if "channels" in predicates:
-        channels = predicates["channels"]
-        _require(
-            isinstance(channels, list)
-            and len(channels) > 0
-            and len(set(channels)) == len(channels)
-            and all(channel in CHANNELS for channel in channels),
-            "channels lists attested channels",
-        )
-    if "human_principal" in predicates:
-        _require(predicates["human_principal"] is True, "human_principal can only be required")
-
-
 def _check(body: Any) -> None:
     _exact_keys(body, FIELDS, "a policy")
     _require(body["approval"] in APPROVALS, "approval is none or per_use")
@@ -229,7 +199,6 @@ def _check(body: Any) -> None:
         _is_int(maximum) and 1 <= maximum <= MAX_RESULT_BYTES,
         "result.max_bytes is 1 byte to 64 MiB",
     )
-    _check_attestation(body["requires_attestation"])
     _require(
         body["distinct_approver"] in DISTINCT_APPROVER,
         "distinct_approver is required or not_required",
@@ -255,10 +224,6 @@ class Policy:
         _check(body)
         return cls(body=body, digest=policy_digest(body))
 
-    @property
-    def requires_attestation(self) -> bool:
-        return self.body["requires_attestation"] is not None
-
     def window_open(self, instant: datetime) -> bool:
         """Whether ``instant`` falls inside one of the policy's windows, in its time zone."""
         if instant.tzinfo is None:
@@ -274,19 +239,6 @@ class Policy:
             and time.fromisoformat(window["from"]) <= clock < time.fromisoformat(window["to"])
             for window in windows["ranges"]
         )
-
-    def attestation_satisfied(self, facts: VerifiedAttestation | None) -> bool:
-        """Whether a verified attestation meets the policy's predicates; none is needed without them."""
-        predicates = self.body["requires_attestation"]
-        if predicates is None:
-            return True
-        if facts is None:
-            return False
-        if "custodial_via" in predicates and facts.custodian_id != predicates["custodial_via"]:
-            return False
-        if "channels" in predicates and facts.channel not in predicates["channels"]:
-            return False
-        return not ("human_principal" in predicates and facts.human_principal is None)
 
     @property
     def allowed_operations(self) -> Sequence[tuple[str, str]]:

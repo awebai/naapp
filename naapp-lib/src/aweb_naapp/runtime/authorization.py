@@ -9,9 +9,11 @@ may perform it. After :func:`aweb_naapp.runtime.team_auth.authenticate_request`,
    no percent-encoded ``/``, ``\\`` or NUL, no dot segment raw or encoded, and the
    decoded scope path splits exactly as the raw path does;
 2. the method and raw external path match exactly one tool the app's manifest
-   declares (otherwise ``403 operation_undeclared``), and the caller's context
-   (agent or surface) is one the tool declares (otherwise
-   ``403 tool_context_denied``);
+   declares (otherwise ``403 operation_undeclared``), and the tool serves this
+   caller: any member for a tool that declares the agent context, only a
+   verified person for one that declares the surface context and not the agent
+   one (otherwise ``403 tool_context_denied``; ``503 authority_unavailable``
+   when the registry cannot say whether the caller is a person);
 3. the app's grant source returns a fresh installed grant for the team
    (no installation: ``403 scope_denied``; stale or unreachable authority:
    ``503 authority_unavailable``, with no fallback);
@@ -33,15 +35,14 @@ import json
 import logging
 import re
 import time
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Awaitable, Callable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol
 from urllib.parse import unquote
 
 from fastapi import HTTPException, Request
 
-from aweb_naapp.manifest import Manifest, ManifestError
-from aweb_naapp.runtime.attestation import VerifiedAttestation
+from aweb_naapp.manifest import AGENT, SURFACE, Manifest, ManifestError
 from aweb_naapp.runtime.clock import MonotonicClock
 from aweb_naapp.runtime.team_auth import Principal, raw_request_target
 
@@ -249,12 +250,17 @@ class Authorization:
     principal: Principal
     tool: DeclaredTool
     grant: Grant
-    # The request's verified principal attestation; None when it carries none.
-    attestation: VerifiedAttestation | None = None
 
 
 def _refuse(status_code: int, code: str, message: str) -> HTTPException:
     return HTTPException(status_code=status_code, detail={"code": code, "message": message})
+
+
+def _context_denied(tool: DeclaredTool, principal: Principal) -> HTTPException:
+    logger.warning(
+        "Refused %s for team %s: not available to this caller", tool.name, principal.team_id
+    )
+    return _refuse(403, "tool_context_denied", "This operation is not available to this caller")
 
 
 def _is_canonical_target(request: Request, raw_path: str) -> bool:
@@ -321,7 +327,7 @@ async def authorize_request(
     request: Request,
     *,
     principal: Principal,
-    caller: str,
+    person: Callable[[], Awaitable[bool]],
     tools: DeclaredTools,
     grants: GrantSource,
     policy: ActionPolicy,
@@ -331,8 +337,10 @@ async def authorize_request(
 ) -> Authorization:
     """Admit one authenticated request, or raise the refusal.
 
-    ``caller`` is the request's invocation context, from
-    :func:`aweb_naapp.runtime.attestation.caller_context`. ``action_kind``
+    ``person`` answers whether the caller is a verified person, from the
+    registry; it is awaited only for a tool that declares the surface context
+    and not the agent one, after the team's installation grant is found, and
+    raises the ``503`` refusal when the registry cannot answer. ``action_kind``
     resolves the page action a request performs; without it, a surface's
     invoke tool admits nothing. ``on_resolved`` observes the matched tool and
     fresh installation grant before scope/policy admission; it grants no
@@ -347,16 +355,14 @@ async def authorize_request(
         )
     if tool.identity_auth:
         raise _refuse(403, "identity_auth_required", "This operation requires identity-only authentication")
-    if caller not in tool.contexts:
-        logger.warning(
-            "Refused %s for team %s: not available to %s callers",
-            tool.name,
-            principal.team_id,
-            caller,
-        )
-        raise _refuse(403, "tool_context_denied", "This operation is not available to this caller")
+    persons_only = AGENT not in tool.contexts
+    if persons_only and SURFACE not in tool.contexts:
+        raise _context_denied(tool, principal)
 
     grant = await _current_grant(grants, principal=principal, tool=tool, monotonic=monotonic)
+    # The registry is asked only for a caller whose team installed the app.
+    if persons_only and not await person():
+        raise _context_denied(tool, principal)
     # Data-only admission observation: a complete, authenticated request can
     # now be attributed to an installation even if scope/policy refuses it.
     # This callback grants no authority and performs no effect or DB write.

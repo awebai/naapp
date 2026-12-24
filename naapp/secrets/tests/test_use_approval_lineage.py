@@ -110,7 +110,6 @@ async def request_child(context, secret, request_id=None, *, max_ttl_s=3600, sta
             grant=context.grant,
             principal=REQUESTER,
             request=replace(use_request(request_id or str(uuid.uuid4())), secret_ref=secret.ref),
-            attestation=None,
             now=context.clock(),
             clock=context.clock,
         )

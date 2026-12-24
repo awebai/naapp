@@ -119,7 +119,9 @@ The committed `src/folio/aweb-app.json` is a template. It declares the stable
 its public did:key from configuration before serving either manifest URL.
 Keep the production app id `folio` (`FOLIO_APP_ID`), kid and
 `FOLIO_PUBLIC_ORIGIN=https://folio.aweb.ai` unchanged. App id is stable for the
-entire deployment lifetime: changing it orphans installed grants.
+entire deployment lifetime: changing it orphans installed grants. Set
+`FOLIO_AWID_REGISTRY_URL=https://api.awid.ai` explicitly: the registry is
+required, with no default, and Folio refuses to start without it.
 
 The existing `FOLIO_APP_EMIT_KID=folio:emit-1` and secret
 `FOLIO_APP_EMIT_KEY_SEED_HEX`, together with `FOLIO_APP_EVENTS_ORIGIN`, remain

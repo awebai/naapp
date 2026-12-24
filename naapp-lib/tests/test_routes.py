@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from pydantic import Field
 from pydantic_settings import SettingsConfigDict
 
 from aweb_naapp import CSS_SHA256, aweb_css
@@ -30,6 +31,7 @@ _OG_CARD = b"\x89PNG\r\n\x1a\nexample-card"
 
 class ExampleSettings(NaappSettings):
     model_config = SettingsConfigDict(env_prefix="EXAMPLE_")
+    awid_registry_url: str = Field(default="https://registry.example.test")
 
     database_url: str = "postgresql://localhost/example"
     public_origin: str = _HOSTED

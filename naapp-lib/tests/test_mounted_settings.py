@@ -4,6 +4,7 @@ import secrets
 from pathlib import Path
 
 import pytest
+from pydantic import Field
 from pydantic_settings import SettingsConfigDict, SettingsError
 
 from aweb_naapp.email import EmailSettings
@@ -11,6 +12,7 @@ from aweb_naapp.runtime.settings import NaappSettings
 
 
 class MountedSettings(NaappSettings):
+    awid_registry_url: str = Field(default="https://registry.example.test")
     database_url: str = "postgresql://localhost/default"
     public_origin: str = "https://app.example"
     app_id: str = "app"

@@ -16,6 +16,7 @@ from aweb_naapp.runtime.team_auth import (
 
 class ExampleSettings(NaappSettings):
     model_config = SettingsConfigDict(env_prefix="EXAMPLE_")
+    awid_registry_url: str = Field(default="https://registry.example.test")
 
     database_url: str = Field(default="postgresql://localhost/example")
     public_origin: str = Field(default="https://example.test")

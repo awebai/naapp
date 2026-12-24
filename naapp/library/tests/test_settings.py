@@ -15,6 +15,8 @@ def no_library_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in tuple(os.environ):
         if name.startswith("LIBRARY_"):
             monkeypatch.delenv(name)
+    # The one setting a deployment always names: there is no default registry.
+    monkeypatch.setenv("LIBRARY_AWID_REGISTRY_URL", "https://registry.example.test")
 
 
 def test_defaults_are_librarys_own() -> None:

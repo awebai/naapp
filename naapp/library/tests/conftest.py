@@ -24,6 +24,9 @@ from manifest_config import TEST_GRANT_SEED_HEX
 from pgdbm import AsyncDatabaseManager, AsyncMigrationManager, DatabaseConfig
 from pgdbm.testing import AsyncTestDatabase, DatabaseTestConfig
 
+# The tests' deployment names its registry: the app has no default one.
+os.environ.setdefault("LIBRARY_AWID_REGISTRY_URL", "https://registry.example.test")
+
 
 @pytest.fixture
 def isolated_make_env() -> dict[str, str]:

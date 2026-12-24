@@ -123,7 +123,8 @@ esac
 chmod 0755 "$keys"
 chmod 0644 "$keys"/*
 if [ "${#run_env[@]}" -eq 0 ]; then
-  run_env=(--env "${prefix}_DATABASE_URL=$database_url" --env "${prefix}_APP_KEY_FILES=$key_files")
+  run_env=(--env "${prefix}_DATABASE_URL=$database_url" --env "${prefix}_APP_KEY_FILES=$key_files"
+    --env "${prefix}_AWID_REGISTRY_URL=https://registry.image-smoke.test")
 fi
 
 # serve <image> <expected deployment JSON> <docker run options...>: starts the

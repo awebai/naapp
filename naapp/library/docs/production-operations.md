@@ -142,6 +142,7 @@ app key, so this build needs a setting it did not need before:
 | `LIBRARY_APP_KEY_FILES` | JSON map with one entry, `{"library:grant-read-1": "<path>"}`. The file is owner-readable and holds the 32-byte seed as 64 hex characters. A missing or unreadable key refuses startup. |
 | `LIBRARY_APP_ID` | `library` in production (the default). It is stable for the deployment's lifetime: changing it orphans every installed grant. A deployment at any other non-loopback origin must set its own id; startup refuses the hosted id there. |
 | `LIBRARY_PUBLIC_ORIGIN` | `https://library.aweb.ai`, unchanged. |
+| `LIBRARY_AWID_REGISTRY_URL` | `https://api.awid.ai`, set explicitly. Required with no default: Library refuses to start without it. |
 | `LIBRARY_DB_SCHEMA` | `public` (the default). Library's tables and its applied-migrations record are in the schema the role's search path resolved to before this build; keep this setting naming that schema. |
 
 The other `LIBRARY_` settings keep their names and limits. Library now reads them

@@ -10,6 +10,7 @@ import pytest_asyncio
 from pgdbm import AsyncDatabaseManager, AsyncMigrationManager, DatabaseConfig
 from pgdbm.errors import MigrationError
 from pgdbm.testing import AsyncTestDatabase, DatabaseTestConfig
+from pydantic import Field
 from pydantic_settings import SettingsConfigDict
 
 from aweb_naapp import idempotency, outbox, roles
@@ -29,6 +30,7 @@ _TEST_DB_CONFIG = DatabaseTestConfig(
 
 class ExampleSettings(NaappSettings):
     model_config = SettingsConfigDict(env_prefix="EXAMPLE_")
+    awid_registry_url: str = Field(default="https://registry.example.test")
 
     public_origin: str = "https://example.test"
     app_id: str = "example"

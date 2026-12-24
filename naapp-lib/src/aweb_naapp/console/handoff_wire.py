@@ -23,6 +23,11 @@ _TIMESTAMP = "X-Console-Timestamp"
 _PAYLOAD = "X-Console-Signed-Payload"
 CONSOLE_SIGNATURE_HEADERS = (_KEY, _SIGNATURE, _TIMESTAMP, _PAYLOAD)
 _LOOPBACK = re.compile(r"http://(?:127\.0\.0\.1|\[::1\]):([1-9][0-9]{0,4})(/[A-Za-z0-9._~/-]*)")
+# A credential handoff's custodial return: https, an authority and a path in
+# the loopback's character set; no userinfo, query, fragment or
+# percent-encoding. Its origin is compared byte for byte with the team
+# server record's, so a form other than the record's canonical one is refused.
+_CUSTODIAL = re.compile(r"(https://[A-Za-z0-9.:\[\]-]+)(/[A-Za-z0-9._~/-]*)")
 _NONCE = re.compile(r"[0-9a-f]{32}")
 _UTC_SECOND = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
 _B64URL = re.compile(r"[A-Za-z0-9_-]+")
@@ -38,6 +43,14 @@ def loopback_redirect(value: Any) -> str:
     if match is None or int(match[1]) > 65535:
         raise HandoffWireRefused("redirect_uri_refused")
     return value
+
+
+def custodial_origin(value: Any) -> str:
+    """The origin of a custodial return URI, or ``redirect_uri_refused``."""
+    match = _CUSTODIAL.fullmatch(value) if isinstance(value, str) else None
+    if match is None:
+        raise HandoffWireRefused("redirect_uri_refused")
+    return match[1]
 
 
 def _single_header(request: Request, name: str) -> str:

@@ -131,6 +131,7 @@ def limited_factory(original):
             original.db, client_identity=ClientIdentity(), limit=1, window=timedelta(minutes=1)
         ),
         standing_guard=original.standing_guard,
+        team_servers=original.team_servers,
     )
 
 

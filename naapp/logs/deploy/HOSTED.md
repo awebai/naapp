@@ -3,8 +3,9 @@
 This page is everything needed to run the hosted Logs service at
 `logs.aweb.ai`. It names every file and setting to create, never a value. Its
 twin is [Secrets' page](../../secrets/deploy/HOSTED.md): **Logs is deployed with
-Secrets or before it**, from the same release commit, because Logs accepts only
-the hook catalogue it was built with and Secrets delivers to it.
+Secrets or before it**, because Logs accepts only the hook catalogue it was
+built with and Secrets delivers to it. The two are separate releases, each from
+its own commit, deployed together ([section 7](#7-the-release-to-deploy)).
 
 The service's settings are recorded in [`render.yaml`](../render.yaml), and the
 production manifest the `prod-*` targets operate is
@@ -74,6 +75,8 @@ never be restored together.
   bring purged content back. Back it up on its own.
 - Backups of the content database hold every retained event's content until
   they expire.
+- Logs has no backup-age setting like Secrets' `SECRETS_MAX_BACKUP_AGE_SECONDS`;
+  the ledger rule above is all a restore needs.
 
 ## 4. Settings
 
@@ -125,9 +128,10 @@ operator out of band, never from the registry's own answer; its key must be
 exactly `https://api.awdid.org`, because the service does not refuse a missing
 or mismatched pin, it then trusts the registry's own key, so check the value
 against this page before setting `AWEB_MEMBER_STANDING`); and read the
-service's start log for the standing clock line, which must say `trusted`. A
-managed platform may not let a container read the kernel's clock state; on
-Render this is not yet known.
+service's start log for the standing clock line, which must say `trusted`. On
+Render the kernel clock state was observed readable once from the hosted worker
+(`adjtimex` gave `TIME_OK`, status `0x0`, maximum error about 7 ms). The start
+log at the cutover is still the proof.
 
 ## 5. Secret files
 
@@ -136,14 +140,22 @@ Each is a Render **secret file** of this service, mounted at
 
 | Name | Holds | Made by |
 | --- | --- | --- |
-| `logs-purge-ledger-database-url` | The ledger instance's whole internal connection URL, password included | copied from the ledger instance |
-| `logs-database-url` | The content instance's whole internal connection URL | copied from the content instance |
+| `logs-purge-ledger-database-url` | The ledger instance's whole internal connection URL, password included | Render's connection-info API for the ledger instance (below) |
+| `logs-database-url` | The content instance's whole internal connection URL | Render's connection-info API for the content instance (below) |
 | `logs-chain` | Key (format below): signs every receipt and checkpoint | operator, new |
 | `logs-resolve` | Key: resolves hook registrations | operator, new |
 | `logs-grants` | Key: reads each team's installation grant | operator, new |
 | `logs-governance` | Key: signs Logs' own governance hook events | operator, new |
 | `logs-smtp-username` | The SMTP login | the mail provider |
 | `logs-smtp-password` | The SMTP password | the mail provider |
+
+**Database URLs.** Read each instance's internal connection URL from Render's
+connection-info API and copy it, in memory, straight into its secret file.
+Never write it anywhere else: not to a local file, a log or a message.
+
+**File mode on Render.** Render mounts each secret file as `0640 root:1000`
+behind a symlink, and the service runs with group 1000, so it reads them.
+Neither app checks a key file's mode.
 
 **Key format.** Exactly 64 lowercase hexadecimal characters (a 32-byte seed),
 optionally followed by one newline. Each key is generated new and on its own.
@@ -196,8 +208,8 @@ designation or an export; those are proved by using them.
 ## 7. The release to deploy
 
 Deploy only a released image, by digest, never a branch. A release is a
-`logs-vX.Y.Z` tag, cut from one commit together with `secrets-vX.Y.Z`; it
-publishes `ghcr.io/awebai/logs:X.Y.Z`. The release owner sends the release
+`logs-vX.Y.Z` tag, cut from one commit; Secrets has its own `secrets-vX.Y.Z`
+releases, and the two are deployed together. A release publishes `ghcr.io/awebai/logs:X.Y.Z`. The release owner sends the release
 record by aweb mail: the tag, the source commit and the image index digest.
 Check the image before deploying it:
 
@@ -251,6 +263,9 @@ undo a migration.
 - **Restore drills**: the restore rule above is the app's; no hosted restore has
   been exercised.
 - **More than one instance**: the descriptor runs one.
+- **Starting without mail settings.** This release does not start without
+  them. A later release lets it start with mail unset and refuses only the acts
+  that need mail.
 - **Another registry.** The service reads one AWID registry. An organisation
   whose namespace selects its own registry cannot use this hosted deployment;
   it runs the app itself.

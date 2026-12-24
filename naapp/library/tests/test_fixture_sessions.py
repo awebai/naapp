@@ -9,9 +9,10 @@ import asyncio
 from urllib.parse import urlsplit
 
 import asyncpg
-from fastapi.testclient import TestClient
-
 from conftest import hosted_library, publish_engineering
+from fastapi.testclient import TestClient
+from pgdbm.testing import AsyncTestDatabase
+
 from library.config import Settings
 
 # pgdbm's pool for a test database holds at most this many connections
@@ -39,10 +40,12 @@ async def sessions_once_all_ended(database_url: str) -> int:
         await server.close()
 
 
-def test_publishing_beside_a_running_library_stays_within_the_two_pools(database_url: str) -> None:
+def test_publishing_beside_a_running_library_stays_within_the_two_pools(
+    test_database: AsyncTestDatabase, database_url: str
+) -> None:
     app_pool_max = Settings(_env_file=None, database_url=database_url).db_pool_max_connections
     with TestClient(hosted_library(database_url)) as client:
-        publish_engineering(database_url)
+        publish_engineering(test_database)
         assert client.get("/v1/blueprints").status_code == 200
 
     sessions = asyncio.run(sessions_once_all_ended(database_url))

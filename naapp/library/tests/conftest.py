@@ -22,7 +22,7 @@ from library_lane import (  # noqa: F401
     namespace,
 )
 from manifest_config import TEST_GRANT_SEED_HEX
-from pgdbm import AsyncDatabaseManager, AsyncMigrationManager, DatabaseConfig
+from pgdbm import AsyncDatabaseManager, AsyncMigrationManager
 from pgdbm.testing import AsyncTestDatabase, DatabaseTestConfig
 
 # The tests' deployment names its registry: the app has no default one. This
@@ -74,8 +74,9 @@ async def migrated_db() -> AsyncIterator[AsyncDatabaseManager]:
 
 
 @pytest_asyncio.fixture
-async def database_url() -> AsyncIterator[str]:
-    """A fresh, empty real Postgres database."""
+async def test_database() -> AsyncIterator[AsyncTestDatabase]:
+    """A fresh, empty real Postgres database. A test's own reads and writes
+    beside the app go through its ``get_test_db_manager``, pgdbm's sized pool."""
     test_database = AsyncTestDatabase(_TEST_DB_CONFIG)
     try:
         await test_database.create_test_database()
@@ -84,9 +85,15 @@ async def database_url() -> AsyncIterator[str]:
             raise RuntimeError("real Postgres is required for this test run") from exc
         pytest.skip(f"real Postgres not available: {exc}")
     try:
-        yield test_database.get_test_db_config().get_dsn()
+        yield test_database
     finally:
         await test_database.drop_test_database()
+
+
+@pytest.fixture
+def database_url(test_database: AsyncTestDatabase) -> str:
+    """That database's URL, for the app under test."""
+    return test_database.get_test_db_config().get_dsn()
 
 
 def hosted_library(database_url: str) -> FastAPI:
@@ -143,7 +150,7 @@ _PUBLISHER = Principal(
 )
 
 
-def publish_engineering(database_url: str) -> None:
+def publish_engineering(test_database: AsyncTestDatabase) -> None:
     """The engineering vector blueprint published by a team, through the
     product's own writers: the team is recorded as the runtime records an
     admitted member, then the blueprint is published as the import route does."""
@@ -151,22 +158,18 @@ def publish_engineering(database_url: str) -> None:
     from library.repository import publish_blueprint
 
     async def publish() -> None:
-        db = AsyncDatabaseManager(
-            DatabaseConfig(connection_string=database_url, schema=TEST_SCHEMA)
-        )
-        await db.connect()
-        try:
+        async with test_database.get_test_db_manager(schema=TEST_SCHEMA) as db:
             await record_observed_principal(db, _PUBLISHER)
             payload = {"files": collect_files(_ENGINEERING), "schema": BLUEPRINT_PAYLOAD_SCHEMA}
             await publish_blueprint(db, principal=_PUBLISHER, payload=payload)
-        finally:
-            await db.disconnect()
 
     asyncio.run(publish())
 
 
 @pytest.fixture
-def published_engineering(library_client: TestClient, database_url: str) -> TestClient:
+def published_engineering(
+    library_client: TestClient, test_database: AsyncTestDatabase
+) -> TestClient:
     """Library with the engineering vector blueprint published."""
-    publish_engineering(database_url)
+    publish_engineering(test_database)
     return library_client

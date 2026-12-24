@@ -21,7 +21,7 @@ SCRIPT_TESTS := test_affected_packages test_check_migrations test_ci_result test
 	test_secrets_shards test_shipping test_generate_owner_act_delivery_vector test_naapp_image_users \
 	test_naapp_packaged_identity test_naapp_packaged_images
 
-.PHONY: affected sync lint lint-scripts check-migrations test test-scripts production-awid-sync browsers renderer-deps test-renderer image-smoke-folio image-smoke-library image-smoke-tasks image-smoke-secrets image-smoke-logs check-library-dev aw \
+.PHONY: affected sync lint lint-scripts check-migrations test test-scripts production-awid-sync browsers renderer-deps test-renderer image-smoke-folio image-smoke-library image-smoke-tasks image-smoke-secrets image-smoke-logs check-library-dev check-folio-dev aw \
 	check-library-aatk check-secrets-shards secrets-aw-tools e2e-folio e2e-library e2e-secrets e2e-tasks rehearse-secrets-graph release-checks \
 	release-candidate release-publish
 
@@ -129,9 +129,15 @@ image-smoke-logs:
 
 # Library's developer targets work from a naapp clone: compile, then the dev
 # server started by make run answers /live.
+# A developer's `make run` serves /live from a fresh clone: no .env, the
+# environment supplying only a database and throwaway key files.
 check-library-dev:
 	$(MAKE) -C naapp/library compile
 	python3 scripts/dev_server_check.py library
+
+check-folio-dev:
+	$(MAKE) -C naapp/folio compile
+	python3 scripts/dev_server_check.py folio
 
 aw:
 	scripts/install-aw.sh $(AW_DIR)
@@ -187,7 +193,10 @@ release-checks:
 	$(MAKE) rehearse-secrets-graph
 	keys=$$(mktemp -d) && chmod 0755 "$$keys" && printf '%064d' 2 | tr 0 2 > "$$keys/grant.hex" && \
 		chmod 0644 "$$keys/grant.hex" && LIBRARY_DATABASE_URL="$(DATABASE_URL)" \
-		LIBRARY_APP_KEY_FILES="{\"library:grant-read-1\": \"$$keys/grant.hex\"}" $(MAKE) check-library-dev
+		LIBRARY_APP_KEY_FILES="{\"library:grant-read-1\": \"$$keys/grant.hex\"}" $(MAKE) check-library-dev && \
+		printf '%064d' 3 | tr 0 3 > "$$keys/emit.hex" && chmod 0644 "$$keys/emit.hex" && \
+		FOLIO_DATABASE_URL="$(DATABASE_URL)" \
+		FOLIO_APP_KEY_FILES="{\"folio:emit-1\": \"$$keys/emit.hex\", \"folio:grant-read-1\": \"$$keys/grant.hex\"}" $(MAKE) check-folio-dev
 	IMAGE_SMOKE_SHA="$(SHA)" IMAGE_SMOKE_DATABASE_URL="$(DATABASE_URL)" $(MAKE) image-smoke-folio
 	IMAGE_SMOKE_SHA="$(SHA)" IMAGE_SMOKE_DATABASE_URL="$(DATABASE_URL)" $(MAKE) image-smoke-library
 	IMAGE_SMOKE_SHA="$(SHA)" IMAGE_SMOKE_DATABASE_URL="$(DATABASE_URL)" $(MAKE) image-smoke-tasks

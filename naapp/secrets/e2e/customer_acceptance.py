@@ -345,6 +345,8 @@ def confirm_native_bearer(lane, controller, holder, origin, scope, installation_
         "approve-change",
         path=f"/installations/{installation_id}/change-sets",
         link=new_approval_link(lane, controller, contact, origin, before),
+        # The emailed link leads to the draft the receipt named.
+        change_id=staged["change_id"],
     )
     return staged["secret_id"]
 

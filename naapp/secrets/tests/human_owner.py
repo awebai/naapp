@@ -325,6 +325,7 @@ async def bind_owner(db, fence, registry, *, team_id):
     audit = Audit(db)
     passkeys = Passkeys(
         db,
+        reductions=NO_RESTORE_LEDGER,
         rp=RelyingParty(origin="https://secrets.example.com", name="Secrets"),
         delivery=Contacts(),
         audit=audit,

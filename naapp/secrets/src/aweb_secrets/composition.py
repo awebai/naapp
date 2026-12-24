@@ -320,6 +320,7 @@ async def _compose(
         owner_scopes=is_owner_scope,
         holding_scopes=is_holding_scope,
         proof_context=contexts,
+        reductions=approval_reductions,
     )
     await passkeys.migrate()
     await credentials.migrate()

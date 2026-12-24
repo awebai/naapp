@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import re
 import secrets
 import subprocess
 import time
@@ -18,6 +19,9 @@ import httpx
 from aweb_naapp_testing.network import Certificates, make_certificates
 
 TEAM_SERVER_HOST = "aweb.svc.test"
+# The opt-in network to the public internet (ComposeLane.prepare public_egress).
+EGRESS_NETWORK = "public_egress"
+_PUBLIC_NAME = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}")
 TEAM_SERVER_ORIGIN = f"https://{TEAM_SERVER_HOST}"
 REGISTRY_ORIGIN = "http://awid.svc.test:8010"
 DEFAULT_SUBNET = "172.31.240.0/24"
@@ -195,15 +199,35 @@ class ComposeLane:
         controller_did: str,
         extra_tls_hosts: Iterable[str] = (),
         extra_front_aliases: Iterable[str] = (),
+        public_egress: Iterable[str] = (),
+        egress_service: str | None = None,
     ) -> Certificates:
-        """Write the zone, Caddy TLS and Compose network before starting Docker."""
+        """Write the zone, Caddy TLS and Compose network before starting Docker.
+
+        The lane is sealed: its network is internal. ``public_egress`` opts one
+        journey out, for exactly the public names it lists. Then a second,
+        non-internal network joins only ``egress_service`` and the lane DNS,
+        and the DNS forwards only those names outside; every other public name
+        is refused, as before."""
+        names = tuple(public_egress)
+        if bool(names) != (egress_service is not None):
+            raise ValueError("public_egress and egress_service go together")
+        for name in names:
+            if _PUBLIC_NAME.fullmatch(name) is None:
+                raise ValueError(f"not an exact public host name: {name!r}")
         self.env["NAAPP_E2E_APP_ORIGINS"] = json.dumps(list(app_origins))
         self.runtime.chmod(0o755)
         _directory(self.runtime / "dns")
+        outside = (
+            "".join(f"{name}:53 {{\n  errors\n  forward . 127.0.0.11\n}}\n" for name in names)
+            if names
+            # Sealed: the forward reaches nothing outside an internal network.
+            else ".:53 {\n  errors\n  forward . 127.0.0.11\n}\n"
+        )
         _file(
             self.runtime / "dns" / "Corefile",
             f"{domain}:53 {{\n  errors\n  file /zones/{domain}.zone {domain} {{ reload 1s }}\n}}\n"
-            ".:53 {\n  errors\n  forward . 127.0.0.11\n}\n",
+            + outside,
         )
         self.publish_awid_txt(domain, controller_did)
 
@@ -218,27 +242,28 @@ class ComposeLane:
             self.runtime / "front" / "Caddyfile",
             front_caddyfile(routes, tls.cert_file.name, tls.key_file.name),
         )
+        services: dict[str, object] = {
+            "front": {
+                "networks": {
+                    "default": {
+                        "aliases": [*routes, *extra_front_aliases],
+                    }
+                }
+            }
+        }
+        networks: dict[str, object] = {
+            "default": {
+                "internal": True,
+                "ipam": {"config": [{"subnet": self.subnet}]},
+            }
+        }
+        if names:
+            networks[EGRESS_NETWORK] = {"internal": False}
+            for service in ("dns", egress_service):
+                services[service] = {"networks": {"default": {}, EGRESS_NETWORK: {}}}
         _file(
             self.runtime / "lane.override.json",
-            json.dumps(
-                {
-                    "services": {
-                        "front": {
-                            "networks": {
-                                "default": {
-                                    "aliases": [*routes, *extra_front_aliases],
-                                }
-                            }
-                        }
-                    },
-                    "networks": {
-                        "default": {
-                            "internal": True,
-                            "ipam": {"config": [{"subnet": self.subnet}]},
-                        }
-                    },
-                }
-            ),
+            json.dumps({"services": services, "networks": networks}),
         )
         return tls
 
@@ -308,11 +333,12 @@ class ComposeLane:
         self.up("dns")
         container = self.checked(self.compose("ps", "-q", "dns"), "find lane DNS")
         assert container, "lane DNS has no container"
+        # Its address on the lane network; with public egress it has two.
         address = self.checked(
             docker(
                 "inspect",
                 "-f",
-                "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}",
+                f'{{{{(index .NetworkSettings.Networks "{self.project}_default").IPAddress}}}}',
                 container,
             ),
             "inspect lane DNS",

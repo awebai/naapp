@@ -7,6 +7,7 @@ import os
 
 import pytest
 from aweb_naapp.console import CONSOLE_HEADERS
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.roles import unassign
 from aweb_naapp_testing.owner_acts import INSTALLATION_ID
 from onepassword import Client, ItemField, ItemFieldType
@@ -81,7 +82,7 @@ async def test_reference_page_requires_owner_and_a_confirmed_backend_connection(
             assert any(attrs.get("href") == FORM for _, attrs in tags)
         assert await world.db.fetch_value("SELECT count(*) FROM {{tables.change_sets}}") == 0
         async with world.db.transaction() as tx:
-            await unassign(tx, ALICE, OWNER_ROLE)
+            await unassign(tx, ALICE, OWNER_ROLE, reductions=NO_RESTORE_LEDGER)
         assert (await human.get(REFERENCE)).status_code == 303
 
 

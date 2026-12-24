@@ -28,7 +28,7 @@ from aweb_naapp.egress import InternalDestinations
 from aweb_naapp.hooks.owner_act_nonces import apply_owner_act_migrations
 from aweb_naapp.hooks.producer import HookProducer, ServerProducer
 from aweb_naapp.outbox import apply_outbox_migrations
-from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER, Reductions
 from aweb_naapp.roles import (
     PrincipalKey,
     apply_roles_migrations,
@@ -215,6 +215,7 @@ class World:
     registry: Any = None
     restore: Any = None
     tombstones: Tombstones = field(default_factory=Tombstones.recording_nothing)
+    reductions: Any = NO_RESTORE_LEDGER
 
 
 async def migrate_change_set_world(db: AsyncDatabaseManager) -> None:
@@ -327,6 +328,11 @@ async def build_world(
         if custody_ledger is not None
         else Tombstones.recording_nothing()
     )
+    reductions = (
+        Reductions(custody_ledger.restore, max_backup_age=timedelta(days=30))
+        if custody_ledger is not None
+        else NO_RESTORE_LEDGER
+    )
     producer = HookProducer(
         ServerProducer.app(
             origin=ORIGIN,
@@ -363,6 +369,7 @@ async def build_world(
             governance=partial(producer.enqueue, hook="post-governance-hook"),
             credential_audit=credential_audit,
             tombstones=tombstones,
+            reductions=reductions,
         )
         change_sets = ChangeSets(
             db,
@@ -391,6 +398,7 @@ async def build_world(
             credential_audit,
             registry=registry,
             tombstones=tombstones,
+            reductions=reductions,
         )
 
 
@@ -576,7 +584,7 @@ async def test_four_eyes_console_draft_has_no_candidate_after_other_owner_revoca
         await require_four_eyes(
             tx, installation_id=INSTALLATION_ID, team_id=TEAM, directory=world.directory
         )
-        await unassign(tx, BOB, OWNER_ROLE)
+        await unassign(tx, BOB, OWNER_ROLE, reductions=NO_RESTORE_LEDGER)
     change = change_set(
         drafter=on_console(alice),
         changes=[grant_role(CAROL)],
@@ -896,7 +904,7 @@ async def test_a_confirm_by_an_owner_being_revoked_waits_and_is_refused(world: W
 
     async def revoke_alice() -> None:
         async with world.db.transaction() as tx:
-            await unassign(tx, ALICE, OWNER_ROLE)
+            await unassign(tx, ALICE, OWNER_ROLE, reductions=NO_RESTORE_LEDGER)
             await held.wait()
 
     revoking = asyncio.create_task(revoke_alice())

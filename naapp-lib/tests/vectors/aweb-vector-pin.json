@@ -22,7 +22,6 @@
     "page-action-prepare-v1.json": "64450947f4bc834677623abfff718f50aee4d3a09696be3a24de62c937e322f5",
     "page-proposal-v1.json": "fe8b53f3610cd195a27f34ac05e9bcdeba4d435f2f53751380a619acd64790f2",
     "passkey-evidence-v1.json": "440d6b28c80e7002b490c73b6ea2f27ec3bd191788b5fd490a4eac0671411b6e",
-    "principal-attestation-v1.json": "08c7e455bb677d343f53608ad9fca55034af332f165bb621ab5fcb2af5552bca",
     "secrets-runner-protocol-v1.json": "9781c12e2465c0f94eac8bba866151c17910c5e945aeafec740d0ab2b77f022e",
     "signature-point-encoding-v2.json": "ad48e103472893471a281389e8896ce2fd46128f0f5ba123cf9444bd75d2e52a",
     "signature-primitives-v1.json": "e1f42e591faaaeaacd5dcd731008c651fe085ee17f3b7d58c612cbc093aaaec0",

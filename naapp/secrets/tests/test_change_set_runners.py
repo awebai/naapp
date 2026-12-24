@@ -10,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from aweb_naapp.console import ConsoleSession
 from aweb_naapp.hooks.strictjson import encode_base64url
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.roles import unassign
 from aweb_naapp_testing.owner_acts import INSTALLATION_ID
 from awid.did import did_from_public_key
@@ -199,6 +200,6 @@ async def test_a_revoked_owner_cannot_read_registration_material(runner_world):
     async with w.db.transaction() as tx:
         result = await confirm_in(w, tx, change)
     async with w.db.transaction() as tx:
-        await unassign(tx, ALICE, OWNER_ROLE)
+        await unassign(tx, ALICE, OWNER_ROLE, reductions=NO_RESTORE_LEDGER)
     with pytest.raises(ChangeRefused):
         await owner_confirmation_result(w.db, w.directory, result, alice)

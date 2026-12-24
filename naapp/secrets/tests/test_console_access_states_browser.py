@@ -5,6 +5,7 @@ import asyncio
 import json
 
 import pytest
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.roles import unassign
 from aweb_naapp_testing.owner_acts import INSTALLATION_ID
 from playwright.async_api import expect
@@ -259,7 +260,7 @@ async def test_an_unknown_secret_and_changed_access_as_the_browser_shows_them(
 
         async def withdraw():
             async with world.db.transaction() as tx:
-                await unassign(tx, ALICE, OWNER_ROLE)
+                await unassign(tx, ALICE, OWNER_ROLE, reductions=NO_RESTORE_LEDGER)
                 holding.set()
                 await release.wait()
 
@@ -349,7 +350,7 @@ async def test_keyboard_only_list_secret_return_and_cancelled_narrowing(
     (tmp_path / "confirm-dialogs.json").write_text(json.dumps(asked))
     assert asked == [
         "Revoke this grant?",
-        f"Remove this agent from the role {READERS}?",
+        f"Remove this member from the role {READERS}?",
     ]
     # Cancelling either confirmation changes nothing.
     assert await admission(uses, DB_AGENT, ORDERS_DB, INSERT.operation_id, 1) is None

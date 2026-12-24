@@ -112,7 +112,7 @@ async def test_withdrawal_between_projection_and_hold_refuses(enrolled):
     service = authority(enrolled)
     target = await service.session_target(PublicScope(), team_id=TEAM)
     async with enrolled.db.transaction() as tx:
-        await unassign(tx, ALICE, OWNER_ROLE)
+        await unassign(tx, ALICE, OWNER_ROLE, reductions=NO_RESTORE_LEDGER)
     async with enrolled.db.transaction() as tx:
         with pytest.raises(HTTPException) as refused:
             await hold(service, tx, target)
@@ -123,7 +123,7 @@ async def test_role_reassignment_does_not_heal_an_outstanding_target(enrolled):
     service = authority(enrolled)
     target = await service.session_target(PublicScope(), team_id=TEAM)
     async with enrolled.db.transaction() as tx:
-        await unassign(tx, ALICE, OWNER_ROLE)
+        await unassign(tx, ALICE, OWNER_ROLE, reductions=NO_RESTORE_LEDGER)
         await assign(tx, ALICE, OWNER_ROLE)
     async with enrolled.db.transaction() as tx:
         with pytest.raises(HTTPException):
@@ -177,7 +177,7 @@ async def test_lost_holding_before_b3_preparation_is_final_even_during_recovery(
     await _apply(enrolled, "human-credential.replace", ALICE, "alice-new@example.com")
     assert await enrolled.passkeys.recovery_pending_until(target.b3_scope) is not None
     async with enrolled.db.transaction() as tx:
-        await unassign(tx, ALICE, OWNER_ROLE)
+        await unassign(tx, ALICE, OWNER_ROLE, reductions=NO_RESTORE_LEDGER)
         if regrant:
             await assign(tx, ALICE, OWNER_ROLE)
     async with enrolled.db.transaction() as tx:
@@ -196,7 +196,7 @@ async def test_revoked_holding_is_final_even_when_b3_requires_renewal(enrolled, 
     else:
         assert await enrolled.passkeys.designated_approver(scope) is not None
     async with enrolled.db.transaction() as tx:
-        await unassign(tx, ALICE, OWNER_ROLE)
+        await unassign(tx, ALICE, OWNER_ROLE, reductions=NO_RESTORE_LEDGER)
     assert await enrolled.directory.owner_of(enrolled.db, scope) is None
     with pytest.raises(HTTPException) as refused:
         await authority(enrolled).session_target(PublicScope(), team_id=TEAM)
@@ -262,7 +262,7 @@ async def test_late_check_observes_local_withdrawal_without_rearming(enrolled):
     async with enrolled.db.transaction() as tx:
         held = await hold(service, tx, target)
         assert await service.check_session_target(tx, held)
-        await unassign(tx, ALICE, OWNER_ROLE)
+        await unassign(tx, ALICE, OWNER_ROLE, reductions=NO_RESTORE_LEDGER)
         assert not await service.check_session_target(tx, held)
 
 
@@ -348,7 +348,7 @@ async def test_hold_serializes_withdrawal_without_locking_another_owner(enrolled
         async with enrolled.db.transaction() as tx:
             if report_pid:
                 writer_pid.set_result(await tx.fetch_value("SELECT pg_backend_pid()"))
-            await unassign(tx, principal, OWNER_ROLE)
+            await unassign(tx, principal, OWNER_ROLE, reductions=NO_RESTORE_LEDGER)
 
     writer = None
     try:

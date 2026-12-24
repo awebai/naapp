@@ -96,7 +96,6 @@ async def test_confirmed_empty_root_can_restage_without_resurrecting_value_or_ch
                 grant=uses.grant,
                 principal=REQUESTER,
                 request=use_request("empty-root-after-recovery"),
-                attestation=None,
                 now=uses.clock(),
                 clock=uses.clock,
             )

@@ -54,12 +54,21 @@ class HumanNamespace:
     domain: str
     authority: Callable[[str], Awaitable[DomainAuthority]]
 
-    async def register(self, member: Member) -> HumanMember:
+    async def register(self, member: Member, *, name: str | None = None) -> HumanMember:
         """Register ``member`` as a human member of its team, whose team the
-        caller has added to the registry with ``member``'s team key."""
+        caller has added to the registry with ``member``'s team key. With
+        ``name``, the namespace's controller first registers the address
+        ``<domain>/<name>`` for the person's ID, and the member's certificate
+        claims it as ``member_address``: the order in which an organisation
+        issues a person (ID, address, admission)."""
         client = self.client
         principal = (await client.register_did(member.did_key, bytes(member.member_key))).did_aw
         member.extra_cert_fields = {"member_did_aw": principal}
+        if name is not None:
+            await client.register_address(
+                self.domain, name, principal, self.controller_seed, member.did_key
+            )
+            member.extra_cert_fields["member_address"] = f"{self.domain}/{name}"
         await self.registry.add_certificate(member.certificate(), team_key=member.team_key)
         fields = {
             "v": 1,

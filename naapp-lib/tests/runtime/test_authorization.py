@@ -103,12 +103,20 @@ async def member(registry) -> Member:
     return member
 
 
-def serve(grants, policy, tools=None, caller="agent"):
+async def not_a_person() -> bool:
+    return False
+
+
+async def a_person() -> bool:
+    return True
+
+
+def serve(grants, policy, tools=None, person=not_a_person):
     tools = tools or DeclaredTools.from_manifest(load_manifest(canonical_bytes(MANIFEST)))
 
     async def on_principal(request, principal):
         authorization = await authorize_request(
-            request, principal=principal, caller=caller, tools=tools, grants=grants, policy=policy,
+            request, principal=principal, person=person, tools=tools, grants=grants, policy=policy,
         )
         return {
             "tool": authorization.tool.name,
@@ -119,8 +127,8 @@ def serve(grants, policy, tools=None, caller="agent"):
     return on_principal
 
 
-async def call(registry, member, grants, policy, method, path, *, tools=None, caller="agent"):
-    on_principal = serve(grants, policy, tools, caller)
+async def call(registry, member, grants, policy, method, path, *, tools=None, person=not_a_person):
+    on_principal = serve(grants, policy, tools, person)
     async with relying_app(registry, public_origin=ORIGIN, on_principal=on_principal) as (client, _):
         return await client.request(method, path, headers=member.headers(aud=ORIGIN, method=method, path=path))
 
@@ -259,7 +267,7 @@ async def test_raw_dot_segments_are_refused_before_matching(registry, member, pa
             request, public_origin=ORIGIN, team_cache=cache, identity_registry=identity
         )
         await authorize_request(
-            request, principal=principal, caller="agent", tools=tools, grants=grants, policy=Policy()
+            request, principal=principal, person=not_a_person, tools=tools, grants=grants, policy=Policy()
         )
         return {}
 
@@ -294,7 +302,7 @@ async def test_encoded_slash_cannot_reach_a_second_declared_route(registry, memb
         principal = await authenticate_request(
             request, public_origin=ORIGIN, team_cache=cache, identity_registry=identity
         )
-        authorization = await authorize_request(request, principal=principal, caller="agent", tools=tools,
+        authorization = await authorize_request(request, principal=principal, person=not_a_person, tools=tools,
                                                 grants=grants,
                                                 policy=Policy())
         return authorization.tool.name
@@ -384,24 +392,64 @@ async def test_policy_http_refusal_from_the_app_propagates(registry, member):
     assert response.json() == {"detail": {"code": "resource_not_found"}}
 
 
-@pytest.mark.parametrize("caller,contexts,admitted", [
-    ("agent", ["agent"], True),
-    ("agent", ["surface"], False),
-    ("agent", ["hook"], False),
-    ("surface", ["surface"], True),
-    ("surface", ["agent"], False),
-    ("surface", ["hook"], False),
+@pytest.mark.parametrize("person,contexts,admitted", [
+    (not_a_person, ["agent"], True),
+    (not_a_person, ["agent", "surface"], True),
+    (not_a_person, ["surface"], False),
+    (not_a_person, ["hook"], False),
+    (a_person, ["surface"], True),
+    (a_person, ["agent"], True),
+    (a_person, ["hook"], False),
 ])
-async def test_a_tool_admits_only_the_caller_contexts_it_declares(registry, member, caller, contexts, admitted):
+async def test_a_tool_admits_only_the_callers_it_declares(registry, member, person, contexts, admitted):
     grants = InstalledGrants({TEAM_ID: fresh("fixture:read")})
     tools = declared(
         {"name": "list", "method": "GET", "path": "/v1/items", "scopes": ["fixture:read"],
          "invocation_contexts": contexts},
         version=2,
     )
-    response = await call(registry, member, grants, Policy(), "GET", "/v1/items", tools=tools, caller=caller)
+    response = await call(registry, member, grants, Policy(), "GET", "/v1/items", tools=tools, person=person)
     if admitted:
         assert response.status_code == 200, response.text
     else:
         assert detail_code(response) == "tool_context_denied"
-        assert grants.asked == []
+        # Only a surface-only tool reads the installation grant before it asks who calls.
+        assert (grants.asked == []) is ("surface" not in contexts)
+
+
+async def test_an_agent_tool_never_asks_whether_the_caller_is_a_person(registry, member):
+    async def unasked() -> bool:
+        raise AssertionError("an agent tool needs no registry read")
+
+    grants = InstalledGrants({TEAM_ID: fresh("fixture:read")})
+    response = await call(registry, member, grants, Policy(), "GET", "/v1/items", person=unasked)
+    assert response.status_code == 200, response.text
+
+
+async def test_a_surface_only_tool_is_refused_when_the_registry_cannot_say(registry, member):
+    async def unavailable() -> bool:
+        raise HTTPException(status_code=503, detail={"code": "authority_unavailable"})
+
+    grants = InstalledGrants({TEAM_ID: fresh("fixture:read")})
+    tools = declared(
+        {"name": "list", "method": "GET", "path": "/v1/items", "scopes": ["fixture:read"],
+         "invocation_contexts": ["surface"]},
+        version=2,
+    )
+    response = await call(registry, member, grants, Policy(), "GET", "/v1/items", tools=tools, person=unavailable)
+    assert (response.status_code, detail_code(response)) == (503, "authority_unavailable")
+
+
+async def test_a_surface_only_tool_asks_no_registry_for_a_team_without_the_app(registry, member):
+    async def unasked() -> bool:
+        raise AssertionError("no registry read for a caller whose team has no installation")
+
+    tools = declared(
+        {"name": "list", "method": "GET", "path": "/v1/items", "scopes": ["fixture:read"],
+         "invocation_contexts": ["surface"]},
+        version=2,
+    )
+    response = await call(
+        registry, member, InstalledGrants({}), Policy(), "GET", "/v1/items", tools=tools, person=unasked
+    )
+    assert (response.status_code, detail_code(response)) == (403, "scope_denied")

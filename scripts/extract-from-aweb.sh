@@ -75,7 +75,6 @@ kept_paths=(
   docs/vectors/page-format-v1.json
   docs/vectors/page-proposal-v1.json
   docs/vectors/passkey-evidence-v1.json
-  docs/vectors/principal-attestation-v1.json
   docs/vectors/secrets-runner-http-v1.json
   docs/vectors/secrets-runner-protocol-v1.json
   docs/vectors/signature-point-encoding-v2.json

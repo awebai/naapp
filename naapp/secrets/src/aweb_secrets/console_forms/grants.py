@@ -245,7 +245,6 @@ def access_changes(
                 "open_request": open_request,
                 "request": {"max_bytes": 65536},
                 "result": {"max_bytes": result_bytes},
-                "requires_attestation": None,
                 "distinct_approver": "required",
             }
         )
@@ -334,28 +333,28 @@ def who_fields(team_id: str, agents: list[SeenAgent], *, roles: bool) -> str:
     """Who may use it: the whole team (the default), named permanent agents, and,
     on the grant form only, a Secrets role."""
     seen = (
-        '<ul class="agents" aria-label="Agents seen by this installation">'
+        '<ul class="agents" aria-label="Members seen by this installation">'
         + "".join(_picked(agent, team_id) for agent in agents)
         + "</ul>"
         if agents
-        else "<p>No permanent agent of this team has used Secrets yet.</p>"
+        else "<p>No member of this team with a permanent id has used Secrets yet.</p>"
     )
     return (
         '<fieldset class="card"><legend>Who may use it</legend>'
         + _radio("who", "team", "The whole team", checked=True)
-        + f"<p>Any agent of {escape(team_id)} with a current certificate, "
-        "including agents started for a single task. It can be used from every machine "
-        "any member runs agents on.</p>"
-        + _radio("who", "agents", "Named permanent agents")
-        + "<p>A named agent’s credential can be used from wherever that agent’s key is, "
+        + f"<p>Any member of {escape(team_id)} with a current certificate, people and "
+        "agents, including agents started for a single task. It can be used from every "
+        "machine any member runs agents on.</p>"
+        + _radio("who", "agents", "Named members")
+        + "<p>A named member’s credential can be used from wherever that member’s key is, "
         "and by anything with access to that key.</p>"
-        + "<p>Picked from the agents this installation has seen:</p>"
+        + "<p>Picked from the members this installation has seen:</p>"
         + seen
-        + '<p><label for="grant-agent_entered">Or enter permanent agent ids (did:aw), '
+        + '<p><label for="grant-agent_entered">Or enter member ids (did:aw), '
         'one per line</label><br><textarea id="grant-agent_entered" name="agent_entered" '
         'cols="24" rows="2" autocomplete="off" aria-describedby="grant-agent-entered-help">'
         "</textarea></p>"
-        + '<p id="grant-agent-entered-help">An entered id names an agent this installation '
+        + '<p id="grant-agent-entered-help">An entered id names a member this installation '
         "has not seen yet; check it before you confirm.</p>"
         + (_role_fields() if roles else "")
         + "</fieldset>"
@@ -429,8 +428,8 @@ def policy_fields() -> str:
         '<option value="per_use">My passkey approval for every use</option></select></p>'
         "<p>The secret’s own approval requirements still apply; you approve those uses with your passkey. A use approval expires after 15 minutes.</p>"
         + _input("capacity", "Uses per window", kind="number", extra='min="1" value="30"')
-        + "<p>For the whole team, this bounds all its agents’ uses together; "
-        "otherwise each agent’s own.</p>"
+        + "<p>For the whole team, this bounds all its members’ uses together; "
+        "otherwise each member’s own.</p>"
         + _input("window_s", "Rate window in seconds", kind="number", extra='min="1" value="3600"')
         + "</fieldset>"
     )

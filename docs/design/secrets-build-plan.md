@@ -63,7 +63,7 @@ train lands it on main.
 ```text
 Hook contract (X1) + S0 contract vectors                        Built
 Shared aweb_naapp pieces: S1 egress · S2 idempotency · S3 dispatch
-    S4 console session · S5 role assignments · S6 attestation   Built
+    S4 console session · S5 role assignments                    Built
 secrets app: S7 skeleton · S8 records and admission              Built
     S11 broker path · S12 approvals                             Built
     S9 custody · S10 console · S13 dispatch and audit
@@ -142,7 +142,6 @@ secrets deployment itself, in the way aweb-acgh.12 operates hosted logs.
 | ID | Requirement | Board ref | Needed by |
 | --- | --- | --- | --- |
 | HO1 | **Owner acts on fresh interactive step-up.** The custodial deployment signs `aweb.owner-act/1` only for an organization owner, and only after a fresh, interactive step-up, never with a stored credential, API key or MCP token. It discloses that the custodian can mint owner acts. | L1, aweb-acgg.21 | S10 bootstrap and recovery |
-| HO2 | **Principal attestations** (`aweb.principal-attestation/1`, §4.6) issued under the S6 contract for every request signed under custody, with the issuer key registered as a custodian. L1 carries it; L2 attaches it to MCP calls with `channel: mcp_l2` and the OAuth human handle. The verifier side is on main (S6). HO2 stays a launch gate: it gates S21 (decision 2). | L1, aweb-acgg.21; L2, aweb-abzo | S8 `requires_attestation`; S21 |
 | HO3 | **L2 exposure follows `invocation_contexts`.** List and call only `agent` tools, mint `trace_id` per call, and never log tool parameters or results. | L2, aweb-abzo | S16, S20 |
 | HO4 | **The secrets surface and `link_out`** rendered by the member page surface, with `link_out` opening only the installed app's own origin. | L3, aweb-acgg.22 | S16, S20 |
 | HO5 | **Operate the secrets deployment.** **Open (aweb-acgh.14).** Two hosts: the agent API origin and the console origin, with the WebAuthn RP ID equal to the exact console host. AWS KMS, with one dedicated key whose policy lets only the service role encrypt, decrypt or generate data keys, and a least-privilege credential delivered as a platform secret file, with a rotation runbook. Workload identity to KMS where the platform offers it. Approval email through the existing AWS SES setup. A deploy-level egress policy with no internal destinations. **Open (aweb-acgh.18.51):** a deploy setting that lists the deployment's own egress and metadata addresses as denied; secrets has no setting to supply that list. `SECRETS_EGRESS_CA_FILE` is a trust anchor for tests and self-hosting; production leaves it unset, and TLS verification itself is never off. Core dumps disabled. Library's ops pattern. | aweb-acgh.14 | S9, S18 |
@@ -217,15 +216,10 @@ Paths below abbreviate `naapp-lib/src/aweb_naapp/` as `aweb_naapp/` and
 
 ### S6. Principal attestation contract
 
-- **Status: Built (aweb-acgh.18.7).**
-- **Where:** the contract `docs/principal-attestation.md`, the vectors
-  `docs/vectors/principal-attestation-v1.json`, and the verifier
-  `verify_principal_attestation` in `aweb_naapp/runtime/attestation.py`.
-  `secrets.md` §4.6 cites the frozen contract.
-- **Known limit:** only the hosted custodial path issues attestations (HO2), so
-  a self-hosted surface host cannot call surface-only tools until it can sign
-  `aweb.principal-attestation/1` from its own controller. That is a later
-  identity-path item, not part of S6.
+- **Status: Withdrawn.** A person is told from an agent by their ID's kind
+  (aweb's app-manifest contract, "Tool invocation contexts"; `secrets.md`
+  §4.6). The verifier, its vectors and the policy's `requires_attestation`
+  are deleted, and HO2 with them.
 
 ### S7. secrets app skeleton
 
@@ -243,8 +237,7 @@ Paths below abbreviate `naapp-lib/src/aweb_naapp/` as `aweb_naapp/` and
 - **Scope:** the records of §4.3–§4.4 and §8.1; the §4.1 admission order with
   `request_id` deduplication through S2; rate buckets on the shared
   `aweb_naapp.ratelimit` (decision 58) and time windows, charged inside the
-  admission transaction; the `standard` and `sensitive` rules;
-  `requires_attestation` verified against the S6 verifier. Multi-grant
+  admission transaction; the `standard` and `sensitive` rules. Multi-grant
   admission takes direct grants, then role grants, by `grant_id`; the first
   admitting grant wins and only its policy is charged; an unconfirmed secret
   is refused with `secret_disabled` (decision 46). Job definitions and run
@@ -526,7 +519,7 @@ Paths below abbreviate `naapp-lib/src/aweb_naapp/` as `aweb_naapp/` and
   The executable journey is not.
 - **Review:** R+A.
 - **Repo/path:** `naapp/secrets/e2e/`.
-- **Depends on:** S8–S19; HO2–HO4 for the hosted paths.
+- **Depends on:** S8–S19; HO3–HO4 for the hosted paths.
 - **M9:** Juan's six-step journey in `RELEASE.md`, on the real path with
   logs ingest (decisions 85 and 87). It is the first-release acceptance.
 - **After the first release (aweb-acgh.18.22):** the full suite (decision 85).
@@ -536,8 +529,7 @@ Paths below abbreviate `naapp-lib/src/aweb_naapp/` as `aweb_naapp/` and
   rows for derived and short-lived issuance, through the real STS test account.
 - **Acceptance:** all rows pass; each harness states whether it was shown to
   fail for its target fault; the L2 cases show that a listed tool without a
-  grant is refused and that `requires_attestation` passes only with a valid HO2
-  attestation.
+  grant is refused.
 
 ### S21. Launch gate
 
@@ -545,7 +537,7 @@ Paths below abbreviate `naapp-lib/src/aweb_naapp/` as `aweb_naapp/` and
 - **Owner:** the coordinator.
 - **Depends on:** M9, the first-release journey of S20 (the full S20 suite
   comes after the first release, decision 85); X14 (logs ingests secrets' real
-  events end to end); S6 and HO2 (decision 2); Athena's final review across
+  events end to end); Athena's final review across
   S0–S19 and M9.
 - **Done-signal:** Juan's go, recorded. Then S18's first production deploy.
 

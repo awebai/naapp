@@ -13,6 +13,7 @@ from dataclasses import replace
 from aweb_naapp_testing.owner_acts import INSTALLATION_ID, TEAM_ID
 from aweb_naapp_testing.webauthn import SoftAuthenticator
 
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.roles import apply_roles_migrations, begin_holding, end_holding, holding_scope
 from aweb_naapp.runtime.human_roles import HumanRoleHoldings
 from aweb_naapp.runtime.installation import AdmittedInstallation
@@ -120,7 +121,12 @@ async def test_no_holding_reads_as_none_even_with_an_approver(pw: PasskeyWorld):
     await held(pw)
     async with pw.passkeys.db.transaction() as tx:
         await end_holding(
-            tx, installation_id=INSTALLATION_ID, team_id=TEAM_ID, role=ROLE, principal=PRINCIPAL
+            tx,
+            installation_id=INSTALLATION_ID,
+            team_id=TEAM_ID,
+            role=ROLE,
+            principal=PRINCIPAL,
+            reductions=NO_RESTORE_LEDGER,
         )
     assert await read(store, pw) is None
 
@@ -168,7 +174,12 @@ async def test_an_ended_holding_reads_as_none_by_its_scope(pw: PasskeyWorld):
     await enrolled(pw)
     async with pw.passkeys.db.transaction() as tx:
         await end_holding(
-            tx, installation_id=INSTALLATION_ID, team_id=TEAM_ID, role=ROLE, principal=PRINCIPAL
+            tx,
+            installation_id=INSTALLATION_ID,
+            team_id=TEAM_ID,
+            role=ROLE,
+            principal=PRINCIPAL,
+            reductions=NO_RESTORE_LEDGER,
         )
     assert await read_scope(store, pw) is None
 

@@ -84,7 +84,7 @@ async def test_an_owner_logs_in_with_a_passkey_and_a_revoked_role_ends_the_sessi
         assert (await human.get("/session")).json()["scope"] == scope
         assert (await agent.get("/session")).status_code == 404
         async with world.db.transaction() as tx:
-            await unassign(tx, ALICE, OWNER_ROLE)
+            await unassign(tx, ALICE, OWNER_ROLE, reductions=NO_RESTORE_LEDGER)
         assert (await human.get("/session")).status_code == 401
         assert (await human.post("/login/options", json={"scope": scope})).status_code == 401
 

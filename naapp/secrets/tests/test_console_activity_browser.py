@@ -58,7 +58,7 @@ async def test_activity_browser_preserves_original_event_and_bounded_fields(
         entry = page.locator(f'[data-event-id="{event_id}"]')
         await expect(entry).to_be_visible()
         await expect(entry).to_contain_text("grant_missing")
-        await expect(entry).to_contain_text("Agent")
+        await expect(entry).to_contain_text("Member")
         await page.screenshot(path=tmp_path / f"activity-{width}.png", full_page=True)
         assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         assert await world.db.fetch_value("SELECT COUNT(*) FROM {{tables.intents}}") == 0

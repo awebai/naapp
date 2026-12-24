@@ -12,8 +12,8 @@ from typing import Annotated
 
 import httpx
 import pytest
-from aweb_naapp_testing import Member, attested, did_key
-from awid.attestation_records import ATTESTATION_HEADER
+from aweb_naapp_testing import Member, did_key
+from aweb_naapp_testing.human_members import human_namespace
 from awid.did import stable_id_from_did_key
 from awid_service.testing import REGISTRY_URL, SERVICE_TOKEN
 from fastapi import Depends, FastAPI, Request
@@ -563,11 +563,10 @@ SURFACE_ONLY = {"name": "surface-op", "method": "POST", "path": "/v1/surface-op"
 HOOK_ONLY = {"name": "hook-op", "method": "POST", "path": "/v1/hook-op", "scopes": ["example:write"],
              "invocation_contexts": ["hook"]}
 CONTEXT_TOOLS = (CREATE, AGENT_ONLY, SURFACE_ONLY, HOOK_ONLY)
-CUSTODIAN = "custodian.example"
 
 
 async def _running_contexts(
-    registry, app_database_url: str, tmp_path: Path, member: Member
+    registry, app_database_url: str, tmp_path: Path, team_id: str
 ) -> AsyncIterator[httpx.AsyncClient]:
     settings = ExampleSettings(_env_file=None, database_url=app_database_url, awid_registry_url=REGISTRY_URL)
     runtime = NaappRuntime(
@@ -576,15 +575,16 @@ async def _running_contexts(
         migrations_path=_migrations(tmp_path),
         manifest_path=_manifest(tmp_path, *CONTEXT_TOOLS, version=2),
         awid_transport=registry.transport,
+        # A member with a stable ID has its identity read under the namespace's authority.
+        awid_domain_verifier=registry.namespace_authority,
     )
     app = FastAPI(lifespan=runtime.lifespan)
     authorized = runtime.authorized(
-        grants=InstalledTeams({member.team_id: frozenset({"example:write"})}), policy=allow_all
+        grants=InstalledTeams({team_id: frozenset({"example:write"})}), policy=allow_all
     )
 
     async def admitted(auth: Annotated[Authorization, Depends(authorized)]) -> dict[str, object]:
-        attestation = auth.attestation
-        return {"tool": auth.tool.name, "channel": None if attestation is None else attestation.channel}
+        return {"tool": auth.tool.name}
 
     for tool in CONTEXT_TOOLS:
         app.add_api_route(tool["path"], admitted, methods=[tool["method"]])
@@ -593,14 +593,11 @@ async def _running_contexts(
             yield client
 
 
-async def _outcomes(client: httpx.AsyncClient, member: Member, **attestation: object) -> dict[str, object]:
+async def _outcomes(client: httpx.AsyncClient, member: Member) -> dict[str, object]:
     """Each context tool's outcome for one caller: 200, or the refusal code."""
     outcomes: dict[str, object] = {}
     for tool in CONTEXT_TOOLS:
-        signed = _signed(member, tool["path"])
-        if attestation:
-            signed["headers"] = attested(member, signed["headers"], **attestation)  # type: ignore[arg-type]
-        response = await client.post(tool["path"], **signed)
+        response = await client.post(tool["path"], **_signed(member, tool["path"]))
         outcomes[tool["name"]] = 200 if response.status_code == 200 else (
             response.status_code, response.json()["detail"]["code"]
         )
@@ -610,76 +607,73 @@ async def _outcomes(client: httpx.AsyncClient, member: Member, **attestation: ob
 DENIED = (403, "tool_context_denied")
 
 
-async def test_an_unattested_member_calls_as_an_agent(registry, app_database_url, tmp_path, member):
-    async for client in _running_contexts(registry, app_database_url, tmp_path, member):
+def _teammate(member: Member, alias: str) -> Member:
+    return Member(
+        team_id=member.team_id, team_key=member.team_key, alias=alias, certificate_id=f"cert-{alias}"
+    )
+
+
+async def test_an_agent_calls_agent_tools_and_no_surface_only_tool(
+    registry, app_database_url, tmp_path, member
+):
+    async for client in _running_contexts(registry, app_database_url, tmp_path, member.team_id):
         assert await _outcomes(client, member) == {
             "create": 200, "agent-op": 200, "surface-op": DENIED, "hook-op": DENIED,
         }
 
 
-async def test_a_verified_dashboard_attestation_calls_as_a_surface(registry, app_database_url, tmp_path, member):
-    issuer = SigningKey.generate()
-    await registry.add_custody(member, custodian_id=CUSTODIAN, issuer=issuer)
-    async for client in _running_contexts(registry, app_database_url, tmp_path, member):
-        outcomes = await _outcomes(client, member, issuer=issuer, custodian_id=CUSTODIAN, channel="dashboard")
-        assert outcomes == {"create": 200, "agent-op": DENIED, "surface-op": 200, "hook-op": DENIED}
-
-
-@pytest.mark.parametrize("channel", ["mcp_l2", "api"])
-async def test_a_verified_agent_channel_attestation_calls_as_an_agent(
-    registry, app_database_url, tmp_path, member, channel
-):
-    issuer = SigningKey.generate()
-    await registry.add_custody(member, custodian_id=CUSTODIAN, issuer=issuer)
-    async for client in _running_contexts(registry, app_database_url, tmp_path, member):
-        outcomes = await _outcomes(client, member, issuer=issuer, custodian_id=CUSTODIAN, channel=channel)
-        assert outcomes == {"create": 200, "agent-op": 200, "surface-op": DENIED, "hook-op": DENIED}
-
-
-async def test_an_attestation_by_an_unregistered_issuer_is_refused_for_every_tool(
+async def test_a_person_calls_surface_only_tools_and_agent_tools(
     registry, app_database_url, tmp_path, member
 ):
-    await registry.add_custody(member, custodian_id=CUSTODIAN, issuer=SigningKey.generate())
-    async for client in _running_contexts(registry, app_database_url, tmp_path, member):
-        outcomes = await _outcomes(
-            client, member, issuer=SigningKey.generate(), custodian_id=CUSTODIAN, channel="dashboard"
-        )
-        assert set(outcomes.values()) == {(403, "attestation_issuer_unregistered")}
+    """aweb's app-manifest contract, "Tool invocation contexts": a person is
+    told from an agent by their ID's kind, whoever holds their key."""
+    ana = _teammate(member, "ana")
+    async with human_namespace(registry, member.team_id.split(":", 1)[1]) as namespace:
+        await namespace.register(ana, name="ana")
+        async for client in _running_contexts(registry, app_database_url, tmp_path, member.team_id):
+            assert await _outcomes(client, ana) == {
+                "create": 200, "agent-op": 200, "surface-op": 200, "hook-op": DENIED,
+            }
 
 
-async def test_an_attestation_that_does_not_parse_is_refused(registry, app_database_url, tmp_path, member):
-    async for client in _running_contexts(registry, app_database_url, tmp_path, member):
-        signed = _signed(member, CREATE["path"])
-        signed["headers"] = {**signed["headers"], ATTESTATION_HEADER: "not-an-attestation"}  # type: ignore[dict-item]
-        response = await client.post(CREATE["path"], **signed)
-    assert (response.status_code, response.json()["detail"]["code"]) == (403, "attestation_invalid")
-
-
-async def test_an_unreadable_attestation_registry_refuses_as_unavailable(
+async def test_a_stable_id_that_is_no_registered_human_is_no_person(
     registry, app_database_url, tmp_path, member
 ):
-    issuer = SigningKey.generate()
-    await registry.add_custody(member, custodian_id=CUSTODIAN, issuer=issuer)
-
-    def custody_unavailable(request: httpx.Request, response: httpx.Response) -> None:
-        if "/custod" in request.url.path:
-            response.status_code = 503
-
-    registry.transport.fault = custody_unavailable
-    async for client in _running_contexts(registry, app_database_url, tmp_path, member):
-        outcomes = await _outcomes(client, member, issuer=issuer, custodian_id=CUSTODIAN, channel="dashboard")
-    assert set(outcomes.values()) == {(503, "authority_unavailable")}
+    bot = _teammate(member, "bot")
+    async with human_namespace(registry, member.team_id.split(":", 1)[1]) as namespace:
+        stable_id = (await namespace.client.register_did(bot.did_key, bytes(bot.member_key))).did_aw
+        bot.extra_cert_fields = {"member_did_aw": stable_id}
+        await registry.add_certificate(bot.certificate(), team_key=bot.team_key)
+        async for client in _running_contexts(registry, app_database_url, tmp_path, member.team_id):
+            assert await _outcomes(client, bot) == {
+                "create": 200, "agent-op": 200, "surface-op": DENIED, "hook-op": DENIED,
+            }
 
 
-async def test_the_admitted_request_carries_its_verified_attestation(registry, app_database_url, tmp_path, member):
-    issuer = SigningKey.generate()
-    await registry.add_custody(member, custodian_id=CUSTODIAN, issuer=issuer)
-    async for client in _running_contexts(registry, app_database_url, tmp_path, member):
-        plain = await client.post(CREATE["path"], **_signed(member, CREATE["path"]))
-        signed = _signed(member, CREATE["path"])
-        signed["headers"] = attested(  # type: ignore[arg-type]
-            member, signed["headers"], issuer=issuer, custodian_id=CUSTODIAN, channel="dashboard"
-        )
-        dashboard = await client.post(CREATE["path"], **signed)
-    assert plain.json()["channel"] is None
-    assert dashboard.json()["channel"] == "dashboard"
+async def test_an_unreachable_registry_refuses_the_surface_only_call_and_no_agent_tool(
+    registry, app_database_url, tmp_path, member
+):
+    ana = _teammate(member, "ana")
+    async with human_namespace(registry, member.team_id.split(":", 1)[1]) as namespace:
+        await namespace.register(ana, name="ana")
+        asked: list[str] = []
+
+        def identity_unavailable(request: httpx.Request, response: httpx.Response) -> None:
+            if "/v1/did/" in request.url.path or "/v1/ids/" in request.url.path:
+                asked.append(request.url.path)
+                response.status_code = 503
+
+        async for client in _running_contexts(registry, app_database_url, tmp_path, member.team_id):
+            # The person's membership and identity are read once, before the registry fails.
+            assert (await client.post(CREATE["path"], **_signed(ana, CREATE["path"]))).status_code == 200
+            registry.transport.fault = identity_unavailable
+            agent_tool = await client.post(AGENT_ONLY["path"], **_signed(ana, AGENT_ONLY["path"]))
+            assert agent_tool.status_code == 200, agent_tool.text
+            assert asked == []
+            surface_only = await client.post(
+                SURFACE_ONLY["path"], **_signed(ana, SURFACE_ONLY["path"])
+            )
+    assert (surface_only.status_code, surface_only.json()["detail"]["code"]) == (
+        503, "authority_unavailable",
+    )
+    assert asked

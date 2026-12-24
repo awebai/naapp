@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 
 import pytest
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.roles import has_role, unassign
 from aweb_naapp_testing.owner_acts import INSTALLATION_ID
 
@@ -44,7 +45,7 @@ async def _require(owners: World) -> None:
 async def _revoke_owner(owners: World, principal) -> None:
     """An owner's role is revoked, in the order withdrawal locks take: role first."""
     async with owners.db.transaction() as tx:
-        await unassign(tx, principal, OWNER_ROLE)
+        await unassign(tx, principal, OWNER_ROLE, reductions=NO_RESTORE_LEDGER)
         await keep_four_eyes_owners(
             tx, installation_id=INSTALLATION_ID, team_id=TEAM, directory=owners.directory
         )
@@ -96,7 +97,7 @@ async def test_without_four_eyes_an_owner_can_be_revoked(settings: World) -> Non
 async def _revoke_and_hold(owners: World, principal, held: asyncio.Event) -> None:
     """Revoke an owner, keeping the transaction open until ``held`` is set."""
     async with owners.db.transaction() as tx:
-        await unassign(tx, principal, OWNER_ROLE)
+        await unassign(tx, principal, OWNER_ROLE, reductions=NO_RESTORE_LEDGER)
         await keep_four_eyes_owners(
             tx, installation_id=INSTALLATION_ID, team_id=TEAM, directory=owners.directory
         )

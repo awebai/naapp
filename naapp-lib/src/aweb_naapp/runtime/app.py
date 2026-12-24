@@ -72,7 +72,7 @@ from aweb_naapp.manifest import (
     load_manifest,
 )
 from aweb_naapp.outbox import oldest_undelivered_age_seconds, run_drain
-from aweb_naapp.restore_ledger import RestoreLedger, RestoringManager
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER, Reductions, RestoringManager
 from aweb_naapp.robots import robots_txt
 from aweb_naapp.runtime.app_credentials import APP_GRANT_READ, HOOK_RESOLVE, AppCredentialSigner
 from aweb_naapp.runtime.app_keys import AppKeyError, declared_did_keys, load_app_key
@@ -268,8 +268,10 @@ class NaappRuntime:
             settings, self._manifest, directory=self._team_server_directory, reach=team_server_reach
         )
         self._installation_fence: InstallationFence | None = None
-        # While the app keeps a restore ledger: the manager db() hands out.
+        # While the app keeps a restore ledger: the manager db() hands out,
+        # and the ledger its components defer to.
         self._restoring: RestoringManager | None = None
+        self._reductions: Reductions = NO_RESTORE_LEDGER
         # Set by every builder that caches a component from the raw db().
         self._built_on_raw = False
         self._installation_grants = self._installation_grant_source(settings, team_server_reach)
@@ -509,22 +511,26 @@ class NaappRuntime:
         return self._restoring or self._database.db
 
     @contextmanager
-    def restoring(self, restore: RestoreLedger) -> Iterator[RestoringManager]:
-        """Hand out a RestoringManager on ``restore`` from db() while open.
+    def restoring(self, reductions: Reductions) -> Iterator[RestoringManager]:
+        """Hand out a RestoringManager on ``reductions``' ledger from db() while
+        open; the runtime's own components defer to ``reductions``.
         Enter after start-up, with the ledger on the raw database, before the
         app composes anything: it refuses once a runtime component has been
         cached from the raw manager, which would escape it."""
         if self._database is None:
             raise RuntimeError("naapp database is not initialized")
+        restore = reductions.restore
         if restore.content is not self._database.db:
             raise ValueError("the restore ledger must reduce the app's own database")
         if self._built_on_raw:
             raise RuntimeError("a runtime component was already built on the raw database")
         self._restoring = RestoringManager(restore)
+        self._reductions = reductions
         try:
             yield self._restoring
         finally:
             self._restoring = None
+            self._reductions = NO_RESTORE_LEDGER
             self._installation_fence = None
 
     def health_checks(self) -> dict[str, HealthCheck]:
@@ -593,6 +599,7 @@ class NaappRuntime:
                 app_id=self.manifest.app_id,
                 grants=self.installation_grants(),
                 monotonic=self.monotonic,
+                reductions=self._reductions,
             )
         return self._installation_fence
 

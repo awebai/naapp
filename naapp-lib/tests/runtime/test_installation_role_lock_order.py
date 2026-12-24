@@ -8,6 +8,7 @@ import time
 import pytest
 
 from aweb_naapp import roles
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.runtime.authorization import Grant
 from aweb_naapp.runtime.clock import seconds_to_ns
 from aweb_naapp.runtime.installation import (
@@ -58,6 +59,7 @@ async def test_role_hold_and_installation_retirement_do_not_deadlock(test_db_fac
 
     fence = InstallationFence(
         db, app_id="fixture", grants=AuthorityOutsideTransaction(), on_retire=on_retire,
+        reductions=NO_RESTORE_LEDGER,
     )
     async with db.transaction() as tx:
         admitted = await fence.admit(tx, grant("old-installation", 1))

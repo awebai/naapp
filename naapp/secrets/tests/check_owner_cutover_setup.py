@@ -540,7 +540,7 @@ def main():
         holding_scopes=is_holding_scope,
         proof_context=PasskeyContexts(app_id="secrets"),
     )
-    fence = InstallationFence(db, app_id="secrets", grants=Installations())
+    fence = InstallationFence(db, app_id="secrets", grants=Installations(), reductions=NO_RESTORE_LEDGER)
     cache = AWIDTeamCache(registry_url=REGISTRY_URL, ttl_seconds=60, service_token=SERVICE_TOKEN)
 
     async def current_team_key(team_id):

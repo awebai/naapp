@@ -15,6 +15,7 @@ import asyncpg
 import pytest
 from aweb_naapp.idempotency import apply_idempotency_migrations
 from aweb_naapp.ratelimit import apply_ratelimit_migrations
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.roles import apply_roles_migrations, assign, principal_key, unassign
 from aweb_naapp.runtime.attestation import VerifiedAttestation
 from aweb_naapp.runtime.authorization import Grant
@@ -148,7 +149,7 @@ async def db(clone_database, admission_template) -> AsyncDatabaseManager:
 
 @pytest.fixture
 def fence(db) -> InstallationFence:
-    return InstallationFence(db, app_id="secrets", grants=InstalledSecrets())
+    return InstallationFence(db, app_id="secrets", grants=InstalledSecrets(), reductions=NO_RESTORE_LEDGER)
 
 
 async def _install(

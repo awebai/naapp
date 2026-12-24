@@ -722,7 +722,7 @@ def create_service(
             # From here every transaction Secrets opens, the runtime's own
             # and the shared installation fence's included, is a restore
             # transaction: no path can lose a deferral to a plain one.
-            with runtime.restoring(restore):
+            with runtime.restoring(approval_reductions):
                 active = await _compose(
                     runtime, settings, provider, mailer, committer, response_key, run_dispatch,
                     previous, custody_ledger, tombstones, approval_reductions,

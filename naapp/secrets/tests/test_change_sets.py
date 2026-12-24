@@ -295,7 +295,7 @@ async def build_world(
         proof_context=PasskeyContexts(app_id=APP_ID),
     )
     installations = Installations()
-    fence = InstallationFence(db, app_id=APP_ID, grants=installations)
+    fence = InstallationFence(db, app_id=APP_ID, grants=installations, reductions=NO_RESTORE_LEDGER)
     await fence.refresh(TEAM)
     async with db.transaction() as tx:
         admitted = await fence.admit(tx, installations.grant)

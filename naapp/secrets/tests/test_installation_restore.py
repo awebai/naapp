@@ -58,7 +58,10 @@ async def _put_back(db, taken) -> None:
             for row in rows:
                 columns = ", ".join(f'"{c}"' for c in row.keys())
                 marks = ", ".join(f"${i}" for i in range(1, len(row) + 1))
-                await tx.execute(f"INSERT INTO {name} ({columns}) VALUES ({marks})", *row.values())
+                await tx.execute(
+                    f"INSERT INTO {name} ({columns}) OVERRIDING SYSTEM VALUE VALUES ({marks})",
+                    *row.values(),
+                )
 
 
 async def _counts(db) -> dict[str, int]:

@@ -194,7 +194,7 @@ async def world(test_db_factory) -> AsyncIterator[World]:
     store = PgApprovalStore(db, reductions=NO_RESTORE_LEDGER)
     await store.migrate()
     installations = Installations()
-    fence = InstallationFence(db, app_id=APP_ID, grants=installations)
+    fence = InstallationFence(db, app_id=APP_ID, grants=installations, reductions=NO_RESTORE_LEDGER)
     await fence.refresh(TEAM_ID)
     async with db.transaction() as tx:
         admitted = await fence.admit(tx, installations.grant)

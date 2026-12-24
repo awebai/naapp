@@ -158,7 +158,7 @@ async def world(request, clone_database, owner_templates, awid_template) -> Asyn
         proof_context=PasskeyContexts(app_id=APP_ID),
     )
     installations = Installations(team_id=TEAM, app_id=APP_ID)
-    fence = InstallationFence(db, app_id=APP_ID, grants=installations)
+    fence = InstallationFence(db, app_id=APP_ID, grants=installations, reductions=NO_RESTORE_LEDGER)
     await fence.refresh(TEAM)
     async with db.transaction() as tx:
         admitted = await fence.admit(tx, installations.grant)

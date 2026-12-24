@@ -3,8 +3,9 @@
 This page is everything needed to run the hosted Secrets service at
 `secrets.aweb.ai`. It names every file and setting to create, never a value.
 Its twin is [Logs' page](../../logs/deploy/HOSTED.md): **Logs is deployed with
-Secrets or before it**, from the same release commit, because Secrets delivers
-its audit events to Logs.
+Secrets or before it**, because Secrets delivers its audit events to Logs. The
+two are separate releases, each from its own commit, deployed together
+([section 8](#8-the-release-to-deploy)).
 
 The service's settings are recorded in [`render.yaml`](../render.yaml), and the
 production manifest the `prod-*` targets operate is
@@ -71,9 +72,12 @@ never be restored together.
   database before it serves anything. Back the ledger up on its own, and keep
   it at least as recent as any content backup you might restore: startup
   refuses a ledger older than the content database.
-- `SECRETS_MAX_BACKUP_AGE_SECONDS` is the longest any backup of the content
-  database is kept, counting Render's point-in-time window and any export.
-  Startup refuses a content database older than that.
+- `SECRETS_MAX_BACKUP_AGE_SECONDS`: choose at least the longest time any backup
+  of the content database is kept, which is Render's point-in-time recovery
+  window plus any export you keep. Larger is safe. Smaller makes the service
+  refuse a content database it could still be restored to. Example: with an
+  observed recovery window of about 8.5 days and no exports, `1209600` (14
+  days).
 
 ## 4. Settings
 
@@ -129,9 +133,10 @@ operator out of band, never from the registry's own answer; its key must be
 exactly `https://api.awdid.org`, because the service does not refuse a missing
 or mismatched pin, it then trusts the registry's own key, so check the value
 against this page before setting `AWEB_MEMBER_STANDING`); and read the
-service's start log for the standing clock line, which must say `trusted`. A
-managed platform may not let a container read the kernel's clock state; on
-Render this is not yet known.
+service's start log for the standing clock line, which must say `trusted`. On
+Render the kernel clock state was observed readable once from the hosted worker
+(`adjtimex` gave `TIME_OK`, status `0x0`, maximum error about 7 ms). The start
+log at the cutover is still the proof.
 
 ## 5. Secret files
 
@@ -140,8 +145,8 @@ Each is a Render **secret file** of this service, mounted at
 
 | Name | Holds | Made by |
 | --- | --- | --- |
-| `secrets-custody-ledger-database-url` | The ledger instance's whole internal connection URL, password included | copied from the ledger instance |
-| `secrets-database-url` | The content instance's whole internal connection URL | copied from the content instance |
+| `secrets-custody-ledger-database-url` | The ledger instance's whole internal connection URL, password included | Render's connection-info API for the ledger instance (below) |
+| `secrets-database-url` | The content instance's whole internal connection URL | Render's connection-info API for the content instance (below) |
 | `secrets-hook-event` | Key (format below): signs hook events | operator, new |
 | `secrets-hook-delivery` | Key: signs hook deliveries | operator, new |
 | `secrets-grant-read` | Key: reads each team's installation grant | operator, new |
@@ -154,6 +159,15 @@ Each is a Render **secret file** of this service, mounted at
 | `secrets-smtp-password` | The SMTP password | the mail provider |
 | `secrets-custody-key` | The custody key: every stored value is encrypted under it | `key_init`, last (below) |
 
+**Database URLs.** Read each instance's internal connection URL from Render's
+connection-info API and copy it, in memory, straight into its secret file.
+Never write it anywhere else: not to a local file, a log or a message.
+
+**File mode on Render.** Both apps refuse a key file that is not a regular file
+(a symlink to one is followed) or that is writable by group or others; read
+permission is not checked. Render mounts each secret file as `0640 root:1000`
+behind a symlink, which passes, and the service reads it with group 1000.
+
 **Key format.** Exactly 64 lowercase hexadecimal characters (a 32-byte seed),
 optionally followed by one newline. Every key is generated new and on its own:
 startup refuses two files with the same key. On a private machine, write each
@@ -165,7 +179,7 @@ or evidence.
 **The custody key, last.** When every other file and both databases exist,
 make the custody key with the command the image carries, from the image you are
 about to deploy, offline, as the image's user, into a fresh directory only that
-user can write:
+user can write. With docker:
 
 ```sh
 install -d -m 0700 -o 10001 -g 10001 custody   # as root, on Linux
@@ -175,8 +189,19 @@ docker run --rm --network none --read-only --user 10001:10001 \
   /app/.venv/bin/python -m aweb_secrets.key_init --path /out/secrets-custody-key
 ```
 
-It writes a new key, mode 0400, refuses to replace an existing file, and prints
-no key material. Put its content in the secret file `secrets-custody-key`,
+Without docker, run the same code: the file
+`naapp/secrets/src/aweb_secrets/key_init.py` at the Secrets release commit
+([section 8](#8-the-release-to-deploy)). It uses only Python's standard library.
+Run it offline, as your own user, into a new `0700` directory:
+
+```sh
+install -d -m 0700 custody
+python3 key_init.py --path custody/secrets-custody-key
+```
+
+Either way it writes a fresh 32-byte key once, mode 0400, refuses to replace an
+existing file, and prints no key material. The 0400 is the mode of your local
+copy; on Render the file has the mode above. Put its content in the secret file `secrets-custody-key`,
 store one copy in the operator's secret store, and delete the local file.
 **Losing the custody key loses every stored value; anyone holding it with a
 copy of the content database can read every value.**
@@ -230,10 +255,11 @@ ceremony; those are proved by using them.
 ## 8. The release to deploy
 
 Deploy only a released image, by digest, never a branch. A release is a
-`secrets-vX.Y.Z` tag, cut from one commit together with `logs-vX.Y.Z`; it
-publishes `ghcr.io/awebai/secrets:X.Y.Z`. The release owner sends the release
-record by aweb mail: the tag, the source commit and the image index digest.
-Check the image before deploying it:
+`secrets-vX.Y.Z` tag, cut from one commit; Logs has its own `logs-vX.Y.Z`
+releases, and the two are deployed together. A release publishes
+`ghcr.io/awebai/secrets:X.Y.Z`. The release owner sends the release record by
+aweb mail: the tag, the source commit and the image index digest. Check the
+image before deploying it:
 
 ```sh
 docker pull 'ghcr.io/awebai/secrets@sha256:<digest>'
@@ -285,6 +311,9 @@ undo a migration.
 - **Restore drills**: the restore rule above is the app's; no hosted restore has
   been exercised.
 - **More than one instance**: the descriptor runs one.
+- **Starting without mail settings.** This release does not start without
+  them. A later release lets it start with mail unset and refuses only the acts
+  that need mail.
 - **Another registry.** The service reads one AWID registry. An organisation
   whose namespace selects its own registry cannot use this hosted deployment;
   it runs the app itself.

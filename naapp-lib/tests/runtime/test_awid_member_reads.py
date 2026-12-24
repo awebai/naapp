@@ -13,6 +13,7 @@ from awid_service.testing import REGISTRY_URL
 
 from aweb_naapp.hooks.owner_act import APP_ACTS
 from aweb_naapp.hooks.owner_act_nonces import OwnerActVerifier
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.runtime.team_auth import AWIDMemberCredential, AWIDTeamCache
 
 TEAM_ID = "backend:example.com"
@@ -159,6 +160,8 @@ async def test_an_owner_act_of_a_private_team_verifies_with_the_apps_own_certifi
     owner = TeamOwner(
         team_key=caller.team_key,
         verifier=OwnerActVerifier(
+            reductions=NO_RESTORE_LEDGER,
+            nonces=None,
             scope=APP_ID, audience=AUDIENCE, acts=APP_ACTS, team_key_for=current_team_key
         ),
         team_id=TEAM_ID,

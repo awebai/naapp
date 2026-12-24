@@ -31,6 +31,8 @@ from aweb_secrets.secret import SecretRecord
 class ConfiguredSubjects:
     direct_principals: tuple[str, ...]
     roles: tuple[str, ...]
+    # Whether any grant names the whole team: every member, never enumerated.
+    team: bool
 
 
 @dataclass(frozen=True)
@@ -77,7 +79,8 @@ async def configured_subjects(
     """
     rows = await tx.fetch_all(
         """
-        SELECT DISTINCT g.subject_principal, g.subject_role FROM {{tables.grants}} g
+        SELECT DISTINCT g.subject_principal, g.subject_role, g.subject_team
+        FROM {{tables.grants}} g
         JOIN {{tables.secrets}} s USING (installation_id, team_id, secret_id)
         WHERE g.installation_id=$1 AND g.team_id=$2 AND g.revoked_at IS NULL
           AND ($3::text IS NULL OR g.secret_id=$3)
@@ -91,6 +94,7 @@ async def configured_subjects(
             sorted({r["subject_principal"] for r in rows if r["subject_principal"] is not None})
         ),
         roles=tuple(sorted({r["subject_role"] for r in rows if r["subject_role"] is not None})),
+        team=any(r["subject_team"] is not None for r in rows),
     )
 
 
@@ -112,14 +116,15 @@ async def confirmed_access(
     tx: TransactionManager,
     installation: AdmittedInstallation,
     *,
-    principal_did: str,
+    principal_did: str | None,
     roles: Sequence[str],
     secret_id: str | None = None,
 ) -> ConfirmedAccess:
     """Read confirmed candidates and CURRENT pins in the caller's snapshot.
 
     Selection is the SAME active_grants selector used by admission. A grant's
-    actual subject preserves direct/role provenance; missing CURRENT/policy
+    actual subject preserves direct/role/team provenance; ``principal_did=None``
+    with no roles reads the team's own grants only. Missing CURRENT/policy
     remains explicit. Fixed slot sources describe requirements, never authority
     for an entire run. No custody value, draft, rate bucket or intent is read.
     """

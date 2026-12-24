@@ -15,6 +15,7 @@ from dataclasses import replace
 from datetime import timedelta
 from typing import Any
 
+import asyncpg
 import pytest
 from aweb_naapp.egress import InternalDestinations
 from aweb_naapp_testing.owner_acts import INSTALLATION_ID
@@ -30,6 +31,7 @@ from aweb_secrets.change_sets import ChangeSets, DraftLimit
 from aweb_secrets.containment import disable_secret_tree
 from aweb_secrets.custody import CustodyUnavailable, ValueInvalid, encode_value
 from aweb_secrets.derived_containment import revoke_grant_tree
+from aweb_secrets.grant import GrantRecord
 from aweb_secrets.operation import OperationTemplate
 from aweb_secrets.policy import Policy
 from aweb_secrets.secret import SecretRecord
@@ -226,6 +228,7 @@ async def published_authority(world: World):
             credential_audit=world.credential_audit,
             draft_limit=DraftLimit(count=2, window=timedelta(hours=1)),
             internal_destinations=InternalDestinations.DISABLED,
+            tombstones=world.tombstones,
             integrity_key=key,
         ),
     )
@@ -283,6 +286,7 @@ async def test_narrowing_withdraws_previously_published_authority(published_auth
                 tx,
                 world.approvals,
                 world.custody,
+                world.tombstones,
                 installation_id=INSTALLATION_ID,
                 team_id=TEAM,
                 grant_id=grant["grant_id"],
@@ -368,6 +372,7 @@ async def test_an_internal_destination_drafted_while_allowed_is_refused_once_dis
             containment=world.containment,
             draft_limit=DraftLimit(count=2, window=timedelta(hours=1)),
             internal_destinations=InternalDestinations.ALLOWED,
+            tombstones=world.tombstones,
         ),
     )
     first = await sealed_value(world)
@@ -465,6 +470,118 @@ async def test_a_grant_template_is_created_then_updated(world: World) -> None:  
     with pytest.raises(ChangeRefused) as refused:
         await confirm_change(world, again)
     assert refused.value.code == "record_exists"
+
+
+TEAM_POLICY_BODY = {**POLICY_BODY, "rate": [{"per": "secret", "capacity": 30, "window_s": 3600}]}
+
+
+def team_grant_after(policy_body: dict[str, Any], team: str = TEAM) -> dict[str, Any]:
+    return {
+        **grant_after(),
+        "subject": {"team": team},
+        "policy_digest": Policy.from_body(policy_body).digest,
+    }
+
+
+def team_grant_change(policy_body: dict[str, Any], team: str = TEAM) -> list[dict[str, Any]]:
+    policy = Policy.from_body(policy_body)
+    return [
+        item("secret", "create", "payments-live", SECRET),
+        item("policy", "create", policy.digest, {"v": 1, **policy_body}),
+        item("grant", "create", "grt_77c1aa", team_grant_after(policy_body, team)),
+    ]
+
+
+async def test_a_grant_to_the_whole_team_names_every_member(world: World) -> None:  # noqa: F811
+    await enrol_owner(world, ALICE, "alice@acme.com")
+    await confirmed(world, team_grant_change(TEAM_POLICY_BODY))
+    async with world.db.transaction() as tx:
+        for principal in (BOB, CAROL):
+            grants = await records.active_grants(
+                tx, INSTALLATION_ID, SECRET_ID, principal_did=principal.principal_did, roles=[]
+            )
+            assert [g.grant_id for g in grants] == ["grt_77c1aa"]
+            assert grants[0].subject_team == TEAM
+
+
+@pytest.mark.parametrize(
+    "rate",
+    [[], [{"per": "principal_secret", "capacity": 30, "window_s": 3600}]],
+    ids=["no-bucket", "per-principal-only"],
+)
+async def test_a_team_grant_without_a_per_secret_bucket_is_refused_at_draft(  # noqa: F811
+    world: World, rate
+) -> None:
+    await enrol_owner(world, ALICE, "alice@acme.com")
+    change = change_set(
+        drafter=by_member(CAROL), changes=team_grant_change({**POLICY_BODY, "rate": rate})
+    )
+    with pytest.raises(ChangeRefused) as refused:
+        await draft(world, change)
+    assert refused.value.code == "team_grant_needs_secret_bucket"
+
+
+async def test_a_team_grant_under_a_stored_policy_without_a_per_secret_bucket_is_refused(  # noqa: F811
+    world: World,
+) -> None:
+    await enrol_owner(world, ALICE, "alice@acme.com")
+    policy = Policy.from_body(POLICY_BODY)
+    await confirmed(
+        world,
+        [
+            item("secret", "create", "payments-live", SECRET),
+            item("policy", "create", policy.digest, {"v": 1, **POLICY_BODY}),
+        ],
+    )
+    change = change_set(
+        drafter=by_member(CAROL),
+        changes=[item("grant", "create", "grt_77c1aa", team_grant_after(POLICY_BODY))],
+        base_revision=1,
+    )
+    with pytest.raises(ChangeRefused) as refused:
+        await draft(world, change)
+    assert refused.value.code == "team_grant_needs_secret_bucket"
+
+
+async def test_a_team_grant_naming_another_team_is_refused(world: World) -> None:  # noqa: F811
+    await enrol_owner(world, ALICE, "alice@acme.com")
+    change = change_set(
+        drafter=by_member(CAROL),
+        changes=team_grant_change(TEAM_POLICY_BODY, team="frontend:acme.com"),
+    )
+    with pytest.raises(ChangeRefused):
+        await draft(world, change)
+    async with world.db.transaction() as tx:
+        assert await tx.fetch_value("SELECT count(*) FROM {{tables.grants}}") == 0
+
+
+async def test_a_stored_team_grant_is_always_its_own_teams(world: World) -> None:  # noqa: F811
+    await enrol_owner(world, ALICE, "alice@acme.com")
+    await confirmed(world, team_grant_change(TEAM_POLICY_BODY))
+    foreign = GrantRecord.from_after(
+        {**team_grant_after(TEAM_POLICY_BODY, "frontend:acme.com"), "grant_id": "grt_foreign"}
+    )
+    with pytest.raises(asyncpg.CheckViolationError):
+        async with world.db.transaction() as tx:
+            await records.create_grant(tx, INSTALLATION_ID, TEAM, foreign)
+
+
+async def test_a_grant_template_cannot_name_the_team(world: World) -> None:  # noqa: F811
+    await enrol_owner(world, ALICE, "alice@acme.com")
+    change = change_set(
+        drafter=by_member(CAROL),
+        changes=[
+            item(
+                "grant_template",
+                "create",
+                "gtp_sts-derived",
+                {**TEMPLATE, "subject": {"team": TEAM}},
+            )
+        ],
+    )
+    with pytest.raises(ChangeRefused) as refused:
+        await draft(world, change)
+    assert refused.value.code == "team_subject_not_templatable"
 
 
 @pytest.mark.parametrize("secret_id", [SECRET_ID, "sec_other01"])

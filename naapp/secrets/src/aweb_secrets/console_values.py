@@ -30,7 +30,13 @@ from aweb_secrets.custody import (
     ValueInvalid,
     encode_value,
 )
-from aweb_secrets.custody.onepassword import OnePasswordRead, OnePasswordReference, OnePasswordSDK
+from aweb_secrets.custody.onepassword import (
+    Choice,
+    OnePasswordRead,
+    OnePasswordReference,
+    OnePasswordSDK,
+    is_onepassword_id,
+)
 from aweb_secrets.custody.store import BACKEND_CREDENTIAL_ID, StagedOnePasswordReference
 from aweb_secrets.owners import hold_owner as hold_owner_holding
 from aweb_secrets.owners import owner_scope
@@ -145,11 +151,17 @@ class ConsoleValues:
                 "kind": "secret_value", "op": "create", "ref": ref,
                 "after": {"v": 1, "secret_ref": ref, "version": version},
             })
-            _, pending = await changes._record_draft(
+            change_id, pending = await changes._record_draft(
                 tx, current, admitted, items=items, sealed=[context], reason=reason
             )
-        await changes.approvals.deliver(pending)
-        return {"version": version, "created_at": created_at, **registration}
+        await changes.deliver_to_others(pending, current)
+        # The draft's id leads the drafting owner to its review page.
+        return {
+            "change_id": change_id,
+            "version": version,
+            "created_at": created_at,
+            **registration,
+        }
 
     async def stage_onepassword_reference(
         self,
@@ -186,6 +198,39 @@ class ConsoleValues:
         observed = await OnePasswordSDK().read(reference, credential=credential)
         return await self._stage_observed_reference(
             current, admitted=admitted, initial=initial, observed=observed
+        )
+
+    async def onepassword_choices(
+        self,
+        current: ConsoleSession,
+        *,
+        installation_id: str,
+        vault_id: str | None,
+        item_id: str | None,
+    ) -> tuple[Choice, ...]:
+        """Names and IDs to pick a reference from, read with the team's
+        confirmed token only (not a candidate); no value leaves this call."""
+        admitted = await self.console.session_installation(current, installation_id)
+        if admitted.installation_id != installation_id:
+            raise HTTPException(status_code=403, detail="owner_required")
+        async with self.console.db.transaction() as tx:
+            await self._authorize(tx, current, admitted)
+            version = await tx.fetch_value(
+                "SELECT active_version FROM {{tables.onepassword_credentials}}"
+                " WHERE installation_id=$1 AND team_id=$2",
+                admitted.installation_id,
+                admitted.team_id,
+            )
+        if version is None:
+            raise HTTPException(status_code=409, detail="onepassword_not_connected")
+        # The authorization transaction has ended before KMS or SDK I/O. The
+        # opener requires this version still active at the open: a token
+        # retired by a rotation since the read is refused, never used.
+        credential = await self._custody.backend_credential_opener.open(
+            SealContext(installation_id, admitted.team_id, BACKEND_CREDENTIAL_ID, version)
+        )
+        return await OnePasswordSDK().choices(
+            credential=credential, vault_id=vault_id, item_id=item_id
         )
 
     async def _stage_observed_reference(
@@ -286,6 +331,43 @@ def console_values_router(services: ConsoleValues, *, prefix: str = "") -> APIRo
         except CustodyUnavailable:
             raise HTTPException(status_code=503, detail="custody_unavailable") from None
         return staged.after
+
+    @router.post(
+        "/installations/{installation_id}/onepassword/browse",
+        dependencies=[Depends(_require_json)],
+    )
+    async def onepassword_browse(installation_id: str, request: Request) -> dict:
+        """The vaults; with vault_id, its items; with item_id too, the item's
+        fields. Names and IDs only; a malformed ID is refused before any read."""
+        current = await services.console.sessions.current(request)
+        try:
+            body = await request.json()
+        except ValueError:
+            raise HTTPException(status_code=400, detail="request_invalid") from None
+        if not isinstance(body, dict) or not set(body) <= {"vault_id", "item_id"}:
+            raise HTTPException(status_code=400, detail="request_invalid")
+        vault_id, item_id = body.get("vault_id"), body.get("item_id")
+        for name, value in (("vault_id", vault_id), ("item_id", item_id)):
+            if name in body and not is_onepassword_id(value):
+                raise HTTPException(
+                    status_code=400, detail={"code": "browse_invalid", "field": name}
+                )
+        if item_id is not None and vault_id is None:
+            raise HTTPException(
+                status_code=400, detail={"code": "browse_invalid", "field": "vault_id"}
+            )
+        try:
+            choices = await services.onepassword_choices(
+                current, installation_id=installation_id, vault_id=vault_id, item_id=item_id
+            )
+        except InstallationRefused as refused:
+            raise HTTPException(status_code=refused.status, detail=refused.code) from None
+        except LookupError:
+            raise HTTPException(status_code=403, detail="owner_required") from None
+        except CustodyUnavailable:
+            raise HTTPException(status_code=503, detail="onepassword_unavailable") from None
+        key = "vaults" if vault_id is None else "items" if item_id is None else "fields"
+        return {key: [{"id": choice.id, "title": choice.title} for choice in choices]}
 
     @router.post(
         "/installations/{installation_id}/backend-credentials/onepassword/versions",

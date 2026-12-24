@@ -8,6 +8,7 @@ No test inserts a new generic holding or treats a login as a holding writer.
 
 import asyncpg
 import pytest
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.roles import PrincipalKey
 from aweb_naapp.runtime.human_roles import HumanRoleHoldings
 from aweb_naapp.runtime.installation import InstallationFence
@@ -53,7 +54,7 @@ async def authority_snapshot(db):
 
 async def admitted_owner_installation(db):
     installations = Installations(team_id=TEAM, app_id=APP_ID)
-    fence = InstallationFence(db, app_id=installations.app_id, grants=installations)
+    fence = InstallationFence(db, app_id=installations.app_id, grants=installations, reductions=NO_RESTORE_LEDGER)
     async with db.transaction() as tx:
         return await fence.admit(tx, installations.grant)
 

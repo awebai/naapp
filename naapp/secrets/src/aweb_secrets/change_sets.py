@@ -104,6 +104,7 @@ from aweb_secrets.policy import Policy
 from aweb_secrets.revisions import claim_config_revision, config_revision
 from aweb_secrets.runner_protocol import RunnerRefused
 from aweb_secrets.secret import SecretRecord, sealed_shape_changed
+from aweb_secrets.tombstones import Tombstones
 
 if TYPE_CHECKING:
     from aweb_naapp.runtime.credential_audit import CredentialAudit
@@ -285,6 +286,48 @@ async def _require_secret(
         raise records.RecordMissing(f"no secret {secret_id}")
 
 
+async def _check_team_grant(
+    tx: TransactionManager,
+    change: Mapping[str, Any],
+    after: Mapping[str, Any],
+    *,
+    authority: AuthorityRecords | None = None,
+) -> None:
+    """Refuse a grant to the whole team unless it names the change's own team and
+    its policy bounds the credential's uses as a whole: an ephemeral agent's
+    identity is new on each run, so a per-principal bucket alone bounds nothing.
+
+    The policy is the one this change set creates, else the stored one; a policy
+    that is neither is refused where the grant is applied.
+    """
+    if after["subject"]["team"] != change["team_id"]:
+        raise ChangeRefused("a grant to the whole team names the installation's own team")
+    rate = next(
+        (
+            item["after"]["rate"]
+            for item in change["changes"]
+            if item["kind"] == "policy" and item["ref"] == after["policy_digest"]
+        ),
+        None,
+    )
+    if rate is None:
+        stored = await records.policy(
+            tx,
+            change["installation_id"],
+            after["policy_digest"],
+            team_id=change["team_id"],
+            authority=authority,
+        )
+        if stored is None:
+            return
+        rate = stored.body["rate"]
+    if not any(bucket["per"] == "secret" for bucket in rate):
+        raise ChangeRefused(
+            "a grant to the whole team needs a per-secret rate bucket",
+            code="team_grant_needs_secret_bucket",
+        )
+
+
 def _request(value: Any) -> dict[str, Any]:
     return json.loads(value) if isinstance(value, str) else dict(value)
 
@@ -302,9 +345,11 @@ class ChangeSets:
         credential_audit: CredentialAudit,
         draft_limit: DraftLimit,
         internal_destinations: InternalDestinations,
+        tombstones: Tombstones,
         integrity_key: AuthorityIntegrityKey | None = None,
     ) -> None:
         self._db = db
+        self._tombstones = tombstones
         self._approvals = approvals
         self._passkeys = passkeys
         self._directory = directory
@@ -378,6 +423,8 @@ class ChangeSets:
         for item in change["changes"]:
             if item["kind"] == "job":
                 await self._validate_job_sources(tx, change, item)
+            elif item["kind"] == "grant" and "team" in item["after"]["subject"]:
+                await _check_team_grant(tx, change, item["after"])
         for item in change["changes"]:
             if item["kind"] == "secret":
                 await self._check_sealed_shape(
@@ -1067,6 +1114,7 @@ class ChangeSets:
         if commitment is not None:
             for item in audited_items:
                 await self._creation_audit(tx, change, item, evidence, commitment, governance_view)
+        await self._tombstones.change_set_applied(tx, change_id, from_state="pending")
         await tx.execute(
             "UPDATE {{tables.change_sets}} SET state = 'applied', closed_at = NOW()"
             " WHERE change_id = $1",
@@ -1396,6 +1444,8 @@ class ChangeSets:
             elif kind == "grant":
                 grant = GrantRecord.from_after(after)
                 await _require_secret(tx, installation_id, team_id, grant.secret_id)
+                if grant.subject_team is not None:
+                    await _check_team_grant(tx, change, after, authority=authority)
                 if (
                     await records.policy(
                         tx, installation_id, grant.policy_digest, team_id=team_id, authority=authority
@@ -1595,6 +1645,9 @@ class ChangeSets:
         )
         for context in sealed:
             await self._custody.destroy(tx, SealContext(**dict(context)))
+        await self._tombstones.change_set_closed(
+            tx, row["change_id"], state, from_state=row["state"]
+        )
         await tx.execute(
             "UPDATE {{tables.change_sets}} SET state = $2, closed_at = NOW() WHERE change_id = $1",
             row["change_id"],

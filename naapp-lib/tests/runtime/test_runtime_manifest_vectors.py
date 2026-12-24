@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 from awid.did import did_from_public_key
 from nacl.signing import SigningKey
+from pydantic import Field
 from pydantic_settings import SettingsConfigDict
 
 from aweb_naapp.manifest import ManifestError, canonical_bytes, load_manifest, template_key_entries
@@ -27,6 +28,7 @@ OVERLAPPING_ROUTES = {"agent_catch_all_other_method_allowed", "surface_tool_on_a
 
 class ExampleSettings(NaappSettings):
     model_config = SettingsConfigDict(env_prefix="EXAMPLE_")
+    awid_registry_url: str = Field(default="https://registry.example.test")
 
     database_url: str = "postgresql://localhost/unused"
     app_id: str = "fixture"

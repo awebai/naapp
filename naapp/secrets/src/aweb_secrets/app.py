@@ -23,6 +23,7 @@ from pathlib import Path
 import httpx
 from aweb_naapp.idempotency import apply_idempotency_migrations
 from aweb_naapp.ratelimit import apply_ratelimit_migrations
+from aweb_naapp.restore_ledger import Reductions
 from aweb_naapp.roles import apply_roles_migrations
 from aweb_naapp.runtime.app import NaappRuntime
 from aweb_naapp.runtime.authorization import ActionPolicy, Authorization, GrantSource
@@ -120,7 +121,11 @@ STORES = (
 
 
 def installation_fence(
-    db: AsyncDatabaseManager, *, app_id: str, grants: InstallationGrantSource
+    db: AsyncDatabaseManager,
+    *,
+    app_id: str,
+    grants: InstallationGrantSource,
+    reductions: Reductions,
 ) -> InstallationFence:
     """The service's installation fence.
 
@@ -129,7 +134,11 @@ def installation_fence(
     a value-free destruction receipt in the same transaction (decision 48b).
     """
     return InstallationFence(
-        db, app_id=app_id, grants=grants, on_retire=partial(retire_team, app_id=app_id)
+        db,
+        app_id=app_id,
+        grants=grants,
+        on_retire=partial(retire_team, app_id=app_id),
+        reductions=reductions,
     )
 
 

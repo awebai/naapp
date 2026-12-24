@@ -11,6 +11,7 @@ from aweb_naapp.egress import InternalDestinations
 from aweb_naapp.hooks.commitment import CommitmentContext, CommitmentKey, Purpose, RequestBytes
 from aweb_naapp.hooks.producer import HookProducer, Registration, RegistrationView, ServerProducer
 from aweb_naapp.hooks.strictjson import Refused
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.runtime.approvals import Approvals, ApprovalState, Decision, PgApprovalStore
 from aweb_naapp.runtime.audit import AuditEvent, AuditKind
 from aweb_naapp.runtime.passkeys import PasskeyInstallationContext
@@ -79,7 +80,7 @@ async def composition(uses, *, awaiting=True):
             clock=uses.clock,
         )
 
-    store = PgApprovalStore(db)
+    store = PgApprovalStore(db, reductions=NO_RESTORE_LEDGER)
 
     async def approval(tx, approval_id):
         # The shared 18.42 getter, on the exact callback transaction.

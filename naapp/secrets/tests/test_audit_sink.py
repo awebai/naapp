@@ -3,6 +3,7 @@
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.runtime.approvals import ApprovalState, Assurance, Decision, PgApprovalStore
 from aweb_naapp.runtime.audit import AuditEvent, AuditKind
 
@@ -120,7 +121,7 @@ async def test_use_decision_and_signed_event_roll_back_on_the_original_caller_tx
             await uses.approvals.decide(
                 approval_id, Decision.APPROVE, Assurance.PASSKEY, proof, link_token=token, tx=tx
             )
-            original = await PgApprovalStore(world.db).get_in(approval_id, tx)
+            original = await PgApprovalStore(world.db, reductions=NO_RESTORE_LEDGER).get_in(approval_id, tx)
             assert original.state is ApprovalState.APPROVED
             assert (
                 await tx.fetch_value("SELECT count(*) FROM {{tables.outbox_events}}")

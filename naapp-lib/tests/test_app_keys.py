@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 from awid.did import did_from_public_key
 from nacl.signing import SigningKey
+from pydantic import Field
 from pydantic_settings import SettingsConfigDict
 
 from aweb_naapp.manifest import Manifest, canonical_bytes, load_manifest
@@ -19,6 +20,7 @@ _KID = "example:emit-1"
 
 class ExampleSettings(NaappSettings):
     model_config = SettingsConfigDict(env_prefix="EXAMPLE_")
+    awid_registry_url: str = Field(default="https://registry.example.test")
 
     database_url: str = "postgresql://localhost/example"
     public_origin: str = "https://example.test"

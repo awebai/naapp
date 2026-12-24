@@ -30,6 +30,7 @@ from aweb_naapp.console.human_role_authority import HumanRoleHandoffAuthority
 from aweb_naapp.hooks.owner_act import APP_ACTS, HUMAN_ROLE_ACTS, LOGS_ACTS
 from aweb_naapp.hooks.owner_act_nonces import OwnerActVerifier, apply_owner_act_migrations
 from aweb_naapp.hooks.producer import RegistrationView
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.roles import apply_roles_migrations, is_holding_scope
 from aweb_naapp.runtime.app import NaappRuntime
 from aweb_naapp.runtime.authorization import Authorization
@@ -105,6 +106,8 @@ def reader_sessions(
         member=handoffs.check_holding_member,
         installations=FencedInstallations(fence, team_of=directory.team_of),
         key_bound=handoffs.current,
+        # Logs keeps no restore ledger (aweb-acyp).
+        reductions=NO_RESTORE_LEDGER,
     )
     return sessions, handoffs
 
@@ -236,6 +239,8 @@ async def reader_service(
         challenge_ttl=timedelta(minutes=5),
         proof_context=directory.proof_context(app_id=app_id),
         holding_scopes=is_holding_scope,
+        # Logs keeps no restore ledger (aweb-acyp).
+        reductions=NO_RESTORE_LEDGER,
     )
     await recorder.migrate()
     await passkeys.migrate()
@@ -244,6 +249,8 @@ async def reader_service(
         audience=runtime.settings.public_origin,
         acts=APP_ACTS + LOGS_ACTS,
         team_key_for=team_key,
+        reductions=NO_RESTORE_LEDGER,
+        nonces=db,
     )
     client_identity = ClientIdentity(trusted_header=client_address_header)
     limiter = LoginLimiter(
@@ -265,11 +272,18 @@ async def reader_service(
         runtime=runtime,
         effect=acts,
         verifier=OwnerActVerifier(
-            scope=app_id, audience=console_origin, acts=HUMAN_ROLE_ACTS, team_key_for=team_key
+            scope=app_id,
+            audience=console_origin,
+            acts=HUMAN_ROLE_ACTS,
+            team_key_for=team_key,
+            reductions=NO_RESTORE_LEDGER,
+            nonces=db,
         ),
         limiter=OwnerActLimiter(
             client_identity=client_identity, limit=12, window=timedelta(minutes=1)
         ),
+        # Logs keeps no restore ledger (aweb-acyp).
+        reductions=NO_RESTORE_LEDGER,
     )
     sessions, handoffs = reader_sessions(
         db=db,

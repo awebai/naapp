@@ -21,7 +21,7 @@ from aweb_naapp.hooks.owner_act import APP_ACTS, HUMAN_ROLE_ACTS, LOGS_ACTS, Hum
 from aweb_naapp.hooks.owner_act_nonces import apply_owner_act_migrations
 from aweb_naapp.hooks.producer import HookProducer, Registration, RegistrationView, ServerProducer
 from aweb_naapp.outbox import apply_outbox_migrations
-from aweb_naapp.restore_ledger import require_separate_database
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER, require_separate_database
 from aweb_naapp.roles import apply_roles_migrations, holding_scope, is_holding_scope
 from aweb_naapp.runtime.approvals import DeliveryStatus
 from aweb_naapp.runtime.authorization import Grant
@@ -107,6 +107,8 @@ class Installations:
 @dataclass
 class Inbox:
     enrolments: dict[str, list[str]] = field(default_factory=dict)
+
+    configured = True
 
     async def deliver_enrolment_link(self, approver, link_token: str) -> DeliveryStatus:
         self.enrolments.setdefault(approver.contact, []).append(link_token)
@@ -238,7 +240,7 @@ async def world_fixture(
     ledger = await clone_database(reader_purge_template, suffix="logs_purge_ledger")
     await require_separate_database(db, ledger, ledger_name="purge ledger")
     installations = Installations()
-    fence = InstallationFence(db, app_id=APP_ID, grants=installations)
+    fence = InstallationFence(db, app_id=APP_ID, grants=installations, reductions=NO_RESTORE_LEDGER)
     signer = LogsSigner(logs_origin=LOGS, kid="logs-chain", signing_key=SigningKey.generate())
     registered = [True]
 
@@ -287,6 +289,7 @@ async def world_fixture(
             )
             state.passkeys = Passkeys(
                 db,
+                reductions=NO_RESTORE_LEDGER,
                 rp=RelyingParty(origin=CONSOLE, name="logs"),
                 delivery=state.inbox,
                 audit=state.recorder,

@@ -13,6 +13,7 @@ from pgdbm.core import TransactionManager
 from aweb_secrets import derived_lineage, records, run_pin_store
 from aweb_secrets.custody import Custody
 from aweb_secrets.revisions import bump_config_revision
+from aweb_secrets.tombstones import Tombstones
 from aweb_secrets.use_approvals import revoke_use_approvals
 
 
@@ -20,6 +21,7 @@ async def revoke_grant_tree(
     tx: TransactionManager,
     approvals: Approvals,
     custody: Custody,
+    tombstones: Tombstones,
     *,
     installation_id: str,
     team_id: str,
@@ -108,7 +110,8 @@ async def revoke_grant_tree(
         secret_id=source,
         grant_id=grant_id,
     )
-    await records.revoke_grant(tx, installation_id, grant_id)
+    if await records.revoke_grant(tx, installation_id, grant_id):
+        await tombstones.grant_revoked(tx, installation_id, grant_id, from_state="active")
     for secret_id in ids:
         await records.disable_secret(tx, installation_id, team_id, secret_id)
         await custody.disable(

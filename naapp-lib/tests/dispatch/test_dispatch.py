@@ -1337,3 +1337,33 @@ async def test_repeat_resolution_owner_settlement_and_claims_never_deadlock(
         assert results[1] is None or isinstance(results[1], InvalidTransition), results
         assert isinstance(results[2], RepeatClaimed | InvalidTransition), results
         assert (await _state(db, machine, original)).state in RECONCILED_STATES
+
+
+async def test_a_closing_reports_the_state_it_moved_the_row_from_under_its_lock(
+    db: AsyncDatabaseManager, machine: Dispatches
+) -> None:
+    """aweb-acyp (naapp-review F1 on #167 b4d1a9f3): a caller that read the
+    dispatch earlier may hold a stale state; the closing's transition
+    carries the state the row held under the move's lock, so a restore
+    tombstone never records the earlier read."""
+    dispatch_id = uuid.uuid4()
+    async with db.transaction() as tx:
+        await machine.create(tx, dispatch_id=dispatch_id, subject=SUBJECT, action=ACTION)
+    stale = await _state(db, machine, dispatch_id)
+    async with db.transaction() as tx:
+        await machine.await_approval(tx, dispatch_id)
+
+    async with db.transaction() as tx:
+        moved = await machine.close(tx, dispatch_id, State.CANCELLED)
+
+    assert stale.state is State.RECEIVED
+    assert (moved.from_state, moved.to_state) == (State.AWAITING_APPROVAL, State.CANCELLED)
+
+
+async def test_a_refusal_reports_the_state_it_moved_the_row_from(
+    db: AsyncDatabaseManager, machine: Dispatches
+) -> None:
+    dispatch_id = await _admitted(db, machine)
+    async with db.transaction() as tx:
+        moved = await machine.refuse(tx, dispatch_id)
+    assert (moved.from_state, moved.to_state) == (State.ADMITTED, State.REFUSED)

@@ -3,7 +3,7 @@
 from html import escape
 from urllib.parse import quote
 
-from aweb_naapp.email import EmailNotSent, Mailer, Message
+from aweb_naapp.email import EmailNotSent, Mailer, Message, require_mail
 from aweb_naapp.runtime.approvals import Approver, DeliveryStatus
 from aweb_naapp.runtime.passkeys.rp import RelyingParty
 from aweb_naapp.runtime.passkeys.service import Notice, NoticeKind
@@ -32,7 +32,12 @@ class PasskeyEmailDelivery:
         self._product = product
         self._link_text = link_text
 
+    @property
+    def configured(self) -> bool:
+        return self._mailer.configured
+
     async def _send(self, message: Message) -> DeliveryStatus:
+        require_mail(self)
         try:
             await self._mailer.send(message)
         except EmailNotSent:

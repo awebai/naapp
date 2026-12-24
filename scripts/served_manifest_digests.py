@@ -64,6 +64,10 @@ def _runtime_documents(runtime: Any) -> dict[str, bytes]:
     return documents
 
 
+# Every app names its registry; the served manifest does not render it.
+_REGISTRY = "https://registry.example.test"
+
+
 def _folio(directory: Path) -> dict[str, bytes]:
     from folio.aweb_manifest import MANIFEST_PATH
 
@@ -72,6 +76,7 @@ def _folio(directory: Path) -> dict[str, bytes]:
     os.environ.update(
         FOLIO_PUBLIC_ORIGIN=_origin("folio"),
         FOLIO_APP_ID=_app_id("folio"),
+        FOLIO_AWID_REGISTRY_URL=_REGISTRY,
         FOLIO_APP_KEY_FILES=json.dumps(
             {kid: str(path) for kid, path in _key_files("folio", template, directory).items()}
         ),
@@ -90,6 +95,7 @@ def _library(directory: Path) -> dict[str, bytes]:
     os.environ.update(
         LIBRARY_PUBLIC_ORIGIN=_origin("library"),
         LIBRARY_APP_ID=_app_id("library"),
+        LIBRARY_AWID_REGISTRY_URL=_REGISTRY,
         LIBRARY_APP_KEY_FILES=json.dumps(
             {kid: str(path) for kid, path in _key_files("library", template, directory).items()}
         ),
@@ -121,6 +127,7 @@ def _logs(directory: Path) -> dict[str, bytes]:
         database_url="postgresql://localhost/unused",
         purge_ledger_database_url="postgresql://localhost/unused",
         public_origin=_origin("logs"),
+        awid_registry_url=_REGISTRY,
         console_origin=_console("logs"),
         app_id=_app_id("logs"),
         app_key_files=_key_files("logs", template, directory),
@@ -151,6 +158,7 @@ def _secrets(directory: Path) -> dict[str, bytes]:
         _env_file=None,
         database_url="postgresql://localhost/unused",
         public_origin=_origin("secrets"),
+        awid_registry_url=_REGISTRY,
         console_origin=_console("secrets"),
         app_id=_app_id("secrets"),
         app_key_files=_key_files("secrets", template, directory),
@@ -183,6 +191,7 @@ def _tasks(directory: Path) -> dict[str, bytes]:
         _env_file=None,
         database_url="postgresql://localhost/unused",
         public_origin=_origin("tasks"),
+        awid_registry_url=_REGISTRY,
         app_id=_app_id("tasks"),
         app_key_files=_key_files("tasks", template, directory),
     )

@@ -25,6 +25,7 @@ import secrets
 from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -40,6 +41,7 @@ from aweb_naapp import ratelimit
 from aweb_naapp.client_identity import ClientIdentity as ClientIdentity
 from aweb_naapp.console.assets import console_assets_router as console_assets_router
 from aweb_naapp.hooks.strictjson import Refused
+from aweb_naapp.restore_ledger import Reductions
 from aweb_naapp.runtime.approvals import AuthenticationFailed
 from aweb_naapp.runtime.credential_audit import GovernanceUnavailable
 from aweb_naapp.runtime.human_member import HumanMemberProof
@@ -151,6 +153,23 @@ async def session_is_current(
         and (row["scope"], row["subject"], row["evidence_ref"], row["expires_at"])
         == (session.scope, session.subject, session.evidence_ref, session.expires_at)
         and session.expires_at > datetime.now(UTC)
+    )
+
+
+# Restore tombstone (aweb-acyp 5b-3): a console session closed.
+SESSION_CLOSED = "console-session-closed"
+
+
+async def _reduce_session_closed(
+    reductions: Reductions, tx: TransactionManager, key: Any, record: Any
+) -> None:
+    db = reductions.manager(MIGRATIONS_MODULE, key["schema"])
+    await tx.connection.execute(
+        db.prepare_query(
+            "UPDATE {{tables.console_sessions}} SET closed_at = clock_timestamp(), "
+            "member_certificate = NULL WHERE token_sha256 = $1 AND closed_at IS NULL"
+        ),
+        bytes.fromhex(key["token_sha256"]),
     )
 
 
@@ -285,12 +304,22 @@ class ConsoleSessions:
         scopes: ScopeAdmission,
         member: MemberAdmission,
         installations: ScopeInstallations,
+        reductions: Reductions,
         ttl: timedelta = MAX_SESSION,
         key_bound: Callable[[Request], Awaitable[ConsoleSession]] | None = None,
     ) -> None:
+        """``reductions`` is the app's restore ledger, or NO_RESTORE_LEDGER:
+        a closed session is a restore tombstone, so a restore never lets its
+        cookie work again."""
         if not timedelta(0) < ttl <= MAX_SESSION:
             raise ValueError("a console session lasts more than 0 and at most 15 minutes")
         self._db = db
+        self._reductions = reductions
+        self._schema = db.schema or "public"
+        reductions.bind(MIGRATIONS_MODULE, db)
+        reduce = partial(_reduce_session_closed, reductions)
+        # Closing replaces nothing: an unconfirmed close is completed.
+        reductions.register(SESSION_CLOSED, reduce, unconfirmed=reduce)
         self._ttl = ttl
         self.passkeys = passkeys
         self.scopes = scopes
@@ -435,10 +464,19 @@ class ConsoleSessions:
         await self._close(session.token_sha256)
 
     async def _close(self, token_sha256: bytes) -> None:
-        await self._db.execute(
-            "UPDATE {{tables.console_sessions}} SET closed_at = NOW(), member_certificate=NULL WHERE token_sha256 = $1",
-            token_sha256,
-        )
+        async with self._reductions.transaction(self._db) as tx:
+            closed = await tx.fetch_value(
+                "UPDATE {{tables.console_sessions}} SET closed_at = NOW(), member_certificate=NULL "
+                "WHERE token_sha256 = $1 AND closed_at IS NULL RETURNING token_sha256",
+                token_sha256,
+            )
+            if closed is not None:
+                await self._reductions.defer(
+                    tx,
+                    SESSION_CLOSED,
+                    {"schema": self._schema, "token_sha256": token_sha256.hex()},
+                    {},
+                )
 
 
 @dataclass(frozen=True)

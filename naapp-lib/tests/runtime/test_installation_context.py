@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.runtime.authorization import Grant
 from aweb_naapp.runtime.clock import seconds_to_ns
 from aweb_naapp.runtime.installation import InstallationFence, apply_installation_migrations
@@ -56,7 +57,7 @@ async def db(test_db_factory):
     database = await test_db_factory.create_db(suffix="installation_context")
     await apply_installation_migrations(database)
     source = Source()
-    fence = InstallationFence(database, app_id=APP, grants=source)
+    fence = InstallationFence(database, app_id=APP, grants=source, reductions=NO_RESTORE_LEDGER)
     async with database.transaction() as tx:
         await fence.admit(tx, source.grant)
     return database

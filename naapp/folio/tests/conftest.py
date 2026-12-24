@@ -1,6 +1,7 @@
 """Real PostgreSQL databases for Folio's tests (pgdbm's test_db_factory)."""
 
 import json
+import os
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -16,6 +17,9 @@ from folio_lane import (  # noqa: F401
     namespace,
 )
 from manifest_config import TEST_EMIT_SEED_HEX
+
+# The tests' deployment names its registry: the app has no default one.
+os.environ.setdefault("FOLIO_AWID_REGISTRY_URL", "https://registry.example.test")
 
 pytest_plugins = ["pgdbm.fixtures.conftest"]
 

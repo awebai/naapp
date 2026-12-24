@@ -239,11 +239,13 @@ still checks the creator's page/installation permissions separately.
 
 ### Request body bound
 
-`authenticate_request` reads a signed request's body only up to
-`team_auth_max_request_bytes` (default 8 MiB, maximum 16 MiB), before any
-signature is checked. A larger body is refused with 413 `request_too_large`
-while it is still being read, without draining the rest. The reader is
-`team_auth.bounded_body`, the same one the manifest-hook bound uses.
+`team_auth_max_request_bytes` is a positive byte count with a default of
+8 MiB. Raising it increases memory per in-flight signed request because the
+app buffers the body before checking its signature. A `Content-Length` above
+the configured limit returns 413 `request_too_large` before the reader asks
+for any body bytes. The reader still counts actual bytes and refuses as soon
+as a chunk would cross the limit, without draining the rest. The same
+`team_auth.bounded_body` reader enforces the separate manifest-hook bound.
 
 ### Member standing
 

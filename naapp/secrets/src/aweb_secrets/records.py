@@ -214,8 +214,8 @@ async def create_grant(
         """
         INSERT INTO {{tables.grants}} (
             grant_id, installation_id, team_id, secret_id, subject_principal, subject_role,
-            capability, open_request, policy_digest, record
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+            subject_team, capability, open_request, policy_digest, record
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
         """,
         grant.grant_id,
         installation_id,
@@ -223,6 +223,7 @@ async def create_grant(
         grant.secret_id,
         grant.subject_principal,
         grant.subject_role,
+        grant.subject_team,
         grant.capability,
         grant.open_request,
         grant.policy_digest,
@@ -244,9 +245,10 @@ async def create_grant(
         )
 
 
-async def revoke_grant(tx: TransactionManager, installation_id: str, grant_id: str) -> None:
+async def revoke_grant(tx: TransactionManager, installation_id: str, grant_id: str) -> bool:
     """Revoke a grant at once, a narrowing act that moves the installation to its next
-    configuration revision; revoking a revoked grant changes nothing."""
+    configuration revision; revoking a revoked grant changes nothing. Whether
+    it revoked."""
     revoked = await tx.fetch_value(
         """
         UPDATE {{tables.grants}} SET revoked_at = NOW()
@@ -256,9 +258,11 @@ async def revoke_grant(tx: TransactionManager, installation_id: str, grant_id: s
         installation_id,
         grant_id,
     )
-    if revoked is not None:
-        await invalidate_authority(tx, installation_id, revoked, "grant", (grant_id,))
-        await bump_config_revision(tx, installation_id, team_id=revoked)
+    if revoked is None:
+        return False
+    await invalidate_authority(tx, installation_id, revoked, "grant", (grant_id,))
+    await bump_config_revision(tx, installation_id, team_id=revoked)
+    return True
 
 
 async def active_grants(
@@ -266,12 +270,15 @@ async def active_grants(
     installation_id: str,
     secret_id: str,
     *,
-    principal_did: str,
+    principal_did: str | None,
     roles: Sequence[str],
     lock: bool = True,
     authority: AuthorityRecords | None = None,
 ) -> list[GrantRecord]:
-    """The unrevoked grants on a secret to this principal or to any of its roles.
+    """The unrevoked grants on a secret to this principal, to any of its roles, or
+    to its whole team. Every caller has admitted the principal as a member of
+    the installation's team, so a grant to that team names it. With
+    ``principal_did=None`` and no roles, only the team's own grants.
 
     The grants are locked until the transaction ends, so a revocation that
     commits first is seen and one that commits later waits. With ``lock=False``
@@ -282,7 +289,8 @@ async def active_grants(
         """
         SELECT grant_id, team_id, record FROM {{tables.grants}}
         WHERE installation_id = $1 AND secret_id = $2 AND revoked_at IS NULL
-          AND (subject_principal = $3 OR subject_role = ANY($4::text[]))
+          AND (subject_principal = $3 OR subject_role = ANY($4::text[])
+               OR subject_team = team_id)
         ORDER BY grant_id
         """
         + (" FOR SHARE" if lock else ""),
@@ -302,7 +310,7 @@ async def active_grants(
         if authority is not None and (
             grant.grant_id != row["grant_id"]
             or grant.secret_id != secret_id
-            or not (grant.subject_principal == principal_did or grant.subject_role in roles)
+            or not grant.names(principal_did, roles, row["team_id"])
         ):
             raise AuthorityEvidenceInvalid()
         grants.append(grant)

@@ -13,6 +13,7 @@ from datetime import timedelta
 import pytest
 from aweb_naapp.hooks.owner_act_nonces import apply_owner_act_migrations
 from aweb_naapp.outbox import apply_outbox_migrations
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.roles import apply_roles_migrations, has_role, is_holding_scope
 from aweb_naapp.runtime.approvals import (
     ActionPolicy,
@@ -85,6 +86,7 @@ class World:
 
         self.console = OwnerConsole(
             db=db,
+            reductions=NO_RESTORE_LEDGER,
             member=fixture_member_admission(self),
             passkeys=passkeys,
             credential_audit=credential_audit,
@@ -98,7 +100,7 @@ async def migrate_owner_world(db: AsyncDatabaseManager, *, owner_history: bool =
     await db.execute(
         "CREATE TABLE {{tables.audit_outbox}} (id SERIAL PRIMARY KEY, kind TEXT, details TEXT)"
     )
-    await PgApprovalStore(db).migrate()
+    await PgApprovalStore(db, reductions=NO_RESTORE_LEDGER).migrate()
     await migrate_passkeys(db)
     from aweb_secrets.app import MIGRATIONS_PATH, MODULE_NAME
 
@@ -139,11 +141,12 @@ async def world(request, clone_database, owner_templates, awid_template) -> Asyn
     config = historical if getattr(request, "param", {}).get("owner_history") else current
     db = await clone_database(config, suffix="secrets_bootstrap")
     registry_db = await clone_database(awid_template, suffix="secrets_bootstrap_awid")
-    store = PgApprovalStore(db)
+    store = PgApprovalStore(db, reductions=NO_RESTORE_LEDGER)
     audit = Audit(db)
     contacts = Contacts()
     passkeys = Passkeys(
         db,
+        reductions=NO_RESTORE_LEDGER,
         rp=RelyingParty(origin=ORIGIN, name="secrets"),
         delivery=contacts,
         audit=audit,
@@ -155,7 +158,7 @@ async def world(request, clone_database, owner_templates, awid_template) -> Asyn
         proof_context=PasskeyContexts(app_id=APP_ID),
     )
     installations = Installations(team_id=TEAM, app_id=APP_ID)
-    fence = InstallationFence(db, app_id=APP_ID, grants=installations)
+    fence = InstallationFence(db, app_id=APP_ID, grants=installations, reductions=NO_RESTORE_LEDGER)
     await fence.refresh(TEAM)
     async with db.transaction() as tx:
         admitted = await fence.admit(tx, installations.grant)

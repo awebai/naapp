@@ -19,6 +19,7 @@ import logging
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, Protocol
 
@@ -40,6 +41,7 @@ from aweb_naapp.runtime.approvals import (
     Assurance,
     Decision,
     PendingApproval,
+    SessionPresentation,
 )
 from aweb_naapp.runtime.approvals.request import RequestNotCanonical, request_sha256
 from aweb_naapp.runtime.credential_audit import GovernanceUnavailable
@@ -222,12 +224,29 @@ class ConsoleChanges:
                 tx, current, admitted, items=body["changes"], sealed=sealed, reason=body["reason"],
                 require_unused_broker_secret=require_unused_broker_secret,
             )
-        await self.approvals.deliver(pending)
+        await self.deliver_to_others(pending, current)
         return {
             "change_id": change_id,
             "approval_id": pending.approval.approval_id,
             "state": "pending",
         }
+
+    async def deliver_to_others(self, pending: PendingApproval, current: ConsoleSession) -> None:
+        """Mail each candidate's link except the drafter's own when they drafted
+        in the console: they confirm it there, in place (design s.8.2). A draft
+        sent through ``aw`` (a key-bound handoff session) has no page open, so its
+        link still goes by mail, as do other owners' links on a four-eyes draft."""
+        if isinstance(current, KeyBoundConsoleSession):
+            await self.approvals.deliver(pending)
+            return
+        await self.approvals.deliver(
+            replace(
+                pending,
+                deliveries=tuple(
+                    d for d in pending.deliveries if d.approver.subject != current.subject
+                ),
+            )
+        )
 
     async def _record_draft(
         self,
@@ -286,6 +305,8 @@ class ConsoleChanges:
             "approval_id": row["approval_id"],
             "state": row["state"],
             "approval_state": approval.state_at(self.approvals.now()).value if approval else None,
+            # The signed-in owner drafted it and may confirm it here, with no mailed link.
+            "in_place": _in_place(approval, current, self.approvals.now()),
             "can_confirm": bool(
                 approval
                 and approval.state_at(self.approvals.now()) is ApprovalState.APPROVED
@@ -396,12 +417,20 @@ class ConsoleChanges:
         return {"scope": candidate.scope}
 
     async def _candidate(
-        self, current: ConsoleSession, installation_id: str, change_id: str, token: str
-    ) -> tuple[str, AdmittedInstallation]:
+        self, current: ConsoleSession, installation_id: str, change_id: str, token: str | None
+    ) -> tuple[str, AdmittedInstallation, dict[str, Any]]:
+        """The approval this owner decides, and how it is presented: the mailed
+        link, or in place for the owner's own draft (design s.8.2)."""
         admitted = await self._installation(current, installation_id)
         async with self.console.db.transaction() as tx:
             await self._owner(tx, current, admitted)
             row = await self._row(tx, admitted, change_id)
+        if token is None:
+            approval = await self.approvals.get(row["approval_id"])
+            if not _in_place(approval, current, self.approvals.now()):
+                raise HTTPException(403, "owner_required")
+            presented = {"session": SessionPresentation(current.scope, current.subject)}
+            return row["approval_id"], admitted, presented
         linked = await self.approvals.open_link(token)
         candidate = linked.approval.candidate(current.subject)
         if (
@@ -410,17 +439,16 @@ class ConsoleChanges:
             or candidate.scope != current.scope
         ):
             raise HTTPException(403, "owner_required")
-        return row["approval_id"], admitted
+        return row["approval_id"], admitted, {"link_token": token}
 
     async def options(
-        self, current: ConsoleSession, installation_id: str, change_id: str, token: str
+        self, current: ConsoleSession, installation_id: str, change_id: str, token: str | None
     ) -> Mapping[str, Any]:
-        approval_id, _ = await self._candidate(current, installation_id, change_id, token)
+        approval_id, _, presented = await self._candidate(
+            current, installation_id, change_id, token
+        )
         return await self.approvals.challenge(
-            approval_id,
-            Decision.APPROVE,
-            Assurance.PASSKEY,
-            link_token=token,
+            approval_id, Decision.APPROVE, Assurance.PASSKEY, **presented
         )
 
     async def approve(
@@ -428,8 +456,9 @@ class ConsoleChanges:
     ) -> dict[str, str]:
         if not isinstance(body["assertion"], dict):
             raise HTTPException(400, "request_invalid")
-        approval_id, admitted = await self._candidate(
-            current, installation_id, change_id, _text(body, "token")
+        token = _text(body, "token") if "token" in body else None
+        approval_id, admitted, presented = await self._candidate(
+            current, installation_id, change_id, token
         )
         # B2 verifies the assertion before the effect fence takes local holds.
         authority = ConsoleApprovalAuthority(console=self.console, current=current, scope=admitted)
@@ -438,8 +467,8 @@ class ConsoleChanges:
             Decision.APPROVE,
             Assurance.PASSKEY,
             body["assertion"],
-            link_token=body["token"],
             fence=authority.for_decision(),
+            **presented,
         )
         if approved.decided_by is None or (
             approved.decided_by.scope,
@@ -539,6 +568,31 @@ async def _errors(console: OwnerConsole, current: ConsoleSession) -> AsyncIterat
         raise HTTPException(409, "approval_refused") from None
 
 
+def _in_place(approval: Approval | None, current: ConsoleSession, now: datetime) -> bool:
+    """Whether this session's owner may decide the approval in place: it is
+    pending, this owner is a candidate in this scope, and the owner requested it
+    (their own console draft). B2 checks the same at presentation."""
+    if approval is None or approval.state_at(now) is not ApprovalState.PENDING:
+        return False
+    own = approval.candidate(current.subject)
+    return (
+        own is not None
+        and own.scope == current.scope
+        and approval.requested_by in (own.subject, own.principal_did)
+    )
+
+
+async def _token_optional(request: Request, fields: set[str]) -> dict[str, Any]:
+    """Exactly ``fields``, plus the mailed link's token unless the owner
+    confirms their own draft in place."""
+    try:
+        body = await request.json()
+    except ValueError:
+        raise HTTPException(400, "request_invalid") from None
+    with_token = isinstance(body, dict) and "token" in body
+    return await _body(request, fields | {"token"} if with_token else fields)
+
+
 def console_changes_router(services: ConsoleChanges, *, prefix: str = "") -> APIRouter:
     """Mount alongside the shared console only on the human origin."""
     router = APIRouter(prefix=prefix, route_class=ConsoleRoute)
@@ -585,14 +639,15 @@ def console_changes_router(services: ConsoleChanges, *, prefix: str = "") -> API
     @router.post(root + "/{change_id}/approval-options", dependencies=[Depends(_require_json)])
     async def options(installation_id: str, change_id: str, request: Request):
         current = await services.console.sessions.current(request)
-        body = await _body(request, {"token"})
+        body = await _token_optional(request, set())
+        token = _text(body, "token") if "token" in body else None
         async with _errors(services.console, current):
-            return await services.options(current, installation_id, change_id, _text(body, "token"))
+            return await services.options(current, installation_id, change_id, token)
 
     @router.post(root + "/{change_id}/approve", dependencies=[Depends(_require_json)])
     async def approve(installation_id: str, change_id: str, request: Request):
         current = await services.console.sessions.current(request)
-        body = await _body(request, {"token", "assertion"})
+        body = await _token_optional(request, {"assertion"})
         async with _errors(services.console, current):
             return await services.approve(current, installation_id, change_id, body)
 

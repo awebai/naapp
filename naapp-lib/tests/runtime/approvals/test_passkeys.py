@@ -23,6 +23,7 @@ from aweb_naapp_testing.owner_acts import (
 from aweb_naapp_testing.webauthn import SoftAuthenticator, b64url
 
 from aweb_naapp.hooks.owner_act_nonces import apply_owner_act_migrations
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.runtime.approvals import (
     Approval,
     ApprovalRefused,
@@ -75,6 +76,7 @@ class Contacts:
     by_approval: dict[str, str] = field(default_factory=dict)
     notices: dict[str, list[Notice]] = field(default_factory=dict)
     proofs: dict[str, list[str]] = field(default_factory=dict)
+    configured: bool = True
 
     async def deliver_notice(self, contact: str, notice: Notice) -> DeliveryStatus:
         self.notices.setdefault(contact, []).append(notice)
@@ -118,14 +120,19 @@ async def pw(test_db_factory, registry) -> PasskeyWorld:
     return await passkey_world(test_db_factory, registry)
 
 
-async def passkey_world(test_db_factory, registry, **passkeys_options) -> PasskeyWorld:
-    """The composed passkey world; `passkeys_options` are further `Passkeys` options."""
+async def passkey_world(
+    test_db_factory, registry, *, reductions_for=None, **passkeys_options
+) -> PasskeyWorld:
+    """The composed passkey world; `passkeys_options` are further `Passkeys` options.
+    `reductions_for` builds the restore ledger's Reductions on the app's database;
+    without it the world keeps no restore ledger."""
     db = await test_db_factory.create_db(suffix="passkeys", schema="app")
+    reductions = NO_RESTORE_LEDGER if reductions_for is None else await reductions_for(db)
     audit = AuditOutbox(db)
     await audit.create()
     clock = Clock()
     contacts = Contacts()
-    store = PgApprovalStore(db)
+    store = PgApprovalStore(db, reductions=reductions)
     await store.migrate()
     await db.execute("CREATE TABLE {{tables.proof_test_context}} (generation INTEGER NOT NULL)")
     await db.execute("INSERT INTO {{tables.proof_test_context}} VALUES(1)")
@@ -147,6 +154,7 @@ async def passkey_world(test_db_factory, registry, **passkeys_options) -> Passke
         challenge_ttl=timedelta(minutes=5),
         clock=clock,
         proof_context=resolve_context,
+        reductions=reductions,
         **passkeys_options,
     )
     await passkeys.migrate()
@@ -846,9 +854,10 @@ async def test_recovery_freezes_approvals_for_the_cooling_off_and_tells_prior_co
 
 
 def passkeys_with(pw, **lockout):
-    store = PgApprovalStore(pw.passkeys.db)
+    store = PgApprovalStore(pw.passkeys.db, reductions=NO_RESTORE_LEDGER)
     return Passkeys(
         pw.passkeys.db,
+        reductions=NO_RESTORE_LEDGER,
         rp=pw.passkeys.rp,
         delivery=pw.contacts,
         audit=pw.audit,

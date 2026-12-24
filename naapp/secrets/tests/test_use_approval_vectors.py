@@ -16,6 +16,7 @@ from datetime import timedelta
 from pathlib import Path
 
 import pytest
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.runtime.approvals import (
     ActionPolicy,
     Approvals,
@@ -169,6 +170,8 @@ class _Directory:
 
 
 class _Mailbox:
+    configured = True
+
     async def deliver_approval_link(self, approver, link_token, approval) -> DeliveryStatus:
         return DeliveryStatus.DELIVERED
 
@@ -187,7 +190,7 @@ class _Audit:
 
 async def test_b2_mint_records_the_vector_digest(test_db_factory):
     db = await test_db_factory.create_db(suffix="use_approval", schema="secrets")
-    store = PgApprovalStore(db)
+    store = PgApprovalStore(db, reductions=NO_RESTORE_LEDGER)
     await store.migrate()
     await db.execute("CREATE TABLE {{tables.audit_events}} (kind TEXT NOT NULL, approval_id TEXT)")
     policies = [

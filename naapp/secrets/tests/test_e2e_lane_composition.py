@@ -48,6 +48,13 @@ REQUIRED = re.compile(r"\$\{([A-Z0-9_]+):\?")
 LANE_ONLY_LOGS_SETTINGS = frozenset({"APP_ENV"})
 
 
+@pytest.mark.parametrize("compose", ["secrets/compose.secrets.yaml", "logs/compose.logs.yaml"])
+def test_a_deployment_names_its_registry_or_compose_refuses(compose):
+    # No default registry: a deployment that names none would silently trust
+    # one it never chose.
+    assert "AWID_REGISTRY_URL" in REQUIRED.findall((APP_DIR.parent / compose).read_text())
+
+
 def test_every_setting_the_logs_base_requires_is_in_the_lanes_compose_environment():
     # Compose interpolates every service of the file it loads, whatever the
     # profile: one missing setting fails every command of both lanes.

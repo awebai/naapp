@@ -17,6 +17,7 @@ from typing import Any
 import pytest
 from awid.did import did_from_public_key
 from nacl.signing import SigningKey
+from pydantic import Field
 from pydantic_settings import SettingsConfigDict
 
 from aweb_naapp.manifest import ManifestError, canonical_bytes, fill_manifest, load_manifest
@@ -31,6 +32,7 @@ TOOL = {"name": "create", "method": "POST", "path": "/v1/things", "scopes": ["ex
 
 class ExampleSettings(NaappSettings):
     model_config = SettingsConfigDict(env_prefix="EXAMPLE_")
+    awid_registry_url: str = Field(default="https://registry.example.test")
 
     database_url: str = "postgresql://localhost/unused"
     public_origin: str = HOSTED_ORIGIN

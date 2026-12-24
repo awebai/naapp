@@ -400,7 +400,7 @@ async def _admit_once(
     )
     candidates = sorted(
         (g for g in grants if g.capability == "use"),
-        key=lambda g: (g.subject_principal is None, g.grant_id),
+        key=lambda g: (g.subject_rank, g.grant_id),
     )
     if stored is None or not candidates:
         raise AdmissionRefused("grant_missing")

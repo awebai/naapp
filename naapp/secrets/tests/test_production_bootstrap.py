@@ -19,6 +19,7 @@ from aweb_naapp.egress import InternalDestinations
 from aweb_naapp.hooks.envelope import KID_PATTERN, verify
 from aweb_naapp.hooks.owner_act import HUMAN_ROLE_ACTS
 from aweb_naapp.hooks.owner_act_nonces import OwnerActVerifier
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.roles import PrincipalKey, unassign
 from aweb_naapp.runtime.settings import AWIDMemberCredentialFiles
 from aweb_naapp_testing import Member
@@ -232,6 +233,8 @@ def production_team_owner(service, settings, member):
         return (await service.runtime.team_cache().get(team_id)).team_did_key
 
     verifier = OwnerActVerifier(
+        reductions=NO_RESTORE_LEDGER,
+        nonces=None,
         scope=settings.app_id,
         audience=settings.console_origin,
         acts=HUMAN_ROLE_ACTS,
@@ -375,7 +378,8 @@ async def test_native_value_post_is_mounted_only_on_the_production_console(root)
 
     staged = await client.post(human + path, json=data, headers=csrf)
     assert staged.status_code == 201
-    assert set(staged.json()) == {"version", "created_at"} and staged.json()["version"] == 1
+    assert set(staged.json()) == {"change_id", "version", "created_at"}
+    assert staged.json()["version"] == 1
     assert await db.fetch_value("SELECT count(*) FROM change_set_sealed") == 1
     assert await db.fetch_value("SELECT count(*) FROM secrets") == 0
     if any(entered in response.text for response in (staged, refused)):

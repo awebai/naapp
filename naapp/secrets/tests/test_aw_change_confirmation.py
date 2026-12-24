@@ -14,6 +14,7 @@ import asyncpg
 import httpx
 import pytest
 from aweb_naapp.egress import InternalDestinations
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.runtime.approvals import Approvals, PgApprovalStore
 from aweb_naapp.runtime.origins import split_origins
 from aweb_naapp_testing.owner_acts import INSTALLATION_ID
@@ -27,6 +28,7 @@ from aweb_secrets.containment import Containment
 from aweb_secrets.custody import Custody, LocalKeyFileProvider, apply_custody_migrations
 from aweb_secrets.runners import apply_runner_migrations, mint_runner_id
 from aweb_secrets.tokens import ProcessTokenCache
+from aweb_secrets.tombstones import Tombstones
 from aweb_secrets.use_approvals import apply_use_approval_migrations
 from tests.governance import view as governance_view
 from tests.human_owner import fixture_member_admission
@@ -108,22 +110,24 @@ class ConfirmationJourney:
             assert login.status_code == 200
             yield client, {"X-CSRF-Token": login.json()["csrf_token"]}
 
-    async def approve(self, browser, headers, drafted):
+    async def approve(self, browser, headers, drafted, *, in_place=False):
+        """Approve through the mailed link, or, for the owner's own console
+        draft, in place: no link is mailed for that one."""
         approval_id = drafted["approval_id"]
-        [token] = [
+        tokens = [
             token
             for links in self.inbox.links.values()
             for linked_id, token in links
             if linked_id == approval_id
         ]
+        assert len(tokens) == (0 if in_place else 1)
+        presented = {} if in_place else {"token": tokens[0]}
         path = ROOT + "/" + drafted["change_id"]
-        options = await browser.post(
-            path + "/approval-options", json={"token": token}, headers=headers
-        )
+        options = await browser.post(path + "/approval-options", json=presented, headers=headers)
         assert options.status_code == 200
         decided = await browser.post(
             path + "/approve",
-            json={"token": token, "assertion": self.handoff.device.get(options.json())},
+            json={**presented, "assertion": self.handoff.device.get(options.json())},
             headers=headers,
         )
         assert decided.status_code == 200
@@ -145,7 +149,7 @@ async def confirmation_journey(journey, tmp_path):  # noqa: F811
     custody = Custody(LocalKeyFileProvider(key_file), w.db)
     inbox = Inbox()
     approvals = Approvals(
-        store=PgApprovalStore(w.db),
+        store=PgApprovalStore(w.db, reductions=NO_RESTORE_LEDGER),
         policies=ChangeSetPolicies(w.db, w.directory),
         approvers=w.directory,
         delivery=inbox,
@@ -164,6 +168,7 @@ async def confirmation_journey(journey, tmp_path):  # noqa: F811
         tokens=ProcessTokenCache(),
         governance=partial(producer.enqueue, hook="post-governance-hook"),
         credential_audit=w.credential_audit,
+        tombstones=Tombstones.recording_nothing(),
     )
     writer = ChangeSets(
         w.db,
@@ -175,6 +180,7 @@ async def confirmation_journey(journey, tmp_path):  # noqa: F811
         credential_audit=w.credential_audit,
         draft_limit=DraftLimit(count=4, window=timedelta(hours=1)),
         internal_destinations=InternalDestinations.DISABLED,
+        tombstones=Tombstones.recording_nothing(),
     )
     disclosure = DisclosureGate()
 
@@ -192,6 +198,7 @@ async def confirmation_journey(journey, tmp_path):  # noqa: F811
 
     console = OwnerConsole(
         db=w.db,
+        reductions=NO_RESTORE_LEDGER,
         member=fixture_member_admission(w),
         passkeys=w.passkeys,
         directory=w.directory,
@@ -321,7 +328,7 @@ async def test_unmarked_draft_keeps_browser_confirmation(confirmation_journey, v
                 "change_id": change["change_id"],
                 "approval_id": pending.approval.approval_id,
             }
-        path = await c.approve(browser, headers, request)
+        path = await c.approve(browser, headers, request, in_place=via == "console")
         assert not await c.handoff.world.db.fetch_value(
             "SELECT confirm_in_aw FROM {{tables.change_sets}} WHERE change_id=$1",
             request["change_id"],

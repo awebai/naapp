@@ -39,8 +39,9 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
+from functools import partial
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 from urllib.parse import urlsplit
 
 from awid.signing import canonical_json_bytes
@@ -59,7 +60,9 @@ from webauthn.helpers.structs import (
     UserVerificationRequirement,
 )
 
+from aweb_naapp.email import MailNotConfigured, require_mail
 from aweb_naapp.hooks.owner_act import HumanCredential, VerifiedOwnerAct
+from aweb_naapp.restore_ledger import Reductions
 from aweb_naapp.roles import (
     begin_holding,
     end_holding,
@@ -111,6 +114,18 @@ logger = logging.getLogger(__name__)
 
 MIGRATIONS = Path(__file__).parent / "migrations"
 MIGRATION_MODULE = "aweb_naapp_passkeys"
+
+# Restore tombstones (aweb-acyp 5b-2). Each is deferred on the act's ledger
+# transaction, so an act that rolls back, at any later check, records
+# nothing. A retirement or revocation on its own is a pure reduction: an act
+# whose commit was never confirmed is completed. A retirement paired with its
+# successor's binding (a recovery, a holder's credential replacement) and an
+# enrolment's use, which claims the credential it registers, change nothing
+# unless their act is confirmed.
+APPROVER_RETIRED = "passkeys-approver-retired"
+APPROVER_REPLACED = "passkeys-approver-replaced"
+CREDENTIAL_REVOKED = "passkeys-credential-revoked"
+ENROLMENT_USED = "passkeys-enrolment-used"
 SUBJECT_TYPE = "app_local"
 ENROLMENT_PREFIX = b"aweb.passkey-enrolment/1\n"
 CONTACT_CHANGE_ACT = "approver-contact.change"
@@ -245,6 +260,12 @@ class Notice:
 
 class PasskeyDelivery(Protocol):
     """Sends links and notices to registered contacts, and nowhere else."""
+
+    @property
+    def configured(self) -> bool:
+        """Whether links and notices can be sent at all: an act that owes one
+        refuses before it is recorded when they cannot."""
+        ...
 
     async def deliver_enrolment_link(
         self, approver: Approver, link_token: str
@@ -401,6 +422,7 @@ class Passkeys:
         owner_scopes: Callable[[str], bool] = lambda scope: True,
         proof_context: ProofContextResolver | None = None,
         holding_scopes: Callable[[TransactionManager, str], Awaitable[bool]] | None = None,
+        reductions: Reductions,
     ) -> None:
         """`lockout` is the app's or owner's policy; `lockout_floor` is the
         deployment's, at or above the module floors. The policy must meet the
@@ -409,8 +431,22 @@ class Passkeys:
         approvers' decisions are owner approvals. By default every scope is.
         `holding_scopes` says, in a transaction, whether a scope was ever a
         human-role holding (`aweb_naapp.roles.is_holding_scope`, for an app
-        that keeps role holdings); such a scope leaves the contact paths."""
+        that keeps role holdings); such a scope leaves the contact paths.
+        `reductions` is the app's restore ledger, or NO_RESTORE_LEDGER for an
+        app that keeps none; a ledger must reduce this database."""
         self.db = db
+        self._reductions = reductions
+        self._schema = db.schema or "public"
+        reductions.bind(MIGRATION_MODULE, db)
+        for kind, reduce, unconfirmed in (
+            (APPROVER_RETIRED, _reduce_retired, _reduce_retired),
+            (APPROVER_REPLACED, _reduce_retired, _keep),
+            (CREDENTIAL_REVOKED, _reduce_credential_revoked, _reduce_credential_revoked),
+            (ENROLMENT_USED, _reduce_enrolment_used, _keep),
+        ):
+            reductions.register(
+                kind, partial(reduce, reductions), unconfirmed=partial(unconfirmed, reductions)
+            )
         self.rp = rp
         self._delivery = delivery
         self._audit = audit
@@ -511,6 +547,8 @@ class Passkeys:
         one; its enrolment link, the act's record and its audit event, in
         `tx`."""
         act_id, kind, actor = act
+        # Its enrolment link, and any recovery notices, go by mail.
+        require_mail(self._delivery)
         approver = Approver(
             scope=scope, subject=subject, subject_type=SUBJECT_TYPE, contact=contact
         )
@@ -519,7 +557,7 @@ class Passkeys:
         if previous is not None:
             effective_at = now + self._lockout.recovery_cooling_off
             notified = await self._recorded_contacts(tx, scope)
-            await self._retire(tx, previous["subject"], actor, now)
+            await self._retire(tx, previous["subject"], actor, now, closing="paired")
         await tx.execute(
             "INSERT INTO {{tables.passkey_approvers}} (subject, scope, contact, "
             "designated_by, designated_at, effective_at) VALUES ($1, $2, $3, $4, $5, $6)",
@@ -588,7 +626,7 @@ class Passkeys:
         if evidence.subject.get("subject_ref") != current["subject"]:
             raise DesignationRefused("owner act names another approver")
         now = self._clock()
-        await self._retire(tx, current["subject"], actor, now)
+        await self._retire(tx, current["subject"], actor, now, closing="pure")
         await self._record_act(tx, act_id, REVOKE_ACT, actor, scope, current["subject"], now)
         await self._audit.emit(
             AuditEvent(
@@ -723,8 +761,11 @@ class Passkeys:
         now = self._clock()
         effective_at = now + self._lockout.recovery_cooling_off
         notified = await self._recorded_contacts(tx, held.b3_scope)
+        if notified:
+            # The notice is why recovery is safe: no mail, no recovery.
+            require_mail(self._delivery)
         if current is not None:
-            await self._retire(tx, current, actor, now)
+            await self._retire(tx, current, actor, now, closing="paired")
         # The predecessor is the holding's latest approver, current or already
         # retired by containment; a holding that never had one has none.
         previous = current or await self._latest_subject(tx, held.b3_scope)
@@ -764,7 +805,7 @@ class Passkeys:
         current = await self._current_subject_for_update(tx, scope)
         now = self._clock()
         if current is not None:
-            await self._retire(tx, current, actor, now)
+            await self._retire(tx, current, actor, now, closing="pure")
         retired = current or await self._latest_subject(tx, scope)
         if retired is not None:
             await self._record_act(tx, act_id, HOLDER_REVOKE_ACT, actor, scope, retired, now)
@@ -946,6 +987,15 @@ class Passkeys:
             if len(credentials) == 1:
                 await self._retire_authorized(attempt, scope, subject, authorized_by, now)
             else:
+                await self._reductions.defer(
+                    attempt,
+                    CREDENTIAL_REVOKED,
+                    {
+                        "credential_id": bytes_to_base64url(credential_id),
+                        "schema": self._schema,
+                    },
+                    {},
+                )
                 await attempt.execute(
                     "UPDATE {{tables.passkey_credentials}} SET revoked_at=$2 WHERE credential_id=$1",
                     credential_id,
@@ -981,7 +1031,7 @@ class Passkeys:
     async def _retire_authorized(
         self, tx: TransactionManager, scope: str, subject: str, actor: str, now: datetime
     ) -> None:
-        await self._retire(tx, subject, actor, now)
+        await self._retire(tx, subject, actor, now, closing="pure")
         await self._audit.emit(
             AuditEvent(
                 kind=AuditKind.APPROVER_RETIRED,
@@ -1036,6 +1086,7 @@ class Passkeys:
         not enrolled, revoking any earlier link; during a recovery, the notices
         to earlier contacts again. It changes nothing about who the approver is,
         so it needs no owner evidence. Deliver it after the commit."""
+        require_mail(self._delivery)
         now = self._clock()
         current = await tx.fetch_one(
             "SELECT subject, contact, effective_at FROM {{tables.passkey_approvers}} "
@@ -1116,6 +1167,9 @@ class Passkeys:
     async def _send(self, sending: Any) -> DeliveryStatus:
         try:
             return await sending
+        except MailNotConfigured:
+            # Never a FAILED row: a link or notice was built without its check.
+            raise
         except Exception:
             logger.exception("passkey delivery failed")
             return DeliveryStatus.FAILED
@@ -1141,8 +1195,20 @@ class Passkeys:
         return sorted({row["contact"] for row in rows})
 
     async def _retire(
-        self, tx: TransactionManager, subject: str, retired_by: str, now: datetime
+        self,
+        tx: TransactionManager,
+        subject: str,
+        retired_by: str,
+        now: datetime,
+        *,
+        closing: Literal["pure", "paired"],
     ) -> None:
+        """End `subject`'s designation, held current under the scope's lock,
+        in `tx`, a ledger transaction or a savepoint of one. Never confirmed,
+        a pure retirement is completed; one paired with its successor's
+        binding in `tx` keeps the approver."""
+        kind = APPROVER_RETIRED if closing == "pure" else APPROVER_REPLACED
+        await self._reductions.defer(tx, kind, {"subject": subject, "schema": self._schema}, {})
         await tx.execute(
             "UPDATE {{tables.passkey_approvers}} SET superseded_at = $2 WHERE subject = $1",
             subject,
@@ -1502,7 +1568,7 @@ class Passkeys:
             raise EnrolmentRefused("registration did not verify") from exc
 
         now = self._clock()
-        async with self.db.transaction() as tx:
+        async with self._reductions.transaction(self.db) as tx:
             if fence is not None:
                 await fence.prepare(tx)
             # A scope that became a human-role holding enrols nothing through a
@@ -1519,6 +1585,12 @@ class Passkeys:
             )
             if used is None:
                 raise EnrolmentRefused("enrolment link unavailable")
+            await self._reductions.defer(
+                tx,
+                ENROLMENT_USED,
+                {"enrolment_id": enrolment["enrolment_id"], "schema": self._schema},
+                {},
+            )
             await tx.execute(
                 "INSERT INTO {{tables.passkey_credentials}} "
                 "(credential_id, subject, public_key, sign_count, created_at) "
@@ -1936,6 +2008,7 @@ class Passkeys:
         change is pending, and issue the single-use proof its holder must use
         before it can take effect. Return the notices to both contacts and the
         proof for the new one."""
+        require_mail(self._delivery)
         now = self._clock()
         row = await tx.fetch_one(
             f"SELECT subject, {_EFFECTIVE_CONTACT} AS contact, pending_contact_at "
@@ -2209,3 +2282,83 @@ class PasskeyAuthenticator:
         return await self._passkeys.verify_approval_assertion(
             approval, candidate, purpose, proof, task_answer_ref
         )
+
+
+# Reducers, applied to a restored content database before it serves. Each
+# renders with this component's manager for the entry's schema on the
+# reapply transaction's connection. Every lifecycle here is one open column:
+# the row's open state is every state it can be restored to before the act.
+
+
+async def _run(db: AsyncDatabaseManager, tx: TransactionManager, query: str, *args: Any) -> None:
+    await tx.connection.execute(db.prepare_query(query), *args)
+
+
+async def _reduce_retired(
+    reductions: Reductions,
+    tx: TransactionManager,
+    key: Mapping[str, Any],
+    record: Mapping[str, Any],
+) -> None:
+    db = reductions.manager(MIGRATION_MODULE, key["schema"])
+    subject = key["subject"]
+    await _run(
+        db,
+        tx,
+        "UPDATE {{tables.passkey_approvers}} SET superseded_at = clock_timestamp() "
+        "WHERE subject = $1 AND superseded_at IS NULL",
+        subject,
+    )
+    await _run(
+        db,
+        tx,
+        "UPDATE {{tables.passkey_credentials}} SET revoked_at = clock_timestamp() "
+        "WHERE subject = $1 AND revoked_at IS NULL",
+        subject,
+    )
+    await _run(
+        db,
+        tx,
+        "UPDATE {{tables.passkey_enrolments}} SET revoked_at = clock_timestamp() "
+        "WHERE subject = $1 AND revoked_at IS NULL AND used_at IS NULL",
+        subject,
+    )
+
+
+async def _reduce_credential_revoked(
+    reductions: Reductions,
+    tx: TransactionManager,
+    key: Mapping[str, Any],
+    record: Mapping[str, Any],
+) -> None:
+    await _run(
+        reductions.manager(MIGRATION_MODULE, key["schema"]),
+        tx,
+        "UPDATE {{tables.passkey_credentials}} SET revoked_at = clock_timestamp() "
+        "WHERE credential_id = $1 AND revoked_at IS NULL",
+        base64url_to_bytes(key["credential_id"]),
+    )
+
+
+async def _reduce_enrolment_used(
+    reductions: Reductions,
+    tx: TransactionManager,
+    key: Mapping[str, Any],
+    record: Mapping[str, Any],
+) -> None:
+    await _run(
+        reductions.manager(MIGRATION_MODULE, key["schema"]),
+        tx,
+        "UPDATE {{tables.passkey_enrolments}} SET used_at = clock_timestamp() "
+        "WHERE enrolment_id = $1 AND used_at IS NULL AND revoked_at IS NULL",
+        key["enrolment_id"],
+    )
+
+
+async def _keep(
+    reductions: Reductions,
+    tx: TransactionManager,
+    key: Mapping[str, Any],
+    record: Mapping[str, Any],
+) -> None:
+    """An act never confirmed may not have happened: nothing changes."""

@@ -109,7 +109,7 @@
         sealed: [{secret_id: staged.credential_id, version: staged.version}],
         reason: "Connect the team's 1Password service account",
       });
-      status.textContent = "Draft saved. Open the approval link sent to your registered contact to confirm it.";
+      status.textContent = "Draft saved. Review it and confirm it with your passkey.";
       status.dataset.state = "pending";
       const link = document.createElement("a");
       link.href = root + "/" + encodeURIComponent(drafted.change_id) + "/review";
@@ -211,8 +211,13 @@
         const timestamp = new Date(receipt.created_at).toLocaleString();
         feedback.textContent = "Version " + receipt.version + " sealed at " + timestamp + ". "
           + (generateCertificate
-            ? "Register this public certificate before confirming the draft from your approval link."
-            : "Open the approval link sent to your registered contact to confirm it.");
+            ? "Register this public certificate before confirming the draft on its review page."
+            : "Review the draft and confirm it with your passkey.");
+        const review = document.createElement("a");
+        review.href = "/installations/" + encodeURIComponent(nativeForm.dataset.installation)
+          + "/change-sets/" + encodeURIComponent(receipt.change_id) + "/review";
+        review.textContent = "Review this draft";
+        feedback.append(document.createTextNode(" "), review);
         if (generateCertificate) {
           document.querySelector("#native-fingerprint").textContent =
             "SHA-256 fingerprint: " + receipt.certificate_sha256;
@@ -224,7 +229,7 @@
       } catch (error) {
         feedback.textContent = error.status === 400
           ? "Check the fields for this authentication kind and enter the value again."
-          : "The draft could not be saved. Check your sign-in and approval email before trying again.";
+          : "The draft could not be saved. Check your sign-in before trying again.";
         button.disabled = false;
       } finally {
         value = null;
@@ -236,6 +241,49 @@
   const referenceForm = document.querySelector("#onepassword-reference");
   if (referenceForm) {
     const {read, selected, record} = secretControls(referenceForm);
+    // Pick vault, item and fields by name; only names and IDs are ever returned.
+    const vault = referenceForm.elements.namedItem("vault_id");
+    const item = referenceForm.elements.namedItem("item_id");
+    const fieldSelects = () => referenceForm.querySelectorAll("select[data-field]");
+    const browse = body => api.post(referenceForm.dataset.browse, body);
+    function fill(select, choices, empty) {
+      select.replaceChildren(new Option(empty, ""));
+      for (const choice of choices) select.append(new Option(choice.title, choice.id));
+    }
+    function unreadable() {
+      status.textContent = "Your 1Password could not be read. Check the connected service account, then reload this page.";
+    }
+    function clearFields(text) {
+      for (const select of fieldSelects()) fill(select, [], text);
+    }
+    browse({}).then(found => {
+      fill(vault, found.vaults, found.vaults.length ? "Choose a vault" : "The service account has no vaults");
+    }, unreadable);
+    vault.addEventListener("change", async () => {
+      fill(item, [], vault.value ? "Loading items…" : "Choose a vault first");
+      item.disabled = true;
+      clearFields("Choose an item first");
+      if (!vault.value) return;
+      try {
+        const found = await browse({vault_id: vault.value});
+        fill(item, found.items, found.items.length ? "Choose an item" : "This vault has no items");
+        item.disabled = false;
+      } catch {
+        unreadable();
+      }
+    });
+    item.addEventListener("change", async () => {
+      clearFields(item.value ? "Loading fields…" : "Choose an item first");
+      if (!item.value) return;
+      try {
+        const found = await browse({vault_id: vault.value, item_id: item.value});
+        for (const select of fieldSelects()) {
+          fill(select, found.fields, select.required ? "Choose a field" : "Not used");
+        }
+      } catch {
+        unreadable();
+      }
+    });
     let submitted = false;
     referenceForm.addEventListener("submit", async event => {
       event.preventDefault();
@@ -263,7 +311,7 @@
           reason: read("reason") || "Link a 1Password item",
         });
         status.dataset.state = "pending";
-        status.textContent = "Reference draft saved. Open your approval email to confirm it.";
+        status.textContent = "Reference draft saved. Review it and confirm it with your passkey.";
         const link = document.createElement("a");
         link.href = root + "/" + encodeURIComponent(drafted.change_id) + "/review";
         link.textContent = "Review this draft";
@@ -272,7 +320,7 @@
       } catch {
         // A lost response can follow a committed inert stage or draft. Never
         // retry automatically or persist the request for a later replay.
-        status.textContent = "The reference could not be saved. Check your sign-in and approval email before trying again.";
+        status.textContent = "The reference could not be saved. Check your sign-in before trying again.";
       }
     });
   }
@@ -281,6 +329,7 @@
   if (!confirm) return;
   let frozen;
   let decided = false;
+  let inPlace = false;
   let root;
 
   function fact(name, value) {
@@ -326,7 +375,9 @@
     document.querySelector("#change-summary").hidden = false;
     document.querySelector("#change-summary").dataset.state = projection.state;
     decided = projection.approval_state === "approved" && projection.can_confirm;
-    const pending = projection.approval_state === "pending" && Boolean(token);
+    // Your own draft is confirmed here; another owner's arrives by its mailed link.
+    inPlace = !token && projection.in_place === true;
+    const pending = projection.approval_state === "pending" && (Boolean(token) || inPlace);
     confirm.disabled = projection.state !== "pending" || (!decided && !pending);
     confirm.hidden = projection.state !== "pending";
     confirm.textContent = decided ? "Apply the approved change" : "Confirm with your passkey";
@@ -334,7 +385,7 @@
       ? "Your fresh passkey approval is recorded. Apply this exact change."
       : pending ? "Review the frozen change, then confirm it with your passkey."
       : projection.state === "applied" ? "This change has already been applied."
-      : "Reopen your approval email link in this signed-in tab to continue.";
+      : "This draft is confirmed from the approval link sent to the owner who must confirm it.";
   }
 
   async function load() {
@@ -352,9 +403,9 @@
     status.textContent = decided ? "Applying the approved change…" : "Waiting for your passkey…";
     try {
       if (!decided) {
-        const options = await api.post(root + "/approval-options", {token});
+        const options = await api.post(root + "/approval-options", inPlace ? {} : {token});
         const assertion = await api.assertion(options);
-        await api.post(root + "/approve", {token, assertion});
+        await api.post(root + "/approve", inPlace ? {assertion} : {token, assertion});
         decided = true;
         token = "";
         confirm.textContent = "Apply the approved change";

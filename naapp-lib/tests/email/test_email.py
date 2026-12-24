@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from aweb_naapp_testing.smtp import SilentServer, SmtpServer
 
-from aweb_naapp.email import EmailNotSent, EmailSettings, Mailer, Message
+from aweb_naapp.email import EmailNotSent, EmailSettings, Mailer, MailState, Message
 
 PREFIX = "APP_"
 TOKEN = "link-token-bearer-canary"
@@ -205,3 +205,54 @@ def test_a_startup_error_never_carries_the_password(server: SmtpServer, tmp_path
     with pytest.raises(ValueError) as refused:
         EmailSettings.from_env(PREFIX, environ=environ)
     assert server.password not in str(refused.value)
+
+
+# The settings that name a mail service. The port, the TLS mode and the CA
+# file only shape one, so a descriptor may fix them with mail unset.
+IDENTITY = ("EMAIL_SMTP_HOST", "EMAIL_USERNAME", "EMAIL_PASSWORD_FILE", "EMAIL_FROM")
+
+
+def _unset(server: SmtpServer, tmp_path: Path) -> dict[str, str]:
+    environ = _environ(server, tmp_path)
+    for name in IDENTITY:
+        del environ[PREFIX + name]
+    return environ
+
+
+async def test_with_mail_unset_the_app_starts_and_nothing_is_sent(
+    server: SmtpServer, tmp_path: Path
+) -> None:
+    settings = EmailSettings.from_env_if_set(PREFIX, environ=_unset(server, tmp_path))
+    assert settings is None
+    mailer = Mailer(settings)
+    assert not mailer.configured
+    assert mailer.state is MailState.NOT_CONFIGURED
+    with pytest.raises(EmailNotSent) as refused:
+        await mailer.send(MESSAGE)
+    assert refused.value.code == "not_configured"
+    assert server.received == []
+
+
+async def test_with_mail_set_the_optional_settings_send_as_before(
+    server: SmtpServer, tmp_path: Path
+) -> None:
+    mailer = Mailer(EmailSettings.from_env_if_set(PREFIX, environ=_environ(server, tmp_path)))
+    assert mailer.configured
+    assert mailer.state is MailState.CONFIGURED
+    await mailer.send(MESSAGE)
+    assert _parsed(server)["To"] == MESSAGE.to
+
+
+@pytest.mark.parametrize("name", IDENTITY)
+def test_half_set_mail_still_fails_at_startup(server: SmtpServer, tmp_path: Path, name: str) -> None:
+    environ = _unset(server, tmp_path)
+    environ[PREFIX + name] = _environ(server, tmp_path)[PREFIX + name]
+    with pytest.raises(ValueError, match=f"{PREFIX}EMAIL_"):
+        EmailSettings.from_env_if_set(PREFIX, environ=environ)
+
+
+def test_a_password_in_the_environment_is_not_mail_unset(server: SmtpServer, tmp_path: Path) -> None:
+    environ = _unset(server, tmp_path)
+    environ[f"{PREFIX}EMAIL_PASSWORD"] = server.password
+    with pytest.raises(ValueError):
+        EmailSettings.from_env_if_set(PREFIX, environ=environ)

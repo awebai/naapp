@@ -8,6 +8,7 @@ import pytest
 from aweb_naapp.hooks.commitment import CommitmentContext
 from aweb_naapp.runtime.team_auth import AWIDTeamCache, authenticate_request
 from aweb_naapp_testing import Member
+from awid.registry import RegistryClient
 from awid_service.testing import REGISTRY_URL, SERVICE_TOKEN
 from fastapi import Request
 
@@ -54,6 +55,7 @@ async def authenticated(registry, member, *, stable, register=True):
             service_token=SERVICE_TOKEN,
             transport=registry.transport,
         ),
+        identity_registry=RegistryClient(REGISTRY_URL, transport=registry.transport),
     )
 
 

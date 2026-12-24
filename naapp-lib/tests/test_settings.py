@@ -3,6 +3,8 @@ from __future__ import annotations
 import secrets
 
 import pytest
+from awid.did import did_key_from_signing_key
+from awid.federation_errors import FederationAuthorityError
 from pydantic import Field, ValidationError
 from pydantic_settings import SettingsConfigDict
 
@@ -64,6 +66,23 @@ def test_the_did_aw_current_key_is_required_unless_the_app_observes(monkeypatch:
     assert _settings().did_aw_profile is DidAwProfile.OBSERVE
     with pytest.raises(ValidationError):
         _settings(did_aw_profile="certificate")
+
+
+def test_standing_key_pins_require_canonical_https_registry_origins() -> None:
+    key = did_key_from_signing_key(bytes(32))
+    pins = {"https://api.awdid.org": key}
+    assert _settings(AWEB_STANDING_KEY_PINS=pins).standing_key_pins == pins
+
+    with pytest.raises(ValidationError, match="canonical HTTPS registry origins"):
+        _settings(AWEB_STANDING_KEY_PINS={"https://*.registry.example.test": key})
+    with pytest.raises(ValidationError, match="Ed25519 did:key"):
+        _settings(AWEB_STANDING_KEY_PINS={"https://api.awdid.org": "not a did:key"})
+
+
+def test_standing_key_pins_keep_the_registry_literal_address_restriction() -> None:
+    key = did_key_from_signing_key(bytes(32))
+    with pytest.raises(FederationAuthorityError):
+        _settings(AWEB_STANDING_KEY_PINS={"https://192.0.2.5": key})
 
 
 def test_db_pool_is_modest_by_default() -> None:

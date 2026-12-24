@@ -64,8 +64,7 @@ from pgdbm import AsyncDatabaseManager
 from starlette.routing import BaseRoute, Host, Mount
 
 from aweb_naapp.asset_responses import font_response, stylesheet_response
-from aweb_naapp.egress.refused import EgressRefused
-from aweb_naapp.egress.urls import canonical_url
+from aweb_naapp.egress.internal import require_canonical_https_origin
 from aweb_naapp.hooks.producer import HookProducer
 from aweb_naapp.hooks.resolver import TeamServerRegistrations
 from aweb_naapp.identity_assets import mount_identity_routes
@@ -1166,15 +1165,6 @@ def _published_manifests(
     return served, variants
 
 
-def _require_canonical_hosted_origin(origin: str) -> None:
-    try:
-        if origin == f"https://{canonical_url(origin).authority}":
-            return
-    except EgressRefused:
-        pass
-    raise ValueError("hosted_origins must contain canonical HTTPS origins")
-
-
 def _refuse_the_hosted_app_id_elsewhere(
     settings: NaappSettings,
     template: Mapping[str, Any],
@@ -1193,8 +1183,11 @@ def _refuse_the_hosted_app_id_elsewhere(
     if hosted_origins is None:
         hosted_origins = frozenset({hosted["origin"].rstrip("/")})
     else:
-        for declared in hosted_origins:
-            _require_canonical_hosted_origin(declared)
+        try:
+            for declared in hosted_origins:
+                require_canonical_https_origin(declared)
+        except ValueError as exc:
+            raise ValueError("hosted_origins must contain canonical HTTPS origins") from exc
     # Match exactly the origin spelling that fill_manifest will publish.
     origin = settings.public_origin.rstrip("/")
     if origin in hosted_origins or _only_this_host_reaches(urlsplit(origin).hostname or ""):

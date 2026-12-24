@@ -21,6 +21,7 @@ from pydantic_settings import (
     SettingsConfigDict,
 )
 
+from aweb_naapp.egress.internal import require_canonical_https_origin
 from aweb_naapp.outbox import MAX_CALL_TIMEOUT_SECONDS
 from aweb_naapp.runtime.operator_egress import OperatorNetworkSettings
 from aweb_naapp.runtime.team_auth import (
@@ -175,8 +176,8 @@ class NaappSettings(BaseSettings, OperatorNetworkSettings):
     def validate_standing_key_pins(cls, pins: dict[str, str]) -> dict[str, str]:
         try:
             for origin, did_key in pins.items():
-                if canonical_registry_origin(origin) != origin or not origin.startswith("https://"):
-                    raise ValueError("origin is not a canonical HTTPS registry origin")
+                canonical_registry_origin(origin)  # Retain the registry's address restrictions.
+                require_canonical_https_origin(origin)
                 public_key_from_did(did_key)
         except (ValueError, TypeError) as exc:
             raise ValueError(

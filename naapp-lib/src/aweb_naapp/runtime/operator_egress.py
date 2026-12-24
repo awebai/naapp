@@ -25,7 +25,6 @@ from ipaddress import IPv4Network, IPv6Network
 from pathlib import Path
 from typing import Literal, Self
 
-from awid.log import canonical_server_origin
 from pydantic import BaseModel, field_validator, model_validator
 
 from aweb_naapp.egress import (
@@ -36,7 +35,7 @@ from aweb_naapp.egress import (
     InternalDestinations,
 )
 from aweb_naapp.egress.addresses import check_internal_cidr
-from aweb_naapp.egress.internal import InternalReach
+from aweb_naapp.egress.internal import InternalReach, canonical_https_origin
 from aweb_naapp.egress.send import Resolver
 from aweb_naapp.egress.urls import canonical_url
 
@@ -72,11 +71,9 @@ def _exact_https_origins(value: object, name: str) -> frozenset[str]:
         if not isinstance(origin, str):
             raise ValueError(f"{name} must list exact HTTPS origins")
         try:
-            normalized = canonical_server_origin(origin)
-            canonical_url(normalized)
-        except (ValueError, EgressRefused):
+            origins.add(canonical_https_origin(origin))
+        except ValueError:
             raise ValueError(f"{name} must list exact HTTPS origins") from None
-        origins.add(normalized)
     return frozenset(origins)
 
 

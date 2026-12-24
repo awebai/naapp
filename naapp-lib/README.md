@@ -116,7 +116,8 @@ and `HOOK_INTERNAL_CIDR`) and lists exact origins per purpose
 prefix; the rule is `aweb_naapp.egress.internal`. A network with no origin,
 or an origin without the network, stops the app starting. List each origin
 exactly as its installation shows it, including any non-default port; default
-`:443` is omitted by normalization.
+`:443` is omitted by normalization. Use DNS A-labels for internationalized
+names and canonical IPv6 text such as `[2001:db8::2]` for IPv6 literals.
 `hook_events_stalled_after_seconds` and `hook_delivery_timeout_seconds` bound
 retry reporting and each drain call.
 

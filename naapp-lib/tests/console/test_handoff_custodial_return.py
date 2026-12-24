@@ -10,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 import httpx
 import pytest
 from aweb_naapp_testing import REGISTRY_URL, SERVICE_TOKEN, Member
+from awid.registry import RegistryClient
 from awid.team_server_record import record_signing_bytes
 from awid_service.testing import dns_naming, signed_team_server_record
 from fastapi import FastAPI, Request
@@ -60,8 +61,12 @@ def start_app(handoff_db, registry, *, transport=None):
         txt_resolver=DNS,
     )
 
+    identity = RegistryClient(REGISTRY_URL, transport=registry.transport)
+
     async def principal(request: Request):
-        return await authenticate_request(request, public_origin=API, team_cache=cache)
+        return await authenticate_request(
+            request, public_origin=API, team_cache=cache, identity_registry=identity
+        )
 
     api = FastAPI()
     api.include_router(

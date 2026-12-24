@@ -118,8 +118,12 @@ class TeamServerDirectory:
         return cached
 
     async def resolve(self, team_id: str, certificate_id: str | None = None) -> TeamServer:
-        """The team's server. ``certificate_id`` is the verified member's
-        certificate; it is needed only when the app has no AWID service token."""
+        """The team's public signed server record, including for private teams.
+
+        Resolve the verification key from the verified member's certificate
+        status when ``certificate_id`` is supplied, or from the team's key act.
+        Both sources are public.
+        """
         key = (self._team_cache.registry_origin, team_id)
         cached = self._cache.get(key)
         now = self._clock()

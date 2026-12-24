@@ -257,8 +257,10 @@ The runtime verifies that statement with `awid.member_standing`, against
 admits the request only when the registry's applied feed, which one
 background follower per process keeps fresh, admits the statement.
 
-`AWEB_STANDING_KEY_PINS` maps a canonical HTTPS registry origin to its
-Ed25519 did:key, and a pin is never replaced by the registry's own answer.
+`AWEB_STANDING_KEY_PINS` maps each canonical HTTPS registry origin to its
+Ed25519 `did:key`. Standing requires a pin for the configured registry. On
+startup the app verifies that the registry publishes that key, then uses the
+configured pin to verify statements and feed ranges.
 
 Refusals are the server's:
 - 401 `standing_required`;
@@ -266,11 +268,12 @@ Refusals are the server's:
 - 403 `standing_denied`;
 - 503 `standing_unavailable`.
 
-Standing is decided at `awid.standing_clock`'s qualified time interval. By
-default `QualifiedClock()` has no time-owner evidence source, so it is
-unqualified on every platform and admission refuses with `standing_unavailable`
-until the deployment supplies evidence; local runs pass `standing_clock` to
-`NaappRuntime`, as the tests do.
+Standing is decided at `awid.standing_clock`'s qualified time interval. The
+production runtime reads the synchronised 64-bit Linux kernel's error bound
+through `adjtimex(2)` and logs its clock report at startup. Confirm the report
+says `trusted` before enabling standing. With standing enabled, `/ready`
+reports the named `standing_clock` check, and an unqualified clock refuses
+admission with `standing_unavailable`. `/live` stays independent of the clock.
 
 Admission at ingress is preliminary for a write that then waits on a lock. The
 write re-decides the same admitted statement, against the applied feed at fresh
@@ -331,12 +334,10 @@ posted to `<base>/v1/events/app`.
   servers on those routes, verified before each send as before. An app that
   stops emitting app events altogether refuses to start while any remain.
 
-  A private team's route is read with authority over that team. On a member's
-  request it is the member's own certificate; a refresh before a later attempt
-  has no member, so retrying a private team's pinned event after its
-  verification has expired needs the deployment's own private-read authority
-  (`<PREFIX>AWID_SERVICE_TOKEN`, or the authority the registry's operator
-  provisions), as a producer with no member request does.
+  Route discovery and refresh verify the team's public signed server record
+  against its current team key. The record, team key act and individual
+  certificate status are public for private teams as well. Event submission
+  to the discovered team server uses the app-event signing key.
 
 ### The served manifest
 

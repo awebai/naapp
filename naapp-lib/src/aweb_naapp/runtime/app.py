@@ -54,7 +54,13 @@ from awid.identity_observation import (
     observe_identity_kind,
 )
 from awid.registry import RegistryClient
-from awid.standing_clock import QualifiedClock, TimeInterval
+from awid.standing_clock import (
+    KERNEL_CLOCK_CEILING,
+    QualifiedClock,
+    TimeInterval,
+    kernel_clock_evidence,
+    kernel_clock_report,
+)
 from awid.team_key_acts import TeamKeyPinStore
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.dependencies.models import Dependant
@@ -231,16 +237,14 @@ class NaappRuntime:
         self._awid_transport = awid_transport
         self._awid_domain_verifier = awid_domain_verifier
         self._registry_client: RegistryClient | None = None
-        # Past the standing cutover, member standing is decided at the
-        # qualified UTC interval (awid.standing_clock), and None from the clock
-        # refuses. QualifiedClock() has no time-owner evidence source, so it
-        # never qualifies until the deployment chooses one: local runs and
-        # tests inject ``standing_clock``.
+        self._uses_kernel_standing_clock = standing_clock is None
         self._member_standing: MemberStanding | None = None
         if settings.member_standing:
             self._member_standing = MemberStanding(
                 issuer=canonical_registry_origin(settings.awid_registry_url),
-                clock=standing_clock if standing_clock is not None else QualifiedClock(),
+                clock=standing_clock if standing_clock is not None else QualifiedClock(
+                    evidence=kernel_clock_evidence, ceiling=KERNEL_CLOCK_CEILING,
+                ),
                 key_pins=settings.standing_key_pins,
             )
         self._database: NaappDatabase | None = None
@@ -389,6 +393,8 @@ class NaappRuntime:
     @asynccontextmanager
     async def lifespan(self, app: FastAPI) -> AsyncIterator[None]:
         self.check_authorized_routes(app)
+        if self._uses_kernel_standing_clock:
+            logger.warning("Member standing's clock is %s", kernel_clock_report())
         # Every origin the operator lists as its own must resolve inside its
         # network before the app serves anything.
         await self._egress.preflight()
@@ -428,7 +434,7 @@ class NaappRuntime:
             registry_client = self._new_registry_client()
             self._registry_client = registry_client
             if self._member_standing is not None:
-                self._member_standing.start(registry_client)
+                await self._member_standing.start(registry_client)
             yield
         finally:
             try:
@@ -518,7 +524,8 @@ class NaappRuntime:
         (``None`` when every event is delivered). The age is a figure, not a
         dependency: a backlog of any size leaves the check passing, and the
         figure is left out when it cannot be read in time. Neither check is
-        healthy outside the lifespan."""
+        healthy outside the lifespan. When standing is enabled, readiness
+        also requires qualified time from the same clock as admission."""
 
         async def database() -> CheckResult:
             db = self.connected_db()
@@ -540,7 +547,14 @@ class NaappRuntime:
                 return CheckResult(ok=True)
             return CheckResult(ok=True, detail={"oldest_undelivered_age_seconds": age})
 
-        return {"database": database, "outbox": outbox}
+        checks: dict[str, HealthCheck] = {"database": database, "outbox": outbox}
+        standing = self._member_standing
+        if standing is not None:
+            async def standing_clock() -> CheckResult:
+                return CheckResult(ok=standing.clock() is not None)
+
+            checks["standing_clock"] = standing_clock
+        return checks
 
     def team_cache(self) -> AWIDTeamCache:
         """The process's identity cache, available before startup without I/O."""

@@ -24,7 +24,6 @@ from aweb_naapp.egress import (
     match_destination,
 )
 from aweb_naapp.roles import hold_role, principal_key, roles_of
-from aweb_naapp.runtime.attestation import VerifiedAttestation
 from aweb_naapp.runtime.installation import InstallationFence
 from aweb_naapp.runtime.team_auth import Principal
 from pgdbm.core import TransactionManager
@@ -74,7 +73,6 @@ class BrokerFence:
         request: UseRequest,
         dispatch_id: UUID,
         headers: Sequence[tuple[str, str]],
-        attestation: VerifiedAttestation | None,
         clock: Callable[[], datetime],
         derived_max_ttl_s: int,
         internal_destinations: InternalDestinations,
@@ -95,7 +93,6 @@ class BrokerFence:
         # one repeat, a new dispatch, sends the same key (§11.4).
         self.original_dispatch_id = original_dispatch_id or dispatch_id
         self.headers = tuple(headers)
-        self.attestation = attestation
         self.clock = clock
         self.derived_max_ttl_s = derived_max_ttl_s
         self.internal_destinations = internal_destinations
@@ -355,6 +352,3 @@ class BrokerFence:
             raise AdmissionRefused(refused.code) from None
         _require(self.admission.grant_id in alive, "grant_revoked")
         _require(self._call.policy.window_open(self.clock()), "policy_window_closed")
-        _require(
-            self._call.policy.attestation_satisfied(self.attestation), "attestation_unavailable"
-        )

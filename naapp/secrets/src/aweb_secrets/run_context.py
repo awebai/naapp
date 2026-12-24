@@ -9,13 +9,12 @@ from __future__ import annotations
 import json
 import re
 import secrets
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from pathlib import Path
 from uuid import UUID
 
 from aweb_naapp.hooks.commitment import CommitmentContext
 from aweb_naapp.roles import principal_key
-from aweb_naapp.runtime.attestation import VerifiedAttestation
 from aweb_naapp.runtime.installation import AdmittedInstallation
 from aweb_naapp.runtime.team_auth import Principal
 from pgdbm import AsyncDatabaseManager, AsyncMigrationManager
@@ -47,7 +46,6 @@ class OriginalRun:
     plan: FrozenRunPlan
     commitments: UseCommitments
     principal: Principal
-    attestation: VerifiedAttestation | None
 
     @property
     def installation(self) -> AdmittedInstallation:
@@ -124,9 +122,6 @@ def _original(row) -> OriginalRun:
                 row["params_mac"],
             ),
             principal,
-            None
-            if row["attestation"] is None
-            else VerifiedAttestation(**json.loads(row["attestation"])),
         )
     except (ValueError, KeyError, TypeError, RunPlanRefused):
         raise UseAuditUnavailable() from None
@@ -150,7 +145,6 @@ async def store_run_context(
     principal: Principal,
     commitments: UseCommitments,
     signed_trace_id: str | None,
-    attestation: VerifiedAttestation | None = None,
 ) -> str:
     """Freeze original metadata before S12's in-tx mint callbacks and S3.create.
 
@@ -213,8 +207,8 @@ async def store_run_context(
         "INSERT INTO {{tables.run_contexts}}"
         " (dispatch_id,dispatch_ref,run_id,intent_id,app_id,installation_id,team_id,install_generation,"
         "principal_did,member_did_key,certificate_id,team_did_key,request_id,request_sha256,request_mac,params_mac,"
-        "job_id,job_digest,runner_id,plan_digest,actor,payload,correlation,signed_trace_id,attestation)"
-        " VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21::jsonb,$22::jsonb,$23::jsonb,$24,$25::jsonb)",
+        "job_id,job_digest,runner_id,plan_digest,actor,payload,correlation,signed_trace_id)"
+        " VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21::jsonb,$22::jsonb,$23::jsonb,$24)",
         UUID(body["dispatch_id"]),
         dispatch_ref,
         body["run_id"],
@@ -239,7 +233,6 @@ async def store_run_context(
         json.dumps(payload),
         json.dumps(correlation),
         trace,
-        None if attestation is None else json.dumps(asdict(attestation)),
     )
     await tx.execute(
         "INSERT INTO {{tables.run_deliveries}} (dispatch_id) VALUES ($1)", UUID(body["dispatch_id"])

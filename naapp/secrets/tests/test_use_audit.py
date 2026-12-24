@@ -140,7 +140,6 @@ async def composition(uses, *, awaiting=True):
                 grant=uses.grant,
                 principal=REQUESTER,
                 request=request,
-                attestation=None,
                 now=uses.clock(),
             )
             fence = BrokerFence(
@@ -150,7 +149,6 @@ async def composition(uses, *, awaiting=True):
                 request=request,
                 dispatch_id=dispatch_id,
                 headers=[],
-                attestation=None,
                 clock=uses.clock,
                 derived_max_ttl_s=3600,
                 internal_destinations=InternalDestinations.DISABLED,

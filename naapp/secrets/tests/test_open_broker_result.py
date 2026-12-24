@@ -55,7 +55,6 @@ async def test_open_request_returns_upstream_json_without_a_named_media_type_pol
             request=request,
             dispatch_id=uuid4(),
             headers=(),
-            attestation=None,
             clock=lambda: NOW,
             derived_max_ttl_s=3600,
             internal_destinations=InternalDestinations.ALLOWED,

@@ -230,7 +230,6 @@ REFUND_POLICY = {
     "open_request": False,
     "request": {"max_bytes": 65536},
     "result": {"max_bytes": 65536},
-    "requires_attestation": {"channels": ["dashboard", "api"]},
     "distinct_approver": "required",
 }
 REFUND_POLICY_DIGEST = Policy.from_body(REFUND_POLICY).digest

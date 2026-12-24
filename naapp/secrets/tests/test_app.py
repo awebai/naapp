@@ -22,7 +22,7 @@ from aweb_naapp.runtime.authorization import DeclaredTool, Grant
 from aweb_naapp.runtime.clock import seconds_to_ns
 from aweb_naapp.runtime.health import CheckResult, HealthCheck
 from aweb_naapp.runtime.team_auth import Principal
-from aweb_naapp_testing import Member, attested
+from aweb_naapp_testing import Member
 from aweb_naapp_testing.human_members import human_namespace
 from awid.did import did_from_public_key
 from awid_service.testing import REGISTRY_URL
@@ -449,29 +449,6 @@ async def test_the_served_v2_bytes_come_from_the_template_and_configured_keys(
         )
         assert producer.producer.did_key == keys["secrets.hook-event-1"]
         assert producer.producer.did_key != keys["secrets:hook-resolve-1"]
-
-
-async def test_a_verified_dashboard_member_reaches_every_declared_tool(
-    registry, database_url, member
-) -> None:
-    issuer = SigningKey.generate()
-    custodian = "console.secrets.test"
-    await registry.add_custody(member, custodian_id=custodian, issuer=issuer)
-    async with running(
-        registry, database_url, grants=InstalledTeams({member.team_id: ALL_SCOPES})
-    ) as app:
-        for tool in TOOLS:
-            signed = _signed(member, tool)
-            signed["headers"] = attested(
-                member,
-                signed["headers"],
-                issuer=issuer,
-                custodian_id=custodian,
-                channel="dashboard",
-            )
-            response = await app.api.request(**signed)
-            assert response.status_code == 501
-            assert response.json()["detail"]["code"] == "not_implemented"
 
 
 async def test_a_person_reaches_every_declared_tool(registry, database_url) -> None:

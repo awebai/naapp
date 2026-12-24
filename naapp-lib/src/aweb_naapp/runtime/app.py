@@ -14,8 +14,8 @@ aw CLI's conformance vectors pin, so a manifest it refuses stops the app.
 
 Member operations are guarded with ``Depends(runtime.authorized(grants=...,
 policy=...))``. It admits a request only when it is signed by a team member,
-declared by the served manifest for an agent-context call (every member
-request is one, whoever holds the member's key), covered by the team's installed grant, and allowed by the app's policy. ``Depends(runtime.principal)`` only
+declared by the served manifest for its caller (any member for an agent tool;
+a verified person for a tool that declares only the surface context), covered by the team's installed grant, and allowed by the app's policy. ``Depends(runtime.principal)`` only
 authenticates: it says who signed the request, never that they may act, so it
 is for routes that need nothing more than the signer's identity.
 
@@ -35,6 +35,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mappin
 from contextlib import aclosing, asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from enum import StrEnum
+from functools import partial
 from ipaddress import ip_address
 from pathlib import Path
 from time import monotonic_ns
@@ -48,6 +49,7 @@ from awid.external_authority import TXTOutcomeResolver, canonical_registry_origi
 from awid.identity_observation import (
     IdentityBinding,
     IdentityKindObservation,
+    IdentityObservationRefused,
     observe_identity_binding,
     observe_identity_kind,
 )
@@ -798,6 +800,31 @@ class NaappRuntime:
             binding = IdentityBinding(did_key=principal.did_key)
         return await observe_identity_kind(registry, binding)
 
+    async def is_person(self, principal: Principal) -> bool:
+        """Whether ``principal`` is a verified person (aweb's app-manifest
+        contract, "Tool invocation contexts"): the registry's ID status and
+        chain give a verified human kind for the certificate's stable ID and
+        its current key. A person and their agents have separate IDs and keys,
+        so the ID's kind tells a person from an agent; who holds the person's
+        key is not part of it. Unknown, unregistered or invalid is not a
+        person. Evidence the registry cannot give refuses the call with ``503
+        authority_unavailable``: it is never read as "not a person".
+
+        Only a tool that declares the surface context and not the agent one
+        asks; an agent tool needs no registry read."""
+        if principal.did_aw is None:
+            return False
+        try:
+            observation = await self.identity_kind(principal)
+        except IdentityObservationRefused as refused:
+            if refused.code == "identity_binding_unavailable":
+                raise _person_unavailable() from None
+            # The signer's key is not this stable ID's current key: not that person.
+            return False
+        if observation.result["outcome"] == "unavailable":
+            raise _person_unavailable()
+        return observation.is_human
+
     async def identity_principal(self, request: Request) -> IdentityPrincipal:
         """FastAPI dependency for a declared identity tool. The handler authorizes its resource."""
         tool = self.declared_tools.match_request(request)
@@ -841,14 +868,13 @@ class NaappRuntime:
 
         It authenticates the request, then authorizes it against the tools
         of the served manifest, the team's grant from ``grants`` and the app's
-        ``policy``. A team request proves the member key that signed it and
-        nothing about who holds that key or where the call began, so every
-        member request is an agent-context call: a person whose key a hosted
-        service holds calls as any other member, and a tool that declares only
-        the surface context admits no one. ``action_kind`` resolves the page
-        action a request performs, so that answers reach the app only through
-        a surface's answer tool. Only an admitted member is recorded as
-        observed. A configured manifest production separately
+        ``policy``. Any member may call a tool that declares the agent
+        context; a tool that declares the surface context and not the agent
+        one admits only a verified person (:meth:`is_person`), read from the
+        registry for that call alone. ``action_kind`` resolves the page action
+        a request performs, so that answers reach the app only through a
+        surface's answer tool; without it, a surface's invoke tool admits
+        nothing. Only an admitted member is recorded as observed. A configured manifest production separately
         records complete attributable authorization refusals in its outbox.
         """
 
@@ -877,7 +903,7 @@ class NaappRuntime:
                 authorization = await authorize_request(
                     request,
                     principal=principal,
-                    caller=AGENT,
+                    person=partial(self.is_person, principal),
                     tools=self.declared_tools,
                     grants=grants,
                     policy=policy,
@@ -1046,6 +1072,12 @@ class NaappRuntime:
 
     def _is_guarded(self, dependant: Dependant) -> bool:
         return bool(self._route_guards(dependant))
+
+
+def _person_unavailable() -> HTTPException:
+    return refusal(
+        503, "authority_unavailable", "The registry cannot say whether the caller is a person"
+    )
 
 
 def _require_the_granted_installation(

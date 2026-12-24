@@ -6,7 +6,6 @@ import copy
 from datetime import UTC, datetime
 
 import pytest
-from aweb_naapp.runtime.attestation import VerifiedAttestation
 from awid.did import did_from_public_key, stable_id_from_public_key
 from nacl.signing import SigningKey
 
@@ -34,7 +33,6 @@ BODY = {
     "open_request": False,
     "request": {"max_bytes": 1048576},
     "result": {"max_bytes": 65536},
-    "requires_attestation": None,
     "distinct_approver": "required",
 }
 
@@ -103,8 +101,7 @@ def test_the_canonical_body_round_trips_to_the_same_digest() -> None:
         {"operations": [{"operation_id": "Refund Now", "digest": OPERATION_DIGEST}]},
         {"open_request": "yes"},
         {"distinct_approver": "maybe"},
-        {"requires_attestation": {"channels": ["fax"]}},
-        {"requires_attestation": {}},
+        {"requires_attestation": None},
         {"result": {"max_bytes": 0}},
         {"request": {"max_bytes": 1048577}},
         {"request": {"max_bytes": 0}},
@@ -178,38 +175,3 @@ def test_a_policy_without_windows_is_always_open() -> None:
 def test_window_evaluation_needs_an_aware_instant() -> None:
     with pytest.raises(ValueError):
         Policy.from_body(BODY).window_open(datetime(2026, 10, 20, 9, 0))
-
-
-ATTESTED = VerifiedAttestation(
-    custodian_id="cust_hosted", channel="dashboard", human_principal="h_1", session_id="ses_1"
-)
-
-
-@pytest.mark.parametrize(
-    ("predicate", "facts", "satisfied"),
-    [
-        ({"custodial_via": "cust_hosted"}, ATTESTED, True),
-        ({"custodial_via": "cust_other"}, ATTESTED, False),
-        ({"channels": ["dashboard", "api"]}, ATTESTED, True),
-        ({"channels": ["api"]}, ATTESTED, False),
-        ({"human_principal": True}, ATTESTED, True),
-        (
-            {"human_principal": True},
-            VerifiedAttestation(
-                custodian_id="cust_hosted", channel="api", human_principal=None, session_id="ses_1"
-            ),
-            False,
-        ),
-        ({"channels": ["dashboard"]}, None, False),
-    ],
-)
-def test_attestation_predicates(predicate, facts, satisfied) -> None:
-    policy = Policy.from_body(_body(requires_attestation=predicate))
-    assert policy.requires_attestation
-    assert policy.attestation_satisfied(facts) is satisfied
-
-
-def test_a_policy_without_attestation_predicates_needs_no_attestation() -> None:
-    policy = Policy.from_body(BODY)
-    assert not policy.requires_attestation
-    assert policy.attestation_satisfied(None)

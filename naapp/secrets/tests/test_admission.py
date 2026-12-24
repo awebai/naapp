@@ -17,7 +17,6 @@ from aweb_naapp.idempotency import apply_idempotency_migrations
 from aweb_naapp.ratelimit import apply_ratelimit_migrations
 from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.roles import apply_roles_migrations, assign, principal_key, unassign
-from aweb_naapp.runtime.attestation import VerifiedAttestation
 from aweb_naapp.runtime.authorization import Grant
 from aweb_naapp.runtime.clock import seconds_to_ns
 from aweb_naapp.runtime.installation import (
@@ -73,7 +72,6 @@ POLICY_BODY: dict[str, Any] = {
     "open_request": True,
     "request": {"max_bytes": 65536},
     "result": {"max_bytes": 65536},
-    "requires_attestation": None,
     "distinct_approver": "not_required",
 }
 SECRET: dict[str, Any] = {
@@ -196,7 +194,6 @@ async def _admit(
     request: UseRequest | None = None,
     *,
     grant: Grant | None = None,
-    attestation: VerifiedAttestation | None = None,
     now: datetime = NOW,
     clock=None,
     derived_max_ttl_s: int = 3600,
@@ -209,7 +206,6 @@ async def _admit(
             grant=grant or _grant_source_grant(),
             principal=principal,
             request=request or _request(),
-            attestation=attestation,
             now=now,
             derived_max_ttl_s=derived_max_ttl_s,
             integrity_key=integrity_key,
@@ -335,21 +331,6 @@ async def test_the_rate_limit_is_a_refusal_and_a_refusal_charges_nothing(db, fen
     await _admit(db, fence, request=_request("req_2"))
     assert await _refusal(db, fence, request=_request("req_3")) == "policy_rate_limited"
     assert await _intents(db) == 2
-
-
-async def test_requires_attestation_refuses_without_a_verified_attestation(db, fence) -> None:
-    await _install(
-        db, policy_body={**POLICY_BODY, "requires_attestation": {"channels": ["dashboard"]}}
-    )
-    assert await _refusal(db, fence) == "attestation_unavailable"
-    dashboard = VerifiedAttestation(
-        custodian_id="cust_1", channel="dashboard", human_principal=None, session_id="ses_1"
-    )
-    l2 = VerifiedAttestation(
-        custodian_id="cust_1", channel="mcp_l2", human_principal="h_1", session_id="ses_1"
-    )
-    assert await _refusal(db, fence, attestation=l2) == "attestation_unavailable"
-    await _admit(db, fence, attestation=dashboard)
 
 
 async def test_per_use_approval_is_required_by_the_policy(db, fence) -> None:
@@ -611,7 +592,6 @@ async def test_a_role_admitting_a_request_is_held_until_the_admission_commits(db
             grant=_grant_source_grant(),
             principal=BOB,
             request=_request(),
-            attestation=None,
             now=NOW,
         )
         assert admitted.grant_id == "grt_alice001"
@@ -632,7 +612,6 @@ async def test_a_replay_holds_the_role_it_was_admitted_under(db, fence) -> None:
             grant=_grant_source_grant(),
             principal=BOB,
             request=_request(),
-            attestation=None,
             now=NOW,
         )
         assert replayed.replayed
@@ -649,7 +628,6 @@ async def test_a_refusal_committed_by_its_caller_leaves_no_claim_behind(db, fenc
                 grant=_grant_source_grant(),
                 principal=ALICE,
                 request=_request(),
-                attestation=None,
                 now=NOW,
             )
         # The caller records the denial in the same transaction and commits.

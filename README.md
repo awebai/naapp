@@ -146,7 +146,7 @@ published copies instead:
   `page-action-prepare-v1`, `hook-catalog-v1`, `hook-event-envelope-v1`,
   `hook-delivery-credential-v2`, `hook-binding-cases-v1`, `owner-act-v1`,
   `owner-act-delivery-v1`, `team-auth-envelope-v2`,
-  `team-certificate-verification-v1`, `principal-attestation-v1`,
+  `team-certificate-verification-v1`,
   `egress-url-v2`, `egress-address-v1`, `page-proposal-v1`, `logs-chain-v1`,
   `logs-export-v1` (Logs regenerates the logs pair and compares it).
 - From the awid-service release: `canonical-json-v1`, `message-signing-v1`,

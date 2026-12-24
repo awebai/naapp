@@ -245,7 +245,6 @@ def access_changes(
                 "open_request": open_request,
                 "request": {"max_bytes": 65536},
                 "result": {"max_bytes": result_bytes},
-                "requires_attestation": None,
                 "distinct_approver": "required",
             }
         )

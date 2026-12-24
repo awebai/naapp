@@ -85,7 +85,6 @@ class Conditions:
     approvers: Sequence[str]
     rate: Sequence[Mapping[str, Any]]
     windows: Mapping[str, Any] | None
-    attestation: Mapping[str, Any] | None
 
 
 @dataclass(frozen=True)
@@ -188,7 +187,6 @@ def _grant_access(candidate: access_reads.GrantAccessCandidate) -> GrantAccess:
             approvers=tuple(policy.body["approvers"]),
             rate=tuple(policy.body["rate"]),
             windows=policy.body["windows"],
-            attestation=policy.body["requires_attestation"],
         )
     )
     return GrantAccess(
@@ -442,8 +440,6 @@ def _conditions(conditions: Conditions | None) -> str:
             f"{', '.join(w['days'])} {w['from']}–{w['to']}" for w in conditions.windows["ranges"]
         )
         items.append(("Allowed times", f"{ranges} ({conditions.windows['time_zone']})"))
-    if conditions.attestation is not None:
-        items.append(("Attestation", "required"))
     return (
         '<dl class="access-conditions">'
         + "".join(f"<dt>{escape(k)}</dt><dd>{escape(v)}</dd>" for k, v in items)

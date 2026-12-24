@@ -434,7 +434,6 @@ async def admission(context: Uses, member: Principal, secret: SecretRecord, oper
                 grant=Installations().grant,
                 principal=member,
                 request=request,
-                attestation=None,
                 now=datetime.now(UTC),
             )
     except AdmissionRefused as refused:

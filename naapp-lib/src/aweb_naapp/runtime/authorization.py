@@ -9,9 +9,11 @@ may perform it. After :func:`aweb_naapp.runtime.team_auth.authenticate_request`,
    no percent-encoded ``/``, ``\\`` or NUL, no dot segment raw or encoded, and the
    decoded scope path splits exactly as the raw path does;
 2. the method and raw external path match exactly one tool the app's manifest
-   declares (otherwise ``403 operation_undeclared``), and the caller's context
-   (agent or surface) is one the tool declares (otherwise
-   ``403 tool_context_denied``);
+   declares (otherwise ``403 operation_undeclared``), and the tool serves this
+   caller: any member for a tool that declares the agent context, only a
+   verified person for one that declares the surface context and not the agent
+   one (otherwise ``403 tool_context_denied``; ``503 authority_unavailable``
+   when the registry cannot say whether the caller is a person);
 3. the app's grant source returns a fresh installed grant for the team
    (no installation: ``403 scope_denied``; stale or unreachable authority:
    ``503 authority_unavailable``, with no fallback);
@@ -33,14 +35,14 @@ import json
 import logging
 import re
 import time
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Awaitable, Callable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol
 from urllib.parse import unquote
 
 from fastapi import HTTPException, Request
 
-from aweb_naapp.manifest import Manifest, ManifestError
+from aweb_naapp.manifest import AGENT, SURFACE, Manifest, ManifestError
 from aweb_naapp.runtime.clock import MonotonicClock
 from aweb_naapp.runtime.team_auth import Principal, raw_request_target
 
@@ -318,7 +320,7 @@ async def authorize_request(
     request: Request,
     *,
     principal: Principal,
-    caller: str,
+    person: Callable[[], Awaitable[bool]],
     tools: DeclaredTools,
     grants: GrantSource,
     policy: ActionPolicy,
@@ -328,8 +330,10 @@ async def authorize_request(
 ) -> Authorization:
     """Admit one authenticated request, or raise the refusal.
 
-    ``caller`` is the request's invocation context: a member's team request
-    is an agent-context call. ``action_kind``
+    ``person`` answers whether the caller is a verified person, from the
+    registry; it is awaited only for a tool that declares the surface context
+    and not the agent one, and raises the ``503`` refusal when the registry
+    cannot answer. ``action_kind``
     resolves the page action a request performs; without it, a surface's
     invoke tool admits nothing. ``on_resolved`` observes the matched tool and
     fresh installation grant before scope/policy admission; it grants no
@@ -344,12 +348,9 @@ async def authorize_request(
         )
     if tool.identity_auth:
         raise _refuse(403, "identity_auth_required", "This operation requires identity-only authentication")
-    if caller not in tool.contexts:
+    if AGENT not in tool.contexts and not (SURFACE in tool.contexts and await person()):
         logger.warning(
-            "Refused %s for team %s: not available to %s callers",
-            tool.name,
-            principal.team_id,
-            caller,
+            "Refused %s for team %s: not available to this caller", tool.name, principal.team_id
         )
         raise _refuse(403, "tool_context_denied", "This operation is not available to this caller")
 

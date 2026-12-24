@@ -92,6 +92,52 @@ async def test_a_restore_never_serves_a_revoked_grant(uses):
     assert await db.fetch_value(revoked, grant_id)
 
 
+async def test_a_restore_never_serves_a_revoked_team_grant(uses):
+    # aweb-aejx: a grant to the whole team is revoked by the same act and
+    # tombstoned by grant_id, so a restore cannot bring it back either.
+    from aweb_secrets import records
+    from aweb_secrets.grant import GrantRecord
+    from tests.test_use_approval_lineage import INSTALLATION_ID, SECRET_ID, TEAM
+
+    db = uses.world.db
+    seeded = await seed(uses)
+    async with db.transaction() as tx:
+        policy_digest = await tx.fetch_value(
+            "SELECT policy_digest FROM {{tables.grants}} WHERE grant_id=$1", seeded
+        )
+        team_id = await tx.fetch_value(
+            "SELECT team_id FROM {{tables.grants}} WHERE grant_id=$1", seeded
+        )
+        await records.create_grant(
+            tx,
+            INSTALLATION_ID,
+            TEAM,
+            GrantRecord.from_after(
+                {
+                    "v": 1,
+                    "grant_id": "grt_wholeteam",
+                    "secret_id": SECRET_ID,
+                    "subject": {"team": team_id},
+                    "capability": "use",
+                    "operations": [],
+                    "open_request": True,
+                    "jobs": [],
+                    "policy_digest": policy_digest,
+                }
+            ),
+        )
+    svc = await service(uses)
+    taken = await backup(db, "grants")
+    await act(svc, uses, "revoke-grant", "grt_wholeteam")
+
+    await restore(db, taken)
+    revoked = "SELECT revoked_at IS NOT NULL FROM {{tables.grants}} WHERE grant_id = $1"
+    assert not await db.fetch_value(revoked, "grt_wholeteam")
+    await uses.world.restore.reapply()
+
+    assert await db.fetch_value(revoked, "grt_wholeteam")
+
+
 @pytest.mark.parametrize("closing", ["expired", "cancelled"])
 async def test_a_restore_never_reopens_a_closed_change_set(world, closing):
     await enrol_owner(world, ALICE, "alice@acme.com")

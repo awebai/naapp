@@ -95,6 +95,7 @@ class GrantAccess:
     secret_ref: str
     sensitive: bool
     via_role: str | None
+    via_team: bool
     uses: tuple[UseAccess, ...]
     runs: tuple[RunAccess, ...]
     conditions: Conditions | None
@@ -117,6 +118,8 @@ class AgentAccess:
     principal_did: str
     alias: str | None
     grants: tuple[GrantAccess, ...]
+    # The whole team's entry: principal_did is then the team id.
+    team: bool = False
 
     @property
     def flags(self) -> tuple[str, ...]:
@@ -194,6 +197,7 @@ def _grant_access(candidate: access_reads.GrantAccessCandidate) -> GrantAccess:
         secret_ref=secret.record.ref,
         sensitive=sensitivity == "sensitive",
         via_role=grant.subject_role,
+        via_team=grant.subject_team is not None,
         uses=tuple(uses),
         runs=runs,
         conditions=conditions,
@@ -301,11 +305,30 @@ class ConsoleAccess:
             alias = await observed_principal_alias(
                 tx, team_id=admitted.team_id, principal_did=principal_did
             )
-            grants = tuple(_grant_access(candidate) for candidate in confirmed.candidates)
-            agents.append(AgentAccess(principal_did, alias, grants))
-        # Declared writers first, then possible writers, then sensitive access, so the
-        # riskiest access is the first thing seen.
-        return tuple(
+            # The team's grants are shown once, under the whole team.
+            grants = tuple(
+                _grant_access(candidate)
+                for candidate in confirmed.candidates
+                if candidate.grant.subject_team is None
+            )
+            if grants:
+                agents.append(AgentAccess(principal_did, alias, grants))
+        team: tuple[AgentAccess, ...] = ()
+        if subjects.team:
+            confirmed = await access_reads.confirmed_access(
+                tx, admitted, principal_did=None, roles=(), secret_id=secret_id
+            )
+            team = (
+                AgentAccess(
+                    admitted.team_id,
+                    None,
+                    tuple(_grant_access(candidate) for candidate in confirmed.candidates),
+                    team=True,
+                ),
+            )
+        # The whole team first, the widest subject; then declared writers, possible
+        # writers, then sensitive access, so the riskiest access is seen first.
+        return team + tuple(
             sorted(
                 agents,
                 key=lambda a: (
@@ -336,10 +359,16 @@ def _flags(flags: Sequence[str]) -> str:
     )
 
 
+def _holder(agent: AgentAccess) -> str:
+    """Who holds this access: the whole team by its id, else the agent's principal."""
+    name = "data-team-id" if agent.team else "data-principal-did"
+    return f' {name}="{escape(agent.principal_did, quote=True)}"'
+
+
 def _use(agent: AgentAccess, grant: GrantAccess, use: UseAccess) -> str:
     attributes = (
-        f' data-principal-did="{escape(agent.principal_did, quote=True)}"'
-        f' data-grant-id="{escape(grant.grant_id, quote=True)}"'
+        _holder(agent)
+        + f' data-grant-id="{escape(grant.grant_id, quote=True)}"'
         f' data-covered="{"true" if use.refusal is None else "false"}"'
     )
     if use.operation_id is None:
@@ -374,8 +403,8 @@ def _run(agent: AgentAccess, grant: GrantAccess, run: RunAccess) -> str:
             " a run needs each one granted"
         )
     attributes = (
-        f' data-principal-did="{escape(agent.principal_did, quote=True)}"'
-        f' data-grant-id="{escape(grant.grant_id, quote=True)}"'
+        _holder(agent)
+        + f' data-grant-id="{escape(grant.grant_id, quote=True)}"'
         f' data-job-id="{escape(run.job_id, quote=True)}"'
         f' data-covered="{"true" if run.covered else "false"}"'
         f' data-job-credentials="{run.credentials}"'
@@ -437,20 +466,20 @@ def _grant(view: AccessView, agent: AgentAccess, grant: GrantAccess, *, removabl
     role = (
         "" if grant.via_role is None else f' data-via-role="{escape(grant.via_role, quote=True)}"'
     )
-    origin = (
-        "Granted directly to this agent"
-        if grant.via_role is None
-        else f"Through the role <code>{escape(grant.via_role)}</code>"
-    )
-    revoke_label = (
-        "Revoke this grant"
-        if grant.via_role is None
-        else "Revoke this grant for everyone in the role"
-    )
+    if grant.via_team:
+        origin = "Granted to the whole team"
+        revoke_label = "Revoke this grant for the whole team"
+    elif grant.via_role is None:
+        origin = "Granted directly to this agent"
+        revoke_label = "Revoke this grant"
+    else:
+        origin = f"Through the role <code>{escape(grant.via_role)}</code>"
+        revoke_label = "Revoke this grant for everyone in the role"
+    holder = _holder(agent)
     href = "/access/secrets/" + quote(grant.secret_ref, safe="")
     sensitive = '<span class="flag flag-sensitive">Sensitive</span>' if grant.sensitive else ""
     return (
-        f'<article class="access-grant" data-principal-did="{escape(agent.principal_did, quote=True)}"'
+        f'<article class="access-grant"{holder}'
         f' data-grant-id="{escape(grant.grant_id, quote=True)}"'
         f' data-secret-id="{escape(grant.secret_id, quote=True)}"{role}>'
         f'<h3><a href="{escape(href, quote=True)}">{escape(grant.secret_ref)}</a> {sensitive}</h3>'
@@ -501,13 +530,25 @@ def _render(view: AccessView, *, live_names: bool = False) -> str:
             and roles.index(g.via_role) == i
             for i, g in enumerate(agent.grants)
         ]
-        label = principal_html(
-            principal_did=agent.principal_did, alias=agent.alias, team_id=view.team_id
-        )
+        if agent.team:
+            holder = f'class="access-team" data-team-id="{escape(agent.principal_did, quote=True)}"'
+            heading = (
+                "<h2>The whole team</h2>"
+                '<p class="access-note">Any agent of this team can use these, ephemeral'
+                " agents included, from every machine a member runs agents on.</p>"
+            )
+        else:
+            label = principal_html(
+                principal_did=agent.principal_did, alias=agent.alias, team_id=view.team_id
+            )
+            holder = (
+                f'class="access-agent" data-principal-did="{escape(agent.principal_did, quote=True)}"'
+            )
+            heading = f"<h2>{label}</h2>"
         parts.append(
-            f'<section class="access-agent" data-principal-did="{escape(agent.principal_did, quote=True)}"'
+            f"<section {holder}"
             f' data-flags="{escape(" ".join(agent.flags), quote=True)}">'
-            f'<h2>{label}</h2><p class="access-flags">{_flags(agent.flags)}</p>'
+            f'{heading}<p class="access-flags">{_flags(agent.flags)}</p>'
             + "".join(
                 _grant(view, agent, grant, removable=r)
                 for grant, r in zip(agent.grants, removable, strict=True)

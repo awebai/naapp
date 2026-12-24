@@ -18,7 +18,9 @@ from folio_lane import (  # noqa: F401
 )
 from manifest_config import TEST_EMIT_SEED_HEX
 
-# The tests' deployment names its registry: the app has no default one.
+# The tests' deployment names its registry: the app has no default one. This
+# one is process-wide because folio.api builds the served app at import. A test
+# of the missing setting starts its own process without it.
 os.environ.setdefault("FOLIO_AWID_REGISTRY_URL", "https://registry.example.test")
 
 pytest_plugins = ["pgdbm.fixtures.conftest"]

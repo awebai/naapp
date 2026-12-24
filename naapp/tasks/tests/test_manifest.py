@@ -68,7 +68,10 @@ def test_hosted_tasks_keeps_its_served_manifest_digest(tmp_path: Path) -> None:
         path.chmod(0o600)
         keys[kid] = path
     settings = TasksSettings(
-        _env_file=None, public_origin="https://tasks.aweb.ai", app_key_files=keys
+        _env_file=None,
+        public_origin="https://tasks.aweb.ai",
+        app_key_files=keys,
+        awid_registry_url="https://registry.example.test",
     )
     runtime = create_app(settings).state.runtime
     assert hashlib.sha256(runtime.manifest_bytes).hexdigest() == (

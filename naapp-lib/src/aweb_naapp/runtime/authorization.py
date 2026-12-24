@@ -41,7 +41,6 @@ from urllib.parse import unquote
 from fastapi import HTTPException, Request
 
 from aweb_naapp.manifest import Manifest, ManifestError
-from aweb_naapp.runtime.attestation import VerifiedAttestation
 from aweb_naapp.runtime.clock import MonotonicClock
 from aweb_naapp.runtime.team_auth import Principal, raw_request_target
 
@@ -249,8 +248,6 @@ class Authorization:
     principal: Principal
     tool: DeclaredTool
     grant: Grant
-    # The request's verified principal attestation; None when it carries none.
-    attestation: VerifiedAttestation | None = None
 
 
 def _refuse(status_code: int, code: str, message: str) -> HTTPException:
@@ -331,8 +328,8 @@ async def authorize_request(
 ) -> Authorization:
     """Admit one authenticated request, or raise the refusal.
 
-    ``caller`` is the request's invocation context, from
-    :func:`aweb_naapp.runtime.attestation.caller_context`. ``action_kind``
+    ``caller`` is the request's invocation context: a member's team request
+    is an agent-context call. ``action_kind``
     resolves the page action a request performs; without it, a surface's
     invoke tool admits nothing. ``on_resolved`` observes the matched tool and
     fresh installation grant before scope/policy admission; it grants no

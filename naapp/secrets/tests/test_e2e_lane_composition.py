@@ -113,15 +113,14 @@ def prepared_lane(tmp_path):
     return lane
 
 
-def test_secrets_key_mount_contains_only_the_deployed_files(prepared_lane, monkeypatch):
-    def issue_member(lane, controller, name, home):
+def test_secrets_key_mount_contains_only_the_deployed_files(prepared_lane):
+    def issue_member(name, home):
         home.mkdir()
         certificate = home / "certificate"
         certificate.write_text("test certificate")
         return "test key", certificate
 
-    monkeypatch.setattr("tests.test_e2e_owner_acts.admit_app_member", issue_member)
-    write_service_member(prepared_lane, "controller")
+    write_service_member(prepared_lane, issue_member)
     keys = prepared_lane.runtime / "keys"
     assert (keys / "member-cert.json").read_text() == "test certificate"
     assert all(path.is_file() for path in keys.iterdir())

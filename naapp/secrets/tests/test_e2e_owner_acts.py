@@ -34,7 +34,7 @@ import shutil
 import stat
 import subprocess
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from functools import partial
 from pathlib import Path
 
@@ -57,6 +57,8 @@ from aweb_naapp_testing.compose_lane import (
 from aweb_naapp_testing.lane_registry import found_registered_team
 from customer_acceptance import (
     UPSTREAM,
+    chromium,
+    chromium_credential,
     confirm_native_bearer,
     create_agent,
     exercise_customer_use,
@@ -86,7 +88,8 @@ pytestmark = pytest.mark.e2e
 APP_DIR = Path(__file__).resolve().parents[1]
 REPO = APP_DIR.parents[1]
 DOMAIN = "h.test"
-TEAM = "h"
+# The team an aweb founding makes, which the apps serve.
+TEAM = "admin"
 # The lane's own app id: only the hosted origin may serve the hosted id "secrets".
 APP_ID = "lane-secrets"
 TEAM_ID = f"{TEAM}:{DOMAIN}"
@@ -338,14 +341,17 @@ def admit_app_member(lane: ComposeLane, controller: str, name: str, home: Path) 
     return pem, home / fetched["cert_path"]
 
 
-def write_service_member(lane: ComposeLane, controller: str) -> None:
+# One app's admission as a member of the team, in its own identity home
+# under the runtime: (name, home) to its key's PEM and its certificate's path.
+Admit = Callable[[str, Path], tuple[str, Path]]
+
+
+def write_service_member(lane: ComposeLane, admit: Admit) -> None:
     """The app's own team member credential (no AWID service token), and its config."""
     keys = lane.runtime / "keys"
     keys.mkdir(mode=0o755)
     keys.chmod(0o755)  # mkdir's mode is masked by the launching umask
-    pem, certificate = admit_app_member(
-        lane, controller, "secrets-service", lane.runtime / "secrets-member",
-    )
+    pem, certificate = admit("secrets-service", lane.runtime / "secrets-member")
     lane.redact(pem)
     (keys / "member.pem").write_text(pem)
     shutil.copyfile(certificate, keys / "member-cert.json")
@@ -361,14 +367,14 @@ def write_service_member(lane: ComposeLane, controller: str) -> None:
     write_secrets_env(lane)
 
 
-def write_logs_files(lane: ComposeLane, controller: str) -> None:
+def write_logs_files(lane: ComposeLane, admit: Admit) -> None:
     """The lane's Logs files, which the base service names: its member key
     and certificate, its own keys, its mail credentials and the URLs of its
     content and purge-ledger databases, each its own database."""
     files = lane.runtime / "logs"
     files.mkdir(mode=0o755)
     files.chmod(0o755)  # mkdir's mode is masked by the launching umask
-    pem, certificate = admit_app_member(lane, controller, "logs-service", lane.runtime / "logs-member")
+    pem, certificate = admit("logs-service", lane.runtime / "logs-member")
     lane.redact(pem)
     (files / "awid-member-key").write_text(pem)
     shutil.copyfile(certificate, files / "awid-member-certificate")
@@ -416,12 +422,12 @@ def initialize_disposable_custody(lane: ComposeLane) -> None:
     path.chmod(0o644)
 
 
-def start_apps(lane: ComposeLane, controller: str) -> None:
+def start_apps(lane: ComposeLane, admit: Admit) -> None:
     """The lane's Secrets and Logs, with their members, files and databases,
     behind the TLS front."""
-    write_service_member(lane, controller)
+    write_service_member(lane, admit)
     initialize_disposable_custody(lane)
-    write_logs_files(lane, controller)
+    write_logs_files(lane, admit)
     create_app_databases(lane)
     lane.up("secrets", "logs")
 
@@ -499,7 +505,7 @@ def test_the_owner_designates_a_human_holder_registered_on_another_machine(lane:
     assert child.exitstatus == 0, output
 
     # The apps, as their owner installs them, from their internal origins.
-    start_apps(lane, controller)
+    start_apps(lane, partial(admit_app_member, lane, controller))
     install_apps(lane, controller, owner["did_key"])
     # The holder's machine installs the app host-only: plugin install is not a
     # human act, and with no agent identity here nothing is registered. Then
@@ -642,10 +648,11 @@ def aweb_answer(machine: str, cwd: str, *args: str) -> dict:
     return json.loads(result.stdout)
 
 
-def test_a_founder_creates_an_own_domain_organisation_with_aweb(lane: ComposeLane) -> None:
-    """The first step on the new stack: with the released aweb, a founder
-    creates the organisation of their own domain on the lane's registry, built
-    from the commit that release was built from."""
+def found_with_aweb(lane: ComposeLane, *finish_flags: str) -> dict:
+    """A founder, with the released aweb, creates the organisation of their
+    own domain on the lane's registry, built from the commit that release was
+    built from; ``finish_flags`` join the create command prepare shows. Returns
+    the founder's machine, working folder, protected home and create's answer."""
     released = os.environ.get("NAAPP_AWEB_BINARY")
     assert released, "set NAAPP_AWEB_BINARY to the pinned Linux aweb release"
     founder = lane.machine("founder", aweb_binary=Path(released))
@@ -677,13 +684,145 @@ def test_a_founder_creates_an_own_domain_organisation_with_aweb(lane: ComposeLan
     finish = shlex.split(prepared["finish_command"])
     assert finish[:4] == ["aweb", "org", "create", "--root-domain"] and finish[5] == "NAME", finish
     finish[5] = "founders"
-    created = aweb_answer(founder, cwd, *finish[1:])
+    created = aweb_answer(founder, cwd, *finish[1:], *finish_flags)
     assert (created["status"], created["code"]) == ("created", "organisation_ready"), created
     for field in ("founder_id", "admin_team_id", "registry_url", "dns", "admin_certificate"):
         assert created[field] == prepared[field], field
+    return {"machine": founder, "cwd": cwd, "home": home, "created": created, "controller": controller[1]}
 
-    namespace = lane.http(founder, "GET", f"{REGISTRY}/v1/namespaces/{DOMAIN}")
+
+def test_a_founder_creates_an_own_domain_organisation_with_aweb(lane: ComposeLane) -> None:
+    """The first step on the new stack: with the released aweb, a founder
+    creates the organisation of their own domain on the lane's registry."""
+    founding = found_with_aweb(lane)
+    namespace = lane.http(founding["machine"], "GET", f"{REGISTRY}/v1/namespaces/{DOMAIN}")
     assert namespace.status_code == 200, namespace.text
-    assert namespace.json()["controller_did"] == controller[1], namespace.json()
+    assert namespace.json()["controller_did"] == founding["controller"], namespace.json()
     definition = (lane.runtime / "founder" / "org" / "aweb-org.yaml").read_text()
     assert f"organization: {DOMAIN}\n" in definition, definition
+
+
+def admit_with_aweb(lane: ComposeLane, founding: dict, name: str, home: Path) -> dict:
+    """A member of the team by the founder's own commands: an address of the
+    domain, created into its standing home ``home`` (under the founder's
+    machine folder) with the founding's controller, the founder's admission
+    with the team key the founding retained, and the member's own fetch of
+    its certificate. Returns the home as the machine names it, the member's
+    keys, its key's PEM and its certificate's path on the runner."""
+    machine, cwd, founder_home = founding["machine"], founding["cwd"], founding["home"]
+    named = f"/runtime/{home.relative_to(lane.runtime)}"
+    created = aweb_answer(machine, cwd, "--identity-home", named, "id", "create", "--name", name,
+                          "--domain", DOMAIN, "--founder-home", founder_home)
+    added = aweb_answer(machine, cwd, "id", "team", "add-member", "--team", TEAM, "--namespace", DOMAIN,
+                        "--member", f"{DOMAIN}/{name}", "--founder-home", founder_home)
+    fetched = aweb_answer(machine, cwd, "--identity-home", named, "id", "team", "fetch-cert",
+                          "--namespace", DOMAIN, "--team", TEAM, "--cert-id", added["certificate_id"])
+    assert (fetched["team_id"], fetched["alias"]) == (TEAM_ID, name), fetched
+    certificate = Path(fetched["cert_path"])
+    certificate = lane.runtime / certificate.relative_to("/runtime") if certificate.is_absolute() else home / certificate
+    return {"home": named, "did_key": created["did_key"], "did_aw": created["did_aw"],
+            "pem": (home / "signing.key").read_text(), "certificate": certificate}
+
+
+def register_with_aweb(lane: ComposeLane, founding: dict, installer: str, app_id: str, role: str,
+                       console: str, export: str) -> str:
+    """The founder, at their own terminal, registers a passkey for an app
+    role: aweb opens the app's handoff page, the founder's Chromium creates
+    the passkey there and returns to aweb's loopback, and aweb writes the
+    export. Returns the fingerprint aweb showed."""
+    child = pexpect.spawn(
+        "docker",
+        ["exec", "-it", "-w", founding["cwd"], founding["machine"], "aweb", "--team", TEAM_ID,
+         "app", "credential", "register", app_id, "--role", role, "--app-home", installer, "--out", export],
+        encoding="utf-8", timeout=180, echo=False,
+    )
+    found = child.expect([r"Open this page to continue: (\S+)", pexpect.EOF])
+    shown = child.before + (child.match.group(0) if found == 0 else "")
+    assert found == 0, shown
+    page = child.match.group(1)
+    assert page.startswith(console + "/handoff/"), page
+    report = chromium_credential(lane, founding["machine"], page, home="founder")
+    assert report["states"] == ["ready", "navigated"] and report["credentials"] == 1, report
+    child.expect(pexpect.EOF)
+    shown += child.before
+    child.close()
+    assert child.exitstatus == 0, shown
+    fingerprint = re.search(r"Fingerprint: ([0-9a-f]{4}(?: [0-9a-f]{4}){3})", shown)
+    assert fingerprint, shown
+    return fingerprint.group(1)
+
+
+def designate_with_aweb(founding: dict, installer: str, app_id: str, role: str, export: str,
+                        *extra: str) -> subprocess.CompletedProcess[str]:
+    """The owner's designation of the founder as holder of an app role with
+    that exact export, signed with the team key the founding retained."""
+    return _docker("exec", "-w", founding["cwd"], founding["machine"], "aweb", "--json",
+                   "--identity-home", installer, "app", "role", "designate", app_id, "--role", role,
+                   "--principal", founding["created"]["founder_id"], "--credential", export, *extra,
+                   "--founder-home", founding["home"], "--yes", timeout=300)
+
+
+def test_the_founder_installs_the_apps_and_holds_their_roles_with_aweb(lane: ComposeLane) -> None:
+    """The organisation's founder, with the released aweb alone: the team's
+    agent installs Secrets and Logs, the founder activates their audit
+    bindings, registers their own console passkeys in Chromium and holds
+    secrets.owner and logs.reader, then signs in to both consoles with them."""
+    founding = found_with_aweb(lane, "--service", AWEB)
+    machine, founder = founding["machine"], founding["created"]["founder_id"]
+    folder = lane.runtime / "founder"
+
+    def admit(name: str, home: Path) -> tuple[str, Path]:
+        member = admit_with_aweb(lane, founding, name, folder / name)
+        return member["pem"], member["certificate"]
+
+    start_apps(lane, admit)
+    # The team's agent, in its own standing home, connected to the team's
+    # server; the operator makes it the owner of the team's installations,
+    # and it installs both apps from their internal origins.
+    agent = admit_with_aweb(lane, founding, "installer", folder / "installer")
+    installer = agent["home"]
+    aweb_answer(machine, founding["cwd"], "--identity-home", installer, "team", "connect",
+                "--service", AWEB, "--team", TEAM_ID)
+    grant_install_owner(lane, agent["did_key"])
+    for origin in (API, LOGS_API):
+        installed = aweb_answer(machine, founding["cwd"], "--identity-home", installer, "plugin", "install", origin)
+        assert installed["approved"], installed
+        assert installed["provenance"]["registered_team"] == TEAM_ID, installed
+
+    hooks = activate_hooks(machine, {"secrets": APP_ID, "logs": LOGS_APP_ID},
+                           client=("aweb", "--identity-home", installer),
+                           signer=("--founder-home", founding["home"]))
+    installations = {
+        app_id: hooks["active"][f"{service}/production/post-governance-hook"]
+        for app_id, service in ((APP_ID, "secrets"), (LOGS_APP_ID, "logs"))
+    }
+
+    # secrets.owner: the founder's passkey, and the owner's designation of
+    # exactly that credential, checked in Secrets' own tables.
+    export = f"{machine_dir('founder')}/secrets-export.json"
+    fingerprint = register_with_aweb(lane, founding, installer, APP_ID, ROLE, CONSOLE, export)
+    exported = json.loads((folder / "secrets-export.json").read_text())
+    holding = Holding(app_id=APP_ID, installation_id=installations[APP_ID]["installation_id"],
+                      generation=installations[APP_ID]["generation"], team_id=TEAM_ID, role=ROLE,
+                      principal=founder)
+    designation = Designation(holding=holding, audience=CONSOLE,
+                              credential_sha256=credential_sha256(exported["credential"]), contact=CONTACT)
+    query = partial(lane.query, "secrets", "secrets")
+    baseline = designation_snapshot(query, holding, schema=SECRETS_SCHEMA)
+    designated = designate_with_aweb(founding, installer, APP_ID, ROLE, export, "--notice-contact", CONTACT)
+    assert designated.returncode == 0, designated.stdout + designated.stderr
+    assert fingerprint in designated.stderr, designated.stderr
+    assert_designated(baseline, designation_snapshot(query, holding, schema=SECRETS_SCHEMA), designation)
+
+    # logs.reader, the same way, for the founder to read the audit.
+    logs_export = f"{machine_dir('founder')}/logs-export.json"
+    fingerprint = register_with_aweb(lane, founding, installer, LOGS_APP_ID, READER_ROLE, LOGS_CONSOLE, logs_export)
+    designated = designate_with_aweb(founding, installer, LOGS_APP_ID, READER_ROLE, logs_export)
+    assert designated.returncode == 0, designated.stdout + designated.stderr
+    assert fingerprint in designated.stderr, designated.stderr
+
+    # The passkeys Chromium keeps sign the founder in to both consoles.
+    for app_id, console, role in ((APP_ID, CONSOLE, ROLE), (LOGS_APP_ID, LOGS_CONSOLE, READER_ROLE)):
+        scope = holding_scope(installations[app_id]["installation_id"], TEAM_ID, role, founder)
+        signed = chromium(lane, machine, console, scope, "signin", home="founder")
+        assert signed == {"state": "signed-in"}, (app_id, signed)

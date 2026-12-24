@@ -12,7 +12,7 @@ import json
 import re
 import secrets
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -679,22 +679,32 @@ def hook_app_ids(site: Site) -> dict[str, str]:
     return {"secrets": site.app_id, "logs": site.logs_app_id}
 
 
-def activate_hooks(machine: str, apps: dict[str, str]) -> dict:
+def activate_hooks(
+    machine: str, apps: dict[str, str], *, client: Sequence[str] = ("aw",), signer: Sequence[str] = (),
+) -> dict:
     """The owner activates the required hook bindings with its own
     controller key, one supported owner act each, then waits until they are
     in effect: every selected binding active, as the installation,
     generation and manifest selected, and the latest active_from plus a
     margin past. Binding readiness, not proof of delivery. The other
     bindings stay pending. `apps` names each installed app's id by its
-    name in REQUIRED_HOOK_BINDINGS."""
+    name in REQUIRED_HOOK_BINDINGS. `client` is the command as the owner
+    runs it (aweb names the home that installed the apps), and `signer`
+    selects the team key where it is not that home's own (aweb's
+    --founder-home)."""
 
     def bindings() -> dict[str, list[dict]]:
-        return {app: aw(machine, "hooks", "bindings", app_id)["bindings"] for app, app_id in apps.items()}
+        listed = {}
+        for app, app_id in apps.items():
+            result = docker("exec", machine, *client, "--json", "hooks", "bindings", app_id, timeout=300)
+            assert result.returncode == 0, result.stdout + result.stderr
+            listed[app] = first_json(result.stdout)["bindings"]
+        return listed
 
     selected = select_hook_bindings(bindings())
     for (app, _, _), row in selected.items():
-        activated = docker("exec", machine, "aw", "hooks", "activate", apps[app], row["binding_id"], "--yes",
-                           timeout=300)
+        activated = docker("exec", machine, *client, "hooks", "activate", apps[app], row["binding_id"], *signer,
+                           "--yes", timeout=300)
         assert activated.returncode == 0, activated.stdout + activated.stderr
     after = [row for rows in bindings().values() for row in rows]
     ready = hooks_ready_at(after, list(selected.values()))

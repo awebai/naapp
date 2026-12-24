@@ -190,7 +190,9 @@ def customer_console(args, browser, authenticator):
             signin(page, origin, command["scope"])
         elif action in {"post", "enter-native"}:
             page.goto(origin + "/")
-        if action == "add-credential":
+        if action == "signin":
+            result = {"state": "signed-in"}
+        elif action == "add-credential":
             result = add_credential(
                 page, origin, command["ref"], command["value"], command["destination"]
             )

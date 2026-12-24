@@ -77,6 +77,20 @@ def wait_state(page, states: tuple[str, ...], timeout: int = 60000) -> str:
 
 
 
+def passkey(created: dict[str, Any]) -> dict[str, Any]:
+    """A virtual authenticator's credential as load_passkeys reads it: its
+    PKCS#8 key as PEM, under the device file's own names."""
+    der = created["privateKey"]
+    pem = "\n".join(der[i:i + 64] for i in range(0, len(der), 64))
+    return {
+        "credential_id": created["credentialId"],
+        "key": f"-----BEGIN PRIVATE KEY-----\n{pem}\n-----END PRIVATE KEY-----\n",
+        "rp_id": created["rpId"],
+        "user_handle": created["userHandle"],
+        "sign_count": created["signCount"],
+    }
+
+
 def credential(args, browser) -> None:
     """A holder's credential handoff on an app's human origin: the page shows
     the scope, the passkey is created on the action, and the page hands back to
@@ -92,8 +106,11 @@ def credential(args, browser) -> None:
         page.click("#handoff-action")
         report["states"].append(wait_state(page, TERMINAL + ("ready",)))
     credentials = cdp.send("WebAuthn.getCredentials", {"authenticatorId": authenticator_id})["credentials"]
+    # The device keeps passkeys as the customer console loads them
+    # (load_passkeys), beside those it already holds for other consoles.
     device = Path(args.device)
-    device.write_text(json.dumps(credentials))
+    kept = json.loads(device.read_text()) if device.exists() else []
+    device.write_text(json.dumps(kept + [passkey(c) for c in credentials]))
     device.chmod(0o600)
     report["credentials"] = len(credentials)
     if report["states"][-1] != "navigated":

@@ -167,7 +167,11 @@ def configure_use(secret_id, owner, member, subnet):
     }
 
 
-def chromium(lane: ComposeLane, holder: str, origin: str, scope: str, action: str, **state):
+def chromium(
+    lane: ComposeLane, holder: str, origin: str, scope: str, action: str, *, home: str = "holder", **state,
+):
+    """The customer's Chromium on ``holder``'s network, with the passkeys
+    kept in the runtime folder ``home``."""
     command = json.dumps({"action": action, "origin": origin, "scope": scope, **state})
     result = docker(
         "run",
@@ -179,19 +183,36 @@ def chromium(lane: ComposeLane, holder: str, origin: str, scope: str, action: st
         "-e",
         "HOME=/tmp",
         "-v",
-        f"{lane.runtime / 'holder'}:/holder",
+        f"{lane.runtime / home}:/{home}",
         "-v",
         f"{lane.runtime / 'tls' / 'ca.pem'}:{CA_PATH}:ro",
         f"{lane.project}-chromium",
         "customer-console",
         "--device",
-        "/holder/authenticator.json",
+        f"/{home}/authenticator.json",
         "--ca",
         CA_PATH,
         input=command,
         timeout=180,
     )
     return first_json(lane.checked(result, f"customer browser {action}"))
+
+
+def chromium_credential(lane: ComposeLane, machine: str, page: str, *, home: str) -> dict:
+    """The person's Chromium completing a credential handoff page on
+    ``machine``'s network, where aweb's loopback waits for its return; the
+    passkey joins the others in the runtime folder ``home``."""
+    result = docker(
+        "run", "--rm", f"--network=container:{machine}",
+        "--user", f"{lane.runtime.stat().st_uid}:{lane.runtime.stat().st_gid}",
+        "-e", "HOME=/tmp",
+        "-v", f"{lane.runtime / home}:/{home}",
+        "-v", f"{lane.runtime / 'tls' / 'ca.pem'}:{CA_PATH}:ro",
+        f"{lane.project}-chromium",
+        "credential", "--url", page, "--device", f"/{home}/authenticator.json", "--ca", CA_PATH,
+        timeout=180,
+    )
+    return first_json(lane.checked(result, "credential handoff in Chromium"))
 
 
 def mailbox_json(lane: ComposeLane, controller: str, path: str):

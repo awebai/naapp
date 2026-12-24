@@ -4,9 +4,11 @@
 API_PORT ?= 8765
 export NAAPP_E2E_PROJECT ?= folio-e2e
 PROD_CONFIG ?= ops/render-production.json
-# A local .env configures the dev server only when it exists; Folio itself reads
-# no .env file.
-LOCAL_ENV_FILE := $(if $(wildcard .env),--env-file .env)
+# The dev server reads a local .env when one exists, and otherwise the
+# committed .env.example, so `make run` works in a fresh clone. A variable
+# already in the environment wins over either file. Folio itself reads no
+# .env file.
+LOCAL_ENV_FILE := --env-file $(if $(wildcard .env),.env,.env.example)
 
 test:
 	uv run pytest -q -m "not e2e"

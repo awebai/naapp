@@ -350,7 +350,7 @@ async def test_keyboard_only_list_secret_return_and_cancelled_narrowing(
     (tmp_path / "confirm-dialogs.json").write_text(json.dumps(asked))
     assert asked == [
         "Revoke this grant?",
-        f"Remove this agent from the role {READERS}?",
+        f"Remove this member from the role {READERS}?",
     ]
     # Cancelling either confirmation changes nothing.
     assert await admission(uses, DB_AGENT, ORDERS_DB, INSERT.operation_id, 1) is None

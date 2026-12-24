@@ -273,7 +273,6 @@ def mailbox_changes(
                 "open_request": False,
                 "request": {"max_bytes": _MAX_REQUEST_BYTES},
                 "result": {"max_bytes": _MAX_RESULT_BYTES},
-                "requires_attestation": None,
                 "distinct_approver": "required",
             }
         )

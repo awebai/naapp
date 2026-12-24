@@ -211,7 +211,7 @@ def _router(services: ConsoleUseApprovals, kind: Kind) -> APIRouter:
         '<section id="request-review" hidden><h2>Request for approval</h2>'
         '<dl id="request-facts"></dl><div id="request-action"></div>'
         '<h2>Reason supplied by the requester (untrusted)</h2><pre id="request-reason"></pre>'
-        "<p>Approving records your decision. The agent must resubmit the request to continue.</p>"
+        "<p>Approving records your decision. The requester must resubmit the request to continue.</p>"
         '<button id="approve-request" type="button">Approve with your passkey</button> '
         '<button id="reject-request" class="secondary" type="button">Reject with your passkey</button>'
         "</section></div>" + script

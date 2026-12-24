@@ -13,6 +13,7 @@ from aweb_naapp.runtime.installation import (
     apply_installation_migrations,
 )
 from aweb_naapp.runtime.team_auth import Principal
+from awid.dns_verify import DomainVerifier
 from awid.external_authority import TXTOutcomeResolver
 from fastapi import Depends, FastAPI, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse
@@ -73,10 +74,14 @@ _logger = logging.getLogger(__name__)
 
 
 def create_app(
-    settings: Settings | None = None, *, awid_txt_resolver: TXTOutcomeResolver | None = None
+    settings: Settings | None = None,
+    *,
+    awid_txt_resolver: TXTOutcomeResolver | None = None,
+    awid_domain_verifier: DomainVerifier | None = None,
 ) -> FastAPI:
     """library's app. ``awid_txt_resolver`` answers the ``_awid`` records that
-    name who may move a pinned team key (system DNS by default)."""
+    name who may move a pinned team key, and ``awid_domain_verifier`` verifies
+    a namespace's authority for a member's stable ID (system DNS by default)."""
     resolved = settings or get_settings()
     runtime = NaappRuntime(
         resolved,
@@ -84,6 +89,7 @@ def create_app(
         migrations_path=_MIGRATIONS_DIR,
         manifest_path=MANIFEST_PATH,
         awid_txt_resolver=awid_txt_resolver,
+        awid_domain_verifier=awid_domain_verifier,
         stores=(apply_installation_migrations,),
     )
     app = FastAPI(title="library", version="0.1.0", lifespan=runtime.lifespan)

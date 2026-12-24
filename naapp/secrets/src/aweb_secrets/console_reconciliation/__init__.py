@@ -260,7 +260,7 @@ def _facts(original, *, outcome=None):
     rows = [
         ("Request reference", original.reconcile_ref),
         ("Request ID", original.request_id),
-        ("Agent", original.requested_by),
+        ("Member", original.requested_by),
         ("Dispatch ID", original.dispatch_id),
         ("Operation", original.operation_id),
         ("Operation digest", original.operation_digest),

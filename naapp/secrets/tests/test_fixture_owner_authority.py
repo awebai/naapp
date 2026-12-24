@@ -1,6 +1,7 @@
 """Containment setup and its owner actor follow the real holder lifecycle."""
 
 import pytest
+from aweb_naapp_testing.standing import no_standing_decision
 
 from aweb_secrets.containment import ContainmentRefused
 from aweb_secrets.owners import has_owner
@@ -33,6 +34,7 @@ async def test_use_requester_does_not_inherit_the_containment_owners_authority(u
             request_id="requester-is-not-owner",
             action="disable-secret",
             target=SECRET_ID,
+            standing_guard=no_standing_decision,
         )
     assert refused.value.code == "owner_required"
     assert (

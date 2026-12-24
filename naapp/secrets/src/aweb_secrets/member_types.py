@@ -25,7 +25,7 @@ class MemberSubmission:
     authorization: Authorization
     inbound: RequestBytes
     signed_trace_id: str | None = None
-    standing_guard: Callable[[], None] = lambda: None
+    standing_guard: Callable[[], None] = field(kw_only=True)
 
 
 @dataclass(frozen=True)

@@ -8,6 +8,7 @@ import pytest
 from aweb_naapp.egress import InternalDestinations
 from aweb_naapp.hooks.commitment import RequestBytes
 from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
+from aweb_naapp_testing.standing import no_standing_decision
 from fastapi import Request, Response
 from upstream.app import _ResetResponse
 
@@ -321,6 +322,7 @@ async def test_one_team_cannot_take_the_whole_response_budget(db, tmp_path):
                         (b"application/json",),
                         json.dumps(body).encode(),
                     ),
+                    standing_guard=no_standing_decision,
                 ),
             )
 

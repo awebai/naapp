@@ -12,6 +12,7 @@ from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.roles import principal_key
 from aweb_naapp.runtime.clock import seconds_to_ns
 from aweb_naapp_testing.owner_acts import INSTALLATION_ID
+from aweb_naapp_testing.standing import no_standing_decision
 
 from aweb_secrets.containment import Containment, ContainmentRefused
 from aweb_secrets.owners import OWNER_ROLE
@@ -62,6 +63,7 @@ async def act(svc, uses, action="disable-secret", target=SECRET_ID, request_id="
         request_id=request_id,
         action=action,
         target=target,
+        standing_guard=no_standing_decision,
     )
 
 
@@ -113,6 +115,7 @@ async def test_role_and_team_are_checked_before_containment(uses):  # noqa: F811
             request_id="bad-team",
             action="disable-secret",
             target=SECRET_ID,
+            standing_guard=no_standing_decision,
         )
     assert refused.value.code == "owner_required"
     assert (
@@ -241,6 +244,7 @@ async def test_team_auth_refuses_last_enrolled_owner_contact_or_key(uses, passke
             action="revoke-approver",
             target=scope,
             credential_id=credential_id,
+            standing_guard=no_standing_decision,
         )
     assert refused.value.code == "last_owner_protected"
     assert await uses.world.passkeys.designated_approver(scope) is not None
@@ -268,6 +272,7 @@ async def test_another_enrolled_owner_allows_team_auth_credential_containment(us
         action="revoke-approver",
         target=scope,
         credential_id=credential_id,
+        standing_guard=no_standing_decision,
     )
     assert await uses.world.passkeys.designated_approver(scope) is None
     assert (
@@ -363,6 +368,7 @@ async def test_last_owner_can_revoke_one_key_when_another_survives(uses):  # noq
         action="revoke-approver",
         target=scope,
         credential_id=lost,
+        standing_guard=no_standing_decision,
     )
     assert await uses.world.passkeys.designated_approver(scope) is not None
     options = await uses.world.passkeys.login_options(scope)
@@ -431,6 +437,7 @@ async def test_assigned_member_approver_can_revoke_own_approval_only(uses, decid
         request_id="own-approval",
         action="revoke-approvals",
         target=approval_id,
+        standing_guard=no_standing_decision,
     )
     assert (await uses.approvals.get(approval_id)).state.value == "revoked"
     with pytest.raises(ContainmentRefused):
@@ -440,6 +447,7 @@ async def test_assigned_member_approver_can_revoke_own_approval_only(uses, decid
             request_id="broader",
             action="disable-secret",
             target=SECRET_ID,
+            standing_guard=no_standing_decision,
         )
 
 
@@ -472,6 +480,7 @@ async def test_member_approver_needs_current_and_frozen_assignment(uses, withdra
             request_id="withdrawn",
             action="revoke-approvals",
             target=pending.pending.approval.approval_id,
+            standing_guard=no_standing_decision,
         )
     assert (await uses.approvals.get(pending.pending.approval.approval_id)).state.value == "pending"
 

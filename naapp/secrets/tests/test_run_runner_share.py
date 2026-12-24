@@ -11,6 +11,7 @@ from dataclasses import replace
 import pytest
 from aweb_naapp.hooks.commitment import RequestBytes
 from aweb_naapp.runtime.authorization import Authorization
+from aweb_naapp_testing.standing import no_standing_decision
 
 from aweb_secrets import records
 from aweb_secrets.grant import GrantRecord
@@ -68,6 +69,7 @@ def run(context, principal, request_id):
                 }
             ),
         ),
+        standing_guard=no_standing_decision,
     )
 
 

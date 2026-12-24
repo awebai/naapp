@@ -16,6 +16,7 @@ from aweb_naapp.hooks.producer import HookProducer
 from aweb_naapp.outbox import apply_outbox_migrations
 from aweb_naapp.runtime.authorization import Authorization, DeclaredTool
 from aweb_naapp_testing.network import make_certificates
+from aweb_naapp_testing.standing import no_standing_decision
 from aweb_secrets_values import credential_shapes
 from fastapi import Request, Response
 
@@ -79,6 +80,7 @@ def submission(upstream, *, installation=INSTALLATION, generation=GENERATION, **
             (b"application/json",),
             json.dumps(body).encode(),
         ),
+        standing_guard=no_standing_decision,
     )
 
 

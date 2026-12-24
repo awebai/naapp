@@ -310,7 +310,7 @@ class Containment:
         credential_id: bytes | None = None,
         member_principal: str | None = None,
         signed_trace_id: str | None = None,
-        standing_guard: Callable[[], None] = lambda: None,
+        standing_guard: Callable[[], None],
     ) -> ContainmentResult:
         if grant.team_id != principal.team_id:
             raise ContainmentRefused("owner_required")

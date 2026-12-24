@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from aweb_naapp.console import ConsoleSession
+from aweb_naapp_testing.standing import no_standing_decision
 
 from aweb_secrets.containment import ContainmentRefused
 from aweb_secrets.owners import approver_scope, hold_owner
@@ -189,6 +190,7 @@ async def test_action_checks_exact_login_key_while_another_key_remains(uses, own
         action="revoke-approver",
         target=session.scope if owner else "finance",
         credential_id=next(iter(lost.credentials)),
+        standing_guard=no_standing_decision,
     )
     assert await w.passkeys.can_log_in(session.scope, session.subject)
     with pytest.raises(ContainmentRefused) as refused:

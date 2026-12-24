@@ -11,6 +11,7 @@ from aweb_naapp.roles import PrincipalKey, assign, has_role, hold_role, principa
 from aweb_naapp.runtime.credential_audit import GovernanceUnavailable
 from aweb_naapp.runtime.installation import InstallationRefused
 from aweb_naapp_testing import Member
+from aweb_naapp_testing.standing import no_standing_decision
 
 from aweb_secrets import records
 from aweb_secrets.containment import ContainmentRefused
@@ -92,6 +93,7 @@ async def remove(uses, svc, request, *, actor=None):
         target=request["target"],
         member_principal=request["principal"],
         signed_trace_id=SIGNED_TRACE,
+        standing_guard=no_standing_decision,
     )
 
 

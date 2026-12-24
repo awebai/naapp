@@ -17,6 +17,7 @@ import pytest
 from aweb_naapp.console import COOKIE_NAME
 from aweb_naapp.runtime.team_auth import AWIDTeamCache, authenticate_request
 from aweb_naapp_testing import REGISTRY_URL, SERVICE_TOKEN
+from aweb_naapp_testing.standing import no_standing_decision
 from fastapi import FastAPI, HTTPException, Request
 
 from aweb_secrets.containment import ContainmentRefused
@@ -325,6 +326,7 @@ async def test_team_auth_retirement_waits_before_holding_its_owner_role(journey,
             request_id="member-retirement",
             action="revoke-approver",
             target=target.b3_scope,
+            standing_guard=no_standing_decision,
         )
         return {"retired": True}
 

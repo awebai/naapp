@@ -17,6 +17,7 @@ from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.runtime.approvals import Approvals, PgApprovalStore
 from aweb_naapp.runtime.authorization import Authorization, DeclaredTool
 from aweb_naapp.runtime.installation import InstallationFence
+from aweb_naapp_testing.standing import no_standing_decision
 from aweb_secrets_values import RUNNER_CONTROL_ALLOWANCE_S
 from awid.did import did_from_public_key
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
@@ -318,6 +319,7 @@ async def setup(
                 }
             ),
         ),
+        standing_guard=no_standing_decision,
     )
     return RunWorld(
         uses,

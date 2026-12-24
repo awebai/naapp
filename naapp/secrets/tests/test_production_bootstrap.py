@@ -7,7 +7,7 @@ import asyncio
 import base64
 import json
 import secrets
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
@@ -502,16 +502,11 @@ class ProductionRequest:
     credential: str
 
 
-async def approval_request(root, kind, *, backend_item=None, job_body=None):
-    """Seed confirmed metadata, then mint through the actual signed root tool.
-
-    Configuration is fixture state; B1, admission, B2 association/audit and TLS
-    mail delivery all run in the production composition, without a second B2.
-    """
-    service, client, configured, member, installed, smtp, _, _ = root
+async def prepare_approval_request(root, kind, *, backend_item=None, job_body=None):
+    """Configure the production root and prepare the member's tool request."""
+    service, _, configured, member, installed, *_ = root
     installation_id = installed["installation_id"]
     holder = await enrolled_owner(root)
-    body, device = holder.body, holder.device
     policy = Policy.from_body(
         {**POLICY_BODY, "approvers": ["owner:" + member.extra_cert_fields["member_did_aw"]]}
     )
@@ -637,30 +632,36 @@ async def approval_request(root, kind, *, backend_item=None, job_body=None):
         if kind == "use"
         else {"runner": runner_id, "params": {"database": "orders"}}
     )
-    raw = json.dumps(request).encode()
-    origin = configured.public_origin
-    reply = await client.post(
-        origin + path,
-        content=raw,
-        headers=member.headers(aud=origin, method="POST", path=path, body=raw)
-        | {"Content-Type": "application/json"},
-    )
-    assert reply.status_code == 202 and reply.json()["state"] == "awaiting_approval", reply.text
-    url = delivered_url(smtp.received, contact=body["contact"], path="/approvals")
-    assert urlsplit(url).path == "/approvals"
-    [token] = parse_qs(urlsplit(url).fragment)["token"]
     return ProductionRequest(
-        token,
-        device,
+        None,
+        holder.device,
         path,
-        raw,
-        reply.json(),
+        json.dumps(request).encode(),
+        {},
         job.job_id,
         runner_id,
         runner_signing_key,
         runner_encryption_key,
         credential,
     )
+
+
+async def approval_request(root, kind, *, backend_item=None, job_body=None):
+    """Send through the signed root tool, including B1, B2 and TLS mail."""
+    _, client, configured, member, _, smtp, *_ = root
+    request = await prepare_approval_request(root, kind, backend_item=backend_item, job_body=job_body)
+    origin = configured.public_origin
+    reply = await client.post(
+        origin + request.path,
+        content=request.raw,
+        headers=member.headers(aud=origin, method="POST", path=request.path, body=request.raw)
+        | {"Content-Type": "application/json"},
+    )
+    assert reply.status_code == 202 and reply.json()["state"] == "awaiting_approval", reply.text
+    url = delivered_url(smtp.received, contact="owner@example.com", path="/approvals")
+    assert urlsplit(url).path == "/approvals"
+    [token] = parse_qs(urlsplit(url).fragment)["token"]
+    return replace(request, token=token, reply=reply.json())
 
 
 @pytest.mark.parametrize("kind,path", [("use", "/use-approvals"), ("run", "/run-approvals")])

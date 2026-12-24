@@ -233,12 +233,8 @@ async def test_the_owner_settles_a_runner_outcome_and_the_runner_serves_again(ro
         raise AssertionError("the settlement released the credential")
 
 
-async def test_the_owner_settles_a_broker_outcome_and_the_secret_is_usable_again(
-    root, silent_upstream
-):
+async def configure_settlement_destination(root, silent_upstream):
     service, _, _, member, installed, *_ = root
-    pending = await approval_request(root, "use")
-    await grant_without_approval(root, capability="use", open_request=True)
     async with service.runtime.db().transaction() as tx:
         await records.create_destination(
             tx,
@@ -262,6 +258,14 @@ async def test_the_owner_settles_a_broker_outcome_and_the_secret_is_usable_again
                 internal_destinations=InternalDestinations.ALLOWED,
             ),
         )
+
+
+async def test_the_owner_settles_a_broker_outcome_and_the_secret_is_usable_again(
+    root, silent_upstream
+):
+    pending = await approval_request(root, "use")
+    await grant_without_approval(root, capability="use", open_request=True)
+    await configure_settlement_destination(root, silent_upstream)
 
     def another():
         return {

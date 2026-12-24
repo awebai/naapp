@@ -20,6 +20,7 @@ from aweb_naapp.runtime.approvals import (
     PgApprovalStore,
 )
 from aweb_naapp.runtime.authorization import Authorization
+from aweb_naapp_testing.standing import no_standing_decision
 from fastapi import Request, Response
 
 from aweb_secrets import records
@@ -196,6 +197,7 @@ async def setup(
     submission = MemberSubmission(
         Authorization(REQUESTER, REQUEST, uses.grant),
         RequestBytes("POST", b"/v1/secrets/staging-api/requests", (b"application/json",), body),
+        standing_guard=no_standing_decision,
     )
     return service, audit, view, submission
 
@@ -446,6 +448,7 @@ async def test_an_approved_uncertain_operation_is_repeated_without_a_fresh_appro
                         }
                     ).encode(),
                 ),
+                standing_guard=no_standing_decision,
             )
             pending = await service.submit(secret=SECRET["ref"], submission=named)
             assert pending.status == 202 and pending.body["state"] == "awaiting_approval"

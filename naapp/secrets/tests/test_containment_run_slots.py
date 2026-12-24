@@ -5,6 +5,7 @@ import json
 import asyncpg
 import pytest
 from aweb_naapp.roles import principal_key
+from aweb_naapp_testing.standing import no_standing_decision
 
 from aweb_secrets.containment import ContainmentRefused
 from tests.test_change_sets import TEAM, world  # noqa: F401
@@ -46,6 +47,7 @@ async def test_member_run_slot_revocation_needs_its_current_source_coverage(uses
             request_id="uncovered",
             action="revoke-approvals",
             target=ids[0],
+            standing_guard=no_standing_decision,
         )
     assert (await uses.approvals.get(ids[0])).state.value == "pending"
     await svc.by_member(
@@ -54,6 +56,7 @@ async def test_member_run_slot_revocation_needs_its_current_source_coverage(uses
         request_id="covered",
         action="revoke-approvals",
         target=ids[1],
+        standing_guard=no_standing_decision,
     )
     assert (await uses.approvals.get(ids[1])).state.value == "revoked"
 

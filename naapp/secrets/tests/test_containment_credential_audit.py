@@ -12,6 +12,7 @@ from aweb_naapp.idempotency import apply_idempotency_migrations
 from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.roles import unassign
 from aweb_naapp.runtime.installation import InstallationRefused
+from aweb_naapp_testing.standing import no_standing_decision
 from fastapi import FastAPI
 
 from aweb_secrets.console import OwnerConsole, owner_console_router
@@ -53,6 +54,7 @@ async def revoke(world, service, request_id, credential_id=None):
         target="finance",
         credential_id=credential_id,
         signed_trace_id=request_id,
+        standing_guard=no_standing_decision,
     )
 
 

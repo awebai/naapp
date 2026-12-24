@@ -86,6 +86,29 @@ async def test_an_explicit_opener_on_the_restoring_manager_opens_one_ledger_tran
     assert await _recorded(restore) == [1, 2]
 
 
+@pytest.mark.parametrize("refuse_at", [1, 2])
+async def test_a_commit_guard_refuses_the_act_and_its_deferred_reduction(test_db_factory, refuse_at):
+    content, restore, _ = await _ledger(test_db_factory)
+    calls = 0
+
+    def guard() -> None:
+        nonlocal calls
+        calls += 1
+        if calls == refuse_at:
+            raise Failed
+
+    with pytest.raises(Failed):
+        async with restore.transaction(before_commit=guard) as tx:
+            await tx.execute("INSERT INTO {{tables.rows}} VALUES (1)")
+            await restore.defer(tx, "noted", {"id": 1}, {})
+
+    assert calls == refuse_at
+    assert await content.fetch_value("SELECT count(*) FROM {{tables.rows}}") == 0
+    assert await _recorded(restore) == []
+    states = await restore.ledger.fetch_all("SELECT state FROM {{tables.restore_entries}}")
+    assert [row["state"] for row in states] == ([] if refuse_at == 1 else ["abandoned"])
+
+
 async def test_a_rewrapped_connection_and_a_rolled_back_savepoint_behave_as_before(test_db_factory):
     content, restore, _ = await _ledger(test_db_factory)
     db = RestoringManager(restore)

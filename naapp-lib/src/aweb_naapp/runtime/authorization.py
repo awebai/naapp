@@ -180,6 +180,7 @@ class DeclaredTools:
     def match_request(self, request: Request) -> DeclaredTool | None:
         raw_path = raw_request_target(request).split("?", 1)[0]
         if not _is_canonical_target(request, raw_path):
+            logger.warning("Refused non-canonical request target")
             raise _refuse(400, "target_not_canonical", "The request path is not in canonical form")
         return self.match(request.method.upper(), raw_path)
 

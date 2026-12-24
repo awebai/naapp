@@ -9,7 +9,7 @@ import hashlib
 
 from aweb_secrets.manifest import MANIFEST_PATH
 
-TEMPLATE_SHA256 = "cae7220f66a6def53c291c648362a35ab754cdf25248e68feb30edadad408c2e"
+TEMPLATE_SHA256 = "274613ae87c3d607b1964262a2ca57c61135a7dbfd866891a1e72947b5e88f40"
 
 
 def test_the_template_has_the_pinned_bytes():

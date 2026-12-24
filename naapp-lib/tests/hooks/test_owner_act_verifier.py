@@ -32,6 +32,7 @@ from aweb_naapp.hooks.owner_act_nonces import (
     prune_owner_act_nonces,
 )
 from aweb_naapp.hooks.strictjson import canonical
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.runtime.team_auth import AWIDTeamCache
 
 TEAM_ID = "demo:example.com"
@@ -104,6 +105,8 @@ def verifier(registry, *, clock=None) -> OwnerActVerifier:
         return (await cache.get(team_id)).team_did_key
 
     verify = OwnerActVerifier(
+        reductions=NO_RESTORE_LEDGER,
+        nonces=None,
         scope="core",
         audience=AUDIENCE,
         acts=CORE_ACTS,

@@ -10,6 +10,7 @@ from aweb_naapp.dispatch import apply_dispatch_migrations
 from aweb_naapp.egress import InternalDestinations
 from aweb_naapp.hooks.commitment import CommitmentKey, Purpose, RequestBytes
 from aweb_naapp.hooks.producer import HookProducer, ServerProducer
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.runtime.approvals import (
     Approvals,
     ApprovalState,
@@ -82,7 +83,7 @@ async def setup(
             clock=uses.clock,
         )
 
-    store = PgApprovalStore(db)
+    store = PgApprovalStore(db, reductions=NO_RESTORE_LEDGER)
 
     async def approval(tx, approval_id):
         return await store.get_in(approval_id, tx)
@@ -168,6 +169,7 @@ async def setup(
         sweep_margin=sweep_margin,
         derived_max_ttl_s=3600,
         internal_destinations=InternalDestinations.ALLOWED,
+        tombstones=uses.world.tombstones,
         approvals=uses.approvals,
         approval_authority=lambda principal, admission: UseDispatchAuthority(
             principal=principal, admission=admission, passkeys=uses.world.passkeys

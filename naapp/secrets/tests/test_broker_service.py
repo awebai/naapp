@@ -35,6 +35,7 @@ from aweb_secrets.member_types import MemberSubmission, ToolReply
 from aweb_secrets.response_audit import ResponseKey
 from aweb_secrets.response_capacity import ResponseReservation
 from aweb_secrets.tokens import ProcessTokenCache
+from aweb_secrets.tombstones import Tombstones
 from aweb_secrets.use_approvals import apply_use_approval_migrations
 from aweb_secrets.use_context import UseCommitter, apply_use_context_migrations
 from tests.harness import running_upstream
@@ -206,6 +207,7 @@ def broker_for(
         sweep_margin=sweep_margin,
         derived_max_ttl_s=3600,
         internal_destinations=InternalDestinations.ALLOWED,
+        tombstones=Tombstones.recording_nothing(),
         clock=clock or (lambda: NOW),
         integrity_key=integrity_key,
         repeat_requests=custody.repeat_requests,

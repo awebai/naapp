@@ -27,6 +27,7 @@ from aweb_naapp.egress import InternalDestinations
 from aweb_naapp.hooks.owner_act_nonces import apply_owner_act_migrations
 from aweb_naapp.hooks.producer import HookProducer, ServerProducer
 from aweb_naapp.outbox import apply_outbox_migrations
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.roles import (
     PrincipalKey,
     apply_roles_migrations,
@@ -97,6 +98,7 @@ from aweb_secrets.owners import (
 from aweb_secrets.passkey_context import PasskeyContexts
 from aweb_secrets.revisions import apply_revision_migrations, bump_config_revision, config_revision
 from aweb_secrets.tokens import ProcessTokenCache
+from aweb_secrets.tombstones import Tombstones
 from aweb_secrets.use_approvals import apply_use_approval_migrations
 from tests.governance import view
 from tests.human_owner import fixture_principal
@@ -209,13 +211,14 @@ class World:
     devices: dict[str, SoftAuthenticator] = field(default_factory=dict)
     registry: Any = None
     restore: Any = None
+    tombstones: Tombstones = field(default_factory=Tombstones.recording_nothing)
 
 
 async def migrate_change_set_world(db: AsyncDatabaseManager) -> None:
     await db.execute(
         "CREATE TABLE {{tables.audit_outbox}} (id SERIAL PRIMARY KEY, kind TEXT, details TEXT)"
     )
-    await PgApprovalStore(db).migrate()
+    await PgApprovalStore(db, reductions=NO_RESTORE_LEDGER).migrate()
     await migrate_passkeys(db)
     await AsyncMigrationManager(
         db, migrations_path=str(MIGRATIONS_PATH), module_name=MODULE_NAME
@@ -275,11 +278,12 @@ async def build_world(
         await db.disconnect()
         db.config = db.config.model_copy(update=options)
         await db.connect()
-    store = PgApprovalStore(db)
+    store = PgApprovalStore(db, reductions=NO_RESTORE_LEDGER)
     audit = Audit(db)
     inbox = Inbox()
     passkeys = Passkeys(
         db,
+        reductions=NO_RESTORE_LEDGER,
         rp=RelyingParty(origin=origin, name="secrets"),
         delivery=inbox,
         audit=audit,
@@ -291,7 +295,7 @@ async def build_world(
         proof_context=PasskeyContexts(app_id=APP_ID),
     )
     installations = Installations()
-    fence = InstallationFence(db, app_id=APP_ID, grants=installations)
+    fence = InstallationFence(db, app_id=APP_ID, grants=installations, reductions=NO_RESTORE_LEDGER)
     await fence.refresh(TEAM)
     async with db.transaction() as tx:
         admitted = await fence.admit(tx, installations.grant)
@@ -308,6 +312,11 @@ async def build_world(
     key.write_text(os.urandom(32).hex())
     key.chmod(0o600)
     custody = Custody(LocalKeyFileProvider(key), db, ledger=custody_ledger)
+    tombstones = (
+        Tombstones(custody_ledger.restore, max_backup_age=timedelta(days=30))
+        if custody_ledger is not None
+        else Tombstones.recording_nothing()
+    )
     producer = HookProducer(
         ServerProducer.app(
             origin=ORIGIN,
@@ -343,6 +352,7 @@ async def build_world(
             tokens=ProcessTokenCache(),
             governance=partial(producer.enqueue, hook="post-governance-hook"),
             credential_audit=credential_audit,
+            tombstones=tombstones,
         )
         change_sets = ChangeSets(
             db,
@@ -354,6 +364,7 @@ async def build_world(
             credential_audit=credential_audit,
             draft_limit=DraftLimit(count=2, window=timedelta(hours=1)),
             internal_destinations=InternalDestinations.DISABLED,
+            tombstones=tombstones,
         )
         yield World(
             db,
@@ -369,6 +380,7 @@ async def build_world(
             containment,
             credential_audit,
             registry=registry,
+            tombstones=tombstones,
         )
 
 
@@ -462,7 +474,8 @@ async def decide(world: World, approval_id: str, contact: str) -> None:
 
 
 async def confirm(world: World, change: dict[str, Any]) -> None:
-    async with world.db.transaction() as tx:
+    # As the console confirms: in the change sets' restore transaction.
+    async with world.change_sets.transaction() as tx:
         await world.change_sets.confirm(
             tx,
             change["change_id"],

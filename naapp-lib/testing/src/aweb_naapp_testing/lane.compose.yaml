@@ -1,4 +1,5 @@
 # Common private services for ComposeLane. App files extend these services.
+x-awid-service-version: "0.5.44"
 services:
   dns:
     image: coredns/coredns:1.11.3
@@ -29,9 +30,9 @@ services:
       retries: 30
 
   awid:
-    # The registry the naapp projects pin (their awid-service rev): built from
-    # that aweb commit with its own release Dockerfile, so it moves with the pin.
-    build: {context: "https://github.com/awebai/aweb.git#14d887f31047953a16704db12e73ad56741d13bd", dockerfile: awid/Dockerfile.release}
+    # The commit tagged awid-service-v0.5.44. The lane's registry
+    # builds from that immutable source with its own release Dockerfile.
+    build: {context: "https://github.com/awebai/aweb.git#d2b509ced278ac143b90ab3f747062a3c9fca0ce", dockerfile: awid/Dockerfile.release}
     dns: ["${NAAPP_E2E_DNS_IP:-127.0.0.11}"]
     environment:
       AWID_DATABASE_URL: "${NAAPP_E2E_DATABASE_URL:?}"

@@ -205,7 +205,7 @@ wheels = [
 
 [[package]]
 name = "aweb-naapp"
-version = "0.6.0"
+version = "0.7.1"
 source = { editable = "." }
 
 [package.optional-dependencies]
@@ -287,8 +287,8 @@ dev = [
 requires-dist = [
     { name = "asyncpg", marker = "extra == 'runtime'", specifier = ">=0.32.0" },
     { name = "aweb-naapp", extras = ["egress"], marker = "extra == 'runtime'" },
-    { name = "awid-service", marker = "extra == 'hooks'", git = "https://github.com/awebai/aweb?subdirectory=awid&rev=14d887f31047953a16704db12e73ad56741d13bd" },
-    { name = "awid-service", marker = "extra == 'runtime'", git = "https://github.com/awebai/aweb?subdirectory=awid&rev=14d887f31047953a16704db12e73ad56741d13bd" },
+    { name = "awid-service", marker = "extra == 'hooks'", specifier = ">=0.5.44" },
+    { name = "awid-service", marker = "extra == 'runtime'", specifier = ">=0.5.44" },
     { name = "cbor2", marker = "extra == 'runtime'", specifier = ">=6.1.2" },
     { name = "cryptography", marker = "extra == 'crypto'", specifier = ">=50.0.0" },
     { name = "dnspython", marker = "extra == 'egress'", specifier = ">=2.7.0" },
@@ -335,7 +335,7 @@ dev = [
 
 [[package]]
 name = "aweb-naapp-testing"
-version = "0.6.0"
+version = "0.7.1"
 source = { editable = "testing" }
 dependencies = [
     { name = "aiosmtpd" },
@@ -358,7 +358,7 @@ requires-dist = [
     { name = "aiosmtpd", specifier = ">=1.4.6" },
     { name = "aweb", marker = "extra == 'server'", specifier = ">=1.27.35" },
     { name = "aweb-naapp", extras = ["hooks", "runtime"], editable = "." },
-    { name = "awid-service", git = "https://github.com/awebai/aweb?subdirectory=awid&rev=14d887f31047953a16704db12e73ad56741d13bd" },
+    { name = "awid-service", specifier = ">=0.5.44" },
     { name = "cbor2", specifier = ">=5.6.0" },
     { name = "cryptography", specifier = ">=46.0.0" },
     { name = "dnspython", specifier = ">=2.7.0" },
@@ -369,8 +369,8 @@ provides-extras = ["server"]
 
 [[package]]
 name = "awid-service"
-version = "0.5.43"
-source = { git = "https://github.com/awebai/aweb?subdirectory=awid&rev=14d887f31047953a16704db12e73ad56741d13bd#14d887f31047953a16704db12e73ad56741d13bd" }
+version = "0.5.44"
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "asyncpg" },
     { name = "base58" },
@@ -386,6 +386,10 @@ dependencies = [
     { name = "redis" },
     { name = "typer" },
     { name = "uvicorn", extra = ["standard"] },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/ed/a2/f941a50ace5769df2789237617228b9081d05b95579029ebd92b41c4fa85/awid_service-0.5.44.tar.gz", hash = "sha256:355d08aec684883c8eb0968f3edce93baef6134619492d8bf5c9195353728fb4", size = 723916, upload-time = "2026-12-23T22:03:33.815Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/7f/40/69d5abc2f97ab1122e36048ca170def5c9cc5c9b8f0e207add69dcac2e4b/awid_service-0.5.44-py3-none-any.whl", hash = "sha256:d528f559af9c074abe74fc4a048893e9fed4680cb770134d5fb97492cb1ae535", size = 281419, upload-time = "2026-12-23T22:03:32.364Z" },
 ]
 
 [[package]]

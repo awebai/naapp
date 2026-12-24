@@ -18,6 +18,7 @@ import pytest
 from aweb_naapp.console import CONSOLE_HEADERS, COOKIE_NAME, apply_console_migrations
 from aweb_naapp.egress import InternalDestinations
 from aweb_naapp.hooks.strictjson import encode_base64url
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.roles import assign, principal_key, unassign
 from aweb_naapp.runtime.origins import split_origins
 from aweb_naapp.runtime.team_auth import Principal, record_observed_principal
@@ -193,6 +194,7 @@ async def application(
 
     console = OwnerConsole(
         db=w.db,
+        reductions=NO_RESTORE_LEDGER,
         member=fixture_member_admission(w),
         passkeys=w.passkeys,
         credential_audit=w.credential_audit,

@@ -11,7 +11,8 @@ The build refuses a `SOURCE_COMMIT` that is not a full 40-character commit; the
 image reports it as `LOGS_GIT_SHA` in `/health` and as its
 `org.opencontainers.image.revision` label. The image runs `aweb_logs.app:serve`
 as UID 10001. One listener on port 8765 (`PORT`) serves the public origin and
-the reader console by Host. Put it behind a TLS reverse proxy, preserve Host,
+the reader console by Host; `GET /live` alone answers on any Host, for a
+platform's health check. Put it behind a TLS reverse proxy, preserve Host,
 and route both hostnames to that listener. The image contains code and
 dependencies, never deployment keys or credentials.
 
@@ -32,7 +33,7 @@ setting's meaning. A customer deployment sets:
 | `LOGS_APP_ID` | Stable customer app id. The hosted id `logs` is refused at any other origin. |
 | `LOGS_PUBLIC_ORIGIN` | HTTPS origin of ingest, the manifest and the member tools. |
 | `LOGS_CONSOLE_ORIGIN` | Plain HTTPS reader-console origin. Startup refuses the public host itself and any parent of it, where readers' passkeys would be usable from the public host. A subdomain of the public host is accepted. |
-| `LOGS_AWID_REGISTRY_URL` | The customer registry, the same one the customer's Secrets uses and the namespace's `_awid` TXT selects. The default is the public `api.awid.ai`. |
+| `LOGS_AWID_REGISTRY_URL` | The customer registry, the same one the customer's Secrets uses and the namespace's `_awid` TXT selects. Required: there is no default, and Logs refuses to start without it. |
 | `LOGS_APP_KEY_FILES` | JSON object mapping the four manifest kids to mounted key files, as below. |
 | `LOGS_EMAIL_SMTP_HOST`, `LOGS_EMAIL_SMTP_PORT`, `LOGS_EMAIL_TLS`, `LOGS_EMAIL_USERNAME_FILE`, `LOGS_EMAIL_PASSWORD_FILE`, `LOGS_EMAIL_FROM`, `LOGS_EMAIL_CA_FILE` | Transactional SMTP for readers' enrolment links. All but TLS (default `starttls`) and the CA are required; the username and password are read only from their mounted files. |
 | `LOGS_EGRESS_DENIED_NETWORKS` | JSON array of the deployment's metadata or internal ranges hook delivery must never reach; default none. |

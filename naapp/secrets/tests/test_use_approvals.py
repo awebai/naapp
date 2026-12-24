@@ -19,6 +19,7 @@ from typing import Any
 import pytest
 from aweb_naapp.idempotency import apply_idempotency_migrations
 from aweb_naapp.ratelimit import apply_ratelimit_migrations
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.roles import principal_key
 from aweb_naapp.runtime.approvals import (
     Approvals,
@@ -127,7 +128,7 @@ async def designate(uses: Uses, ref: str, contact: str, *, principal: str | None
         base_revision=await config_revision(w.db, INSTALLATION_ID, team_id=TEAM),
     )
     await decide(w, await draft(w, change), "alice@acme.com")
-    async with w.db.transaction() as tx:
+    async with w.change_sets.transaction() as tx:
         confirmation = await w.change_sets.confirm(
             tx,
             change["change_id"],
@@ -214,7 +215,7 @@ async def uses(world: World) -> Uses:  # noqa: F811
     await apply_use_approval_migrations(db)
     clock = Clock()
     approvals = Approvals(
-        store=PgApprovalStore(db),
+        store=PgApprovalStore(db, reductions=NO_RESTORE_LEDGER),
         policies=UsePolicies(db),
         approvers=UseApprovers(db, world.passkeys, world.directory),
         delivery=world.inbox,

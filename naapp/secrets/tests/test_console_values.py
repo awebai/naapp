@@ -7,6 +7,7 @@ from contextlib import asynccontextmanager, nullcontext
 import httpx
 import pytest
 from aweb_naapp.console import apply_console_migrations
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.roles import unassign
 from aweb_naapp.runtime.origins import split_origins
 from aweb_naapp_testing.owner_acts import INSTALLATION_ID
@@ -43,6 +44,7 @@ async def clients(w, *, lookup_ready=None, resume=None):
 
     console = OwnerConsole(
         db=w.db,
+        reductions=NO_RESTORE_LEDGER,
         member=fixture_member_admission(w),
         passkeys=w.passkeys,
         credential_audit=w.credential_audit,

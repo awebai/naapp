@@ -11,6 +11,7 @@ from nacl.signing import SigningKey
 
 from aweb_naapp.hooks.owner_act import HUMAN_ROLE_ACTS, PREFIX
 from aweb_naapp.hooks.owner_act_nonces import OwnerActVerifier
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 
 HUMAN = "https://console.example.com"
 
@@ -22,6 +23,8 @@ def signer():
         return did_key(key)
 
     verifier = OwnerActVerifier(
+        reductions=NO_RESTORE_LEDGER,
+        nonces=None,
         scope=APP_ID, audience=HUMAN, acts=HUMAN_ROLE_ACTS, team_key_for=current_key
     )
     return TeamOwner(key, verifier, team_key_for=current_key)

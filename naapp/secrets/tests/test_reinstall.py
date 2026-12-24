@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 import pytest_asyncio
 from aweb_naapp.console import apply_console_migrations
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.roles import (
     PrincipalKey,
     apply_roles_migrations,
@@ -115,7 +116,7 @@ def server() -> TeamServer:
 
 @pytest.fixture
 async def fence(db, server):
-    fence = installation_fence(db, app_id=APP, grants=server)
+    fence = installation_fence(db, app_id=APP, grants=server, reductions=NO_RESTORE_LEDGER)
     async with db.transaction() as tx:
         await fence.admit(tx, _grant("inst_old", 1))
         await assign(tx, ALICE, OWNER)

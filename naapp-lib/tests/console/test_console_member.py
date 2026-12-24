@@ -13,6 +13,7 @@ from awid_service.testing import REGISTRY_URL, SERVICE_TOKEN
 from fastapi import HTTPException
 
 from aweb_naapp.console import ConsoleSessions, ContactEnrolment, ScopeMember, session_is_current
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.runtime import human_member
 from aweb_naapp.runtime.human_member import HumanMemberProof, check_human_member
 from aweb_naapp.runtime.team_auth import AWIDTeamCache
@@ -45,6 +46,7 @@ class Members:
 def _sessions(console: Console, members: Members) -> ConsoleSessions:
     return ConsoleSessions(
         console.db,
+        reductions=NO_RESTORE_LEDGER,
         passkeys=console.passkeys,
         scopes=console.admits,
         member=members,

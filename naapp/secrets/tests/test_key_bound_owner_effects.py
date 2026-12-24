@@ -5,6 +5,7 @@ from functools import partial
 
 import pytest
 from aweb_naapp.idempotency import apply_idempotency_migrations
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.roles import PrincipalKey, assign, has_role
 from aweb_naapp.runtime.approvals import Approvals, PgApprovalStore
 from fastapi import HTTPException
@@ -19,6 +20,7 @@ from aweb_secrets.custody import (
     encode_value,
 )
 from aweb_secrets.tokens import ProcessTokenCache
+from aweb_secrets.tombstones import Tombstones
 from tests.test_change_sets import Inbox
 from tests.test_handoff_sessions import journey as journey
 from tests.test_handoff_sessions import world as world
@@ -66,7 +68,7 @@ async def containment_service(journey, tmp_path, *, prepared=True):
     key_file.write_text(secrets.token_bytes(32).hex())
     key_file.chmod(0o600)
     approvals = Approvals(
-        store=PgApprovalStore(w.db),
+        store=PgApprovalStore(w.db, reductions=NO_RESTORE_LEDGER),
         policies=ChangeSetPolicies(w.db, w.directory),
         approvers=w.directory,
         delivery=Inbox(),
@@ -83,6 +85,7 @@ async def containment_service(journey, tmp_path, *, prepared=True):
         tokens=ProcessTokenCache(),
         governance=partial(w.credential_audit._producer().enqueue, hook="post-governance-hook"),
         credential_audit=w.credential_audit,
+        tombstones=Tombstones.recording_nothing(),
         prepare_key_bound=journey.factory.prepare if prepared else None,
     )
 

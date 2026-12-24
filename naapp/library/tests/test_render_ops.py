@@ -2714,7 +2714,7 @@ def test_command_wait_is_restartable(
     assert render_ops.command_wait(args)["deploy"]["id"] == "dep-candidate"
 
 
-def test_make_mutation_recipe_does_not_shell_interpolate_values() -> None:
+def test_make_mutation_recipe_does_not_shell_interpolate_values(isolated_make_env: dict[str, str]) -> None:
     root = Path(__file__).resolve().parents[1]
     completed = subprocess.run(
         [
@@ -2727,6 +2727,7 @@ def test_make_mutation_recipe_does_not_shell_interpolate_values() -> None:
             "CONFIRM_SERVICE_ID=srv-x",
             "APPLY=1",
         ],
+        env=isolated_make_env,
         cwd=root,
         check=True,
         text=True,

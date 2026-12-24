@@ -161,3 +161,30 @@ async def test_an_own_draft_barred_by_four_eyes_offers_no_confirmation(world, br
         instructions = await page.locator("#approval-instructions").inner_text()
         assert "approval link sent" not in instructions
     assert await world.db.fetch_value("SELECT count(*) FROM {{tables.grants}}") == 0
+
+
+async def test_the_page_drafts_what_the_production_root_test_drafts(world, browser, service):
+    """The seam between the two tests: for the same inputs, the page submits the
+    production-root test's payload and drafts a change set of the same shape."""
+    import json
+
+    from tests.test_one_page_credential import TEAM_SHAPE, _page, payload, shape
+
+    async with await browser.new_context() as context:
+        page, _, _ = await enrolled_page(world, context, service)
+        await page.goto(service + PAGE)
+        await page.get_by_label("Secret name", exact=True).fill("billing-api")
+        await page.get_by_label("Value", exact=True).filter(visible=True).fill("a-typed-value")
+        await page.get_by_label("Hosts and paths, one per line", exact=True).fill(
+            "https://api.billing.example/v2/**"
+        )
+        await page.get_by_label("Approval", exact=True).select_option("per_use")
+        async with page.expect_request(lambda r: r.url.endswith("/credentials/drafts")) as sent:
+            await page.get_by_role("button", name="Review this change").click()
+        submitted = (await sent.value).post_data_json
+        await expect(page.locator("#credential-review")).to_be_visible()
+
+    assert payload(submitted) == payload(_page())
+    stored = await world.db.fetch_value("SELECT request FROM {{tables.change_sets}}")
+    change = json.loads(stored) if isinstance(stored, str) else stored
+    assert shape(change) == TEAM_SHAPE

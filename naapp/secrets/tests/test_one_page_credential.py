@@ -27,7 +27,7 @@ def _page(**changes) -> dict:
             "v": 1,
             "secret_id": "sec_" + secrets.token_urlsafe(9),
             "ref": "billing-api",
-            "description": "Billing API key",
+            "description": "",
             "kind": "bearer",
             "kind_params": {},
             "sensitivity": "standard",
@@ -40,7 +40,7 @@ def _page(**changes) -> dict:
         "agents": [],
         "role": None,
         "access": "requests",
-        "destinations": [{"url": f"https://{HOST}/v2/**", "methods": ["POST"]}],
+        "destinations": [{"url": f"https://{HOST}/v2/**", "methods": ["GET"]}],
         "operation_id": None,
         "method": None,
         "url": None,
@@ -50,9 +50,49 @@ def _page(**changes) -> dict:
         "approval": "per_use",
         "capacity": 30,
         "window_s": 3600,
-        "reason": "Billing for the team's agents",
+        "reason": "Add the billing-api credential",
         **changes,
     }
+
+
+def payload(body: dict) -> dict:
+    """The page's body with its random parts (the minted secret id, the typed
+    value) set aside, so the browser's and this module's can be compared."""
+    return {
+        **body,
+        "secret": {**body["secret"], "secret_id": "minted"},
+        "value": None if body["value"] is None else "typed",
+    }
+
+
+def shape(change: dict) -> list[tuple]:
+    """What a drafted change set grants, without its ids, team or digests."""
+    def summary(item: dict) -> tuple:
+        after = item["after"]
+        return {
+            "secret": lambda: (after["kind"], after["backend"], after["sensitivity"]),
+            "secret_value": lambda: (),
+            "onepassword_binding": lambda: (),
+            "destination": lambda: (after["host"], after["path"], tuple(after["methods"])),
+            "policy": lambda: (
+                after["approval"], after["open_request"], tuple(b["per"] for b in after["rate"])
+            ),
+            "grant": lambda: (tuple(after["subject"]), after["open_request"]),
+        }[item["kind"]]()
+
+    return sorted((item["kind"], item["op"], summary(item)) for item in change["changes"])
+
+
+# The page's defaults, for a typed bearer value, any GET below /v2 on the host,
+# the whole team and a per-use approval: the change set both the browser
+# journey and the production-root test must draft.
+TEAM_SHAPE = sorted([
+    ("destination", "create", (HOST, "/v2/**", ("GET",))),
+    ("grant", "create", (("team",), True)),
+    ("policy", "create", ("per_use", True, ("secret",))),
+    ("secret", "create", ("bearer", "native", "standard")),
+    ("secret_value", "create", ()),
+])
 
 
 def _drafts(root) -> str:
@@ -89,8 +129,7 @@ async def test_one_change_set_confirmed_in_place_lets_the_team_use_the_credentia
         + drafted.json()["change_id"]
     )
     frozen = await client.get(path, headers=headers)
-    kinds = sorted(item["kind"] for item in frozen.json()["change"]["changes"])
-    assert kinds == ["destination", "grant", "policy", "secret", "secret_value"]
+    assert shape(frozen.json()["change"]) == TEAM_SHAPE
     assert frozen.json()["in_place"] is True
 
     options = await client.post(path + "/approval-options", json={}, headers=headers)
@@ -107,9 +146,8 @@ async def test_one_change_set_confirmed_in_place_lets_the_team_use_the_credentia
         "/v1/secrets/billing-api/requests",
         {
             "request_id": secrets.token_hex(16),
-            "method": "POST",
-            "url": f"https://{HOST}/v2/charge",
-            "data": "hello",
+            "method": "GET",
+            "url": f"https://{HOST}/v2/charges",
         },
     )
     assert reply.status_code == 202, reply.text
@@ -248,9 +286,8 @@ async def test_a_1password_credential_added_on_the_page_is_used_by_a_team_agent(
         "/v1/secrets/payments-api/requests",
         {
             "request_id": secrets.token_hex(16),
-            "method": "POST",
-            "url": f"https://{HOST}/v2/charge",
-            "data": "hello",
+            "method": "GET",
+            "url": f"https://{HOST}/v2/charges",
         },
     )
     assert reply.status_code == 202, reply.text

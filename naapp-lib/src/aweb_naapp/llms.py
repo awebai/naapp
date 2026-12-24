@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from aweb_naapp.manifest import cert_tools, public_tools, tool_params
+from aweb_naapp.manifest import cert_tools, identity_tools, public_tools, tool_params
 
 
 def operation_block(tool: dict[str, Any], verb: str) -> str:
@@ -39,6 +39,7 @@ def auth_section(manifest: dict[str, Any], origin: str, *, reads_phrase: str = "
     reads in the app's own terms (e.g. "catalog reads"). With no public reads the
     section opens with everything-is-signed instead."""
     publics = public_tools(manifest)
+    identities = identity_tools(manifest)
     if publics:
         public_names = ", ".join(t["name"] for t in publics)
         head = f"""Public {reads_phrase} ({public_names}) need no auth. Every other
@@ -46,7 +47,21 @@ operation is team-scoped and authenticated with your AWID team certificate. When
     else:
         head = """Every operation is team-scoped and authenticated with your AWID team
 certificate. When you"""
-    return f"""{head}
+    identity_note = ""
+    if identities:
+        names = ", ".join(t["name"] for t in identities)
+        identity_note = (
+            f"Identity tools ({names}) sign the identity-only v2 envelope. Its did_aw claim "
+            "matches X-AWEB-DID-AW, or is empty for a local did:key. Send no team certificate or grant.\n\n"
+        )
+        if not cert_tools(manifest):
+            public_note = f"Public {reads_phrase} ({public_names}) need no auth.\n\n" if publics else ""
+            return (public_note + identity_note).rstrip()
+        head = (
+            (f"Public {reads_phrase} ({public_names}) need no auth. " if publics else "")
+            + "Team tools authenticate with your AWID team certificate. When you"
+        )
+    return f"""{identity_note}{head}
 call through the aw plugin verbs (or the low-level aw id request --team-auth), aw
 signs each request for you with your team member key — you never assemble auth
 headers by hand.

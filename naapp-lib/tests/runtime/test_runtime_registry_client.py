@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
+from awid.identity_observation import IdentityKind, IdentityObservationRefused
 from awid.registry import RegistryClient
 from awid_service.testing import REGISTRY_URL, SERVICE_TOKEN
 from fastapi import FastAPI
 
 from aweb_naapp.manifest import canonical_bytes
 from aweb_naapp.runtime.app import NaappRuntime
+from aweb_naapp.runtime.team_auth import Principal
+from tests.runtime.conftest import relying_app
 from tests.runtime.test_awid_member_credentials import TEAM_ID, aw_files, private_team
 from tests.runtime.test_served_manifest import ExampleSettings, _v2_template
 
@@ -118,3 +123,61 @@ async def test_library_verifier_and_owned_plain_sdk_preserve_real_h2_admission(
         assert current.principal == before.principal == identity
         assert current.did_key == before.did_key == member.did_key
     assert owned._http_client.is_closed and not caller_client._http_client.is_closed
+
+
+async def test_runtime_observes_the_signed_callers_registered_kind(
+    tmp_path, test_db_factory, registry, human
+):
+    member, identity, caller_client, _, _ = human
+    runtime = await make_runtime(
+        tmp_path, test_db_factory, registry, verifier=caller_client._domain_verifier
+    )
+    origin = "https://app.example.com"
+
+    async def report_kind(request, principal):
+        observed = await runtime.identity_kind(principal)
+        return {"kind": observed.kind, "did_aw": observed.did_aw, "did_key": observed.did_key}
+
+    async with (
+        runtime.lifespan(FastAPI()),
+        relying_app(
+            registry,
+            public_origin=origin,
+            identity_registry=runtime.registry_client(),
+            on_principal=report_kind,
+        ) as (client, _),
+    ):
+        response = await client.get(
+            "/who", headers=member.headers(aud=origin, method="GET", path="/who")
+        )
+
+    assert response.status_code == 200, response.text
+    assert response.json() == {"kind": "human", "did_aw": identity, "did_key": member.did_key}
+
+
+async def test_runtime_identity_kind_preserves_cached_evidence_and_refuses_crossed_binding(
+    tmp_path, test_db_factory, registry, aged_human
+):
+    member, identity, cached, _ = aged_human
+    runtime = await make_runtime(tmp_path, test_db_factory, registry)
+    principal = Principal(
+        team_id=member.team_id,
+        did_key=member.did_key,
+        did_aw=identity,
+        address=None,
+        alias=member.alias,
+        certificate_id=member.certificate_id,
+        team_did_key=member.team_did_key,
+    )
+    observed = await runtime.identity_kind(principal, identity_client=cached)
+    assert observed.kind is IdentityKind.HUMAN
+    assert observed.evidence_age_seconds == 59
+
+    local = await runtime.identity_kind(replace(principal, did_aw=None), identity_client=cached)
+    assert local.kind is IdentityKind.UNKNOWN and local.result["human_id"] is None
+
+    with pytest.raises(IdentityObservationRefused) as refused:
+        await runtime.identity_kind(
+            replace(principal, did_key=member.team_did_key), identity_client=cached
+        )
+    assert refused.value.code == "identity_binding_mismatch"

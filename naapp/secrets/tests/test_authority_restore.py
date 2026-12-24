@@ -340,3 +340,30 @@ async def test_a_run_withdrawal_rolled_back_leaves_the_run_admitted(uses):
     await uses.world.restore.reapply()  # the next start
 
     assert await db.fetch_value("SELECT state FROM {{tables.dispatches}}") == "admitted"
+
+
+async def test_a_run_refused_at_its_claim_is_never_released_after_a_restore(uses):
+    """secrets 22119d07: a run with no approvals refused when its claim fails
+    (here its audit target is unavailable) is backed up admitted. Restored
+    and reapplied, a later claim, with the failure gone, releases nothing."""
+    from aweb_secrets.runner_protocol import RunnerRefused
+    from tests.test_run_dispatch_service import setup as run_setup
+
+    context = await run_setup(uses)
+    admitted = await context.service.submit(job=context.job.job_id, submission=context.submission)
+    assert admitted.status == 202 and admitted.body["state"] == "admitted"
+    db = uses.world.db
+    taken = await backup(db, "dispatches")
+    context.available[0] = False
+    with pytest.raises(RunnerRefused):
+        await context.service.claim(context.signed("/runner/v1/claim"))
+    assert await db.fetch_value("SELECT state FROM {{tables.dispatches}}") == "refused"
+
+    await restore(db, taken)
+    assert await db.fetch_value("SELECT state FROM {{tables.dispatches}}") == "admitted"
+    await uses.world.restore.reapply()  # the next start
+    context.available[0] = True
+
+    claim = await context.service.claim(context.signed("/runner/v1/claim"))
+    assert claim.status == 204 and claim.body is None
+    assert await db.fetch_value("SELECT state FROM {{tables.dispatches}}") == "refused"

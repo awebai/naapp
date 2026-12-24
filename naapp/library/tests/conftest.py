@@ -12,6 +12,7 @@ import pytest
 import pytest_asyncio
 from aweb_naapp.runtime.team_auth import Principal, record_observed_principal
 from aweb_naapp_testing.databases import TEST_SCHEMA, SchemaDatabases
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from library_lane import (  # noqa: F401
     library,
@@ -88,20 +89,26 @@ async def database_url() -> AsyncIterator[str]:
         await test_database.drop_test_database()
 
 
-@pytest.fixture
-def library_client(database_url: str) -> Iterator[TestClient]:
-    """Library at its hosted origin, started on a real, empty database."""
+def hosted_library(database_url: str) -> FastAPI:
+    """Library's app at its hosted origin, on ``database_url``."""
     # library.api builds its runtime at import, after pytest_configure's key.
     from library.api import create_app
     from library.config import Settings
 
-    settings = Settings(
-        _env_file=None,
-        database_url=database_url,
-        db_schema=TEST_SCHEMA,
-        public_origin="https://library.aweb.ai",
+    return create_app(
+        Settings(
+            _env_file=None,
+            database_url=database_url,
+            db_schema=TEST_SCHEMA,
+            public_origin="https://library.aweb.ai",
+        )
     )
-    with TestClient(create_app(settings)) as client:
+
+
+@pytest.fixture
+def library_client(database_url: str) -> Iterator[TestClient]:
+    """Library at its hosted origin, started on a real, empty database."""
+    with TestClient(hosted_library(database_url)) as client:
         yield client
 
 
@@ -136,10 +143,9 @@ _PUBLISHER = Principal(
 )
 
 
-@pytest.fixture
-def published_engineering(library_client: TestClient, database_url: str) -> TestClient:
-    """Library with the engineering vector blueprint published by a team, through
-    the product's own writers: the team is recorded as the runtime records an
+def publish_engineering(database_url: str) -> None:
+    """The engineering vector blueprint published by a team, through the
+    product's own writers: the team is recorded as the runtime records an
     admitted member, then the blueprint is published as the import route does."""
     from library.digest import BLUEPRINT_PAYLOAD_SCHEMA, collect_files
     from library.repository import publish_blueprint
@@ -157,4 +163,10 @@ def published_engineering(library_client: TestClient, database_url: str) -> Test
             await db.disconnect()
 
     asyncio.run(publish())
+
+
+@pytest.fixture
+def published_engineering(library_client: TestClient, database_url: str) -> TestClient:
+    """Library with the engineering vector blueprint published."""
+    publish_engineering(database_url)
     return library_client

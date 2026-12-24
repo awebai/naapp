@@ -431,6 +431,7 @@ async def _compose(
         human_member=runtime.check_human_member,
         limiter=console.limiter,
         standing_guard=runtime.standing_guard,
+        team_servers=runtime.team_server_directory(),
         requester_parent=requester_parent(runtime.registry_client()),
     )
     custody = Custody(provider, db, previous=previous, ledger=custody_ledger)

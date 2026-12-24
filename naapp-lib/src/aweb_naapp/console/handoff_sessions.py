@@ -58,6 +58,7 @@ from aweb_naapp.runtime.installation import InstallationFence, InstallationRefus
 from aweb_naapp.runtime.passkeys import Passkeys
 from aweb_naapp.runtime.passkeys.service import _client_challenge
 from aweb_naapp.runtime.team_auth import Principal
+from aweb_naapp.runtime.team_server import TeamServerDirectory
 
 logger = logging.getLogger(__name__)
 
@@ -223,9 +224,13 @@ class ConsoleHandoffs:
         human_member: Callable[..., Awaitable[HumanMemberProof]],
         limiter: LoginLimiter,
         standing_guard: Callable[[Request], Callable[[], None]],
+        team_servers: TeamServerDirectory,
         requester_parent: RequesterParent | None = None,
     ):
         self.db, self.fence = db, fence
+        # The runtime's one team-server directory: a credential start's
+        # custodial return is checked against the team's verified record.
+        self.team_servers = team_servers
         self.passkeys, self.authority = passkeys, authority
         # Admits a session start by the holder's verified direct-child agent
         # (handoff-wire 1a). None admits only starts the holder signs.
@@ -483,6 +488,7 @@ class ConsoleHandoffs:
             store=self.store,
             limiter=self.limiter,
             principal=self.principal,
+            team_servers=self.team_servers,
             session_start=self._start,
             requester_parent=self.requester_parent,
             credential_start=self._credential_start,

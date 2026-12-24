@@ -220,7 +220,7 @@ async def test_five_fenced_operations_do_not_checkout_a_sixth_connection(
 
     current = grant(ttl=60)
     effects = FencedEffects(
-        InstallationFence(db, app_id="fixture", grants=Source(current)), current
+        InstallationFence(db, app_id="fixture", grants=Source(current), reductions=NO_RESTORE_LEDGER), current
     )
     # Use an existing fence row, as concurrent requests of an installed team do.
     await effects.fence.refresh(current.team_id)

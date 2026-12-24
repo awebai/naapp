@@ -5,6 +5,7 @@ import json
 from dataclasses import replace
 
 import httpx
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.runtime.installation import InstallationFence
 from aweb_naapp_testing import Member
 from awid_service.testing import REGISTRY_URL
@@ -82,7 +83,7 @@ async def test_actual_guard_binds_submission_and_status_never_sends(
     service.runtime.team_server_directory()._registry_override = registry_override
     async with service.api_app.router.lifespan_context(service.api_app):
         db = service.runtime.db()
-        fence = InstallationFence(db, app_id="secrets", grants=grants)
+        fence = InstallationFence(db, app_id="secrets", grants=grants, reductions=NO_RESTORE_LEDGER)
         async with running_upstream(tmp_path) as upstream:
             shared.update(broker=await setup(db, fence, tmp_path, upstream), fence=fence)
             await _install(

@@ -6,6 +6,7 @@ from uuid import uuid4
 
 import asyncpg
 import pytest
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 
 from aweb_secrets.app import installation_fence
 from aweb_secrets.custody import encode_value
@@ -31,7 +32,7 @@ async def staged(world):
     authority.grant = _grant(
         world.admitted.installation_id, world.admitted.generation, world.admitted.team_id
     )
-    fence = installation_fence(world.db, app_id="secrets", grants=authority)
+    fence = installation_fence(world.db, app_id="secrets", grants=authority, reductions=NO_RESTORE_LEDGER)
     return fence, authority
 
 
@@ -98,6 +99,7 @@ async def another_installation(world):
     from copy import copy
 
     from aweb_naapp.hooks.owner_act import HUMAN_ROLE_ACTS
+    from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
     from aweb_naapp_testing.owner_acts import team_owner
 
     from tests.governance import credential_audit
@@ -108,7 +110,7 @@ async def another_installation(world):
     source.owner = await team_owner(world.registry, team_id=other.team_id, acts=HUMAN_ROLE_ACTS)
     authority = TeamServer()
     authority.grant = _grant(str(uuid4()), 1, other.team_id)
-    source.fence = installation_fence(world.db, app_id=world.admitted.app_id, grants=authority)
+    source.fence = installation_fence(world.db, app_id=world.admitted.app_id, grants=authority, reductions=NO_RESTORE_LEDGER)
     await source.fence.refresh(other.team_id)
     async with world.db.transaction() as tx:
         source.admitted = await source.fence.admit(tx, authority.grant)
@@ -220,7 +222,7 @@ async def test_revoked_non_owner_material_is_destroyed_on_uninstall(uses):
     authority = TeamServer()
     authority.grant = _grant(w.admitted.installation_id, w.admitted.generation, w.admitted.team_id)
     authority.state = "uninstalled"
-    fence = installation_fence(w.db, app_id="secrets", grants=authority)
+    fence = installation_fence(w.db, app_id="secrets", grants=authority, reductions=NO_RESTORE_LEDGER)
     await fence.refresh(w.admitted.team_id)
     for table in tables:
         assert (

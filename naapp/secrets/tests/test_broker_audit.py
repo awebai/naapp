@@ -16,6 +16,7 @@ from aweb_naapp.hooks.commitment import CommitmentContext
 from aweb_naapp.hooks.envelope import verify
 from aweb_naapp.hooks.producer import HookProducer, Registration, RegistrationView, ServerProducer
 from aweb_naapp.outbox import apply_outbox_migrations
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.runtime.installation import InstallationFence
 
 from aweb_secrets import records
@@ -62,7 +63,7 @@ class Installed:
 
 @pytest.fixture
 def fence(db):
-    return InstallationFence(db, app_id="secrets", grants=Installed())
+    return InstallationFence(db, app_id="secrets", grants=Installed(), reductions=NO_RESTORE_LEDGER)
 
 
 async def setup(db, fence, *, open_call=None, policy_changes=None, installation_grant=None):

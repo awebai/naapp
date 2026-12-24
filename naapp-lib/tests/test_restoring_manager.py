@@ -141,6 +141,21 @@ async def test_a_read_only_transaction_works_and_still_refuses_a_leftover(test_d
             await tx.execute("SET TRANSACTION READ ONLY")
 
 
+async def test_an_installation_fence_must_share_the_ledgers_content_schema(test_db_factory):
+    """naapp-review 891b57f1: the retirement's reducer re-runs on_retire on
+    reapply's transaction, which renders with the ledger content's manager."""
+    from pgdbm import AsyncDatabaseManager
+
+    from aweb_naapp.runtime.installation import InstallationFence
+
+    content, restore, _ = await _ledger(test_db_factory)
+    other = AsyncDatabaseManager(pool=content._pool, schema="elsewhere")
+    reductions = Reductions(restore, max_backup_age=timedelta(days=1))
+    with pytest.raises(ValueError):
+        InstallationFence(other, app_id="app", grants=None, reductions=reductions)
+    InstallationFence(RestoringManager(restore), app_id="app", grants=None, reductions=reductions)
+
+
 async def test_an_act_that_defers_and_then_fails_leaves_nothing_tracked(test_db_factory):
     """naapp-review on #177: the ledger forgets a refused act's connection,
     however the body ends."""

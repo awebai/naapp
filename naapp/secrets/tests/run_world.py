@@ -275,7 +275,7 @@ async def setup(
     arguments = dict(
         tombstones=uses.world.tombstones,
         pins=uses.world.custody.run_pins,
-        fence=InstallationFence(db, app_id="secrets", grants=RunInstallations()),
+        fence=InstallationFence(db, app_id="secrets", grants=RunInstallations(), reductions=NO_RESTORE_LEDGER),
         opener=UseSecretOpener(
             db,
             native=uses.world.custody.opener,

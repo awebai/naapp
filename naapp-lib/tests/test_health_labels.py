@@ -21,6 +21,7 @@ def settings():
         database_url="postgresql://localhost/unused",
         public_origin="https://health.example",
         app_id="health-example",
+        awid_registry_url="https://registry.example.test",
     )
 
 

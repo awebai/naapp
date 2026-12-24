@@ -23,7 +23,6 @@ class DeploymentSettings(ServiceSettings):
     public_origin: str = Field(min_length=1)
     console_origin: str = Field(min_length=1)
     app_id: str = Field(min_length=1)
-    awid_registry_url: str = Field(min_length=1)
 
 
 def create_deployment(

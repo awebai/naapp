@@ -36,4 +36,6 @@ def test_an_env_file_in_the_working_directory_is_not_configuration(tmp_path, mon
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("SECRETS_AWID_REGISTRY_URL", raising=False)
 
-    assert SecretsSettings().awid_registry_url == "https://api.awid.ai"
+    with pytest.raises(ValidationError) as caught:
+        SecretsSettings()
+    assert {error["loc"][0] for error in caught.value.errors()} == {"awid_registry_url"}

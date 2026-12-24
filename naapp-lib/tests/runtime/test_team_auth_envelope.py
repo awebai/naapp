@@ -437,6 +437,7 @@ async def test_a_signed_body_above_16_mib_can_use_the_app_bound(registry, member
         database_url="postgresql://localhost/unused",
         public_origin=ORIGIN,
         app_id="example",
+        awid_registry_url="https://registry.example.test",
         team_auth_max_request_bytes=len(body),
     )
     path = "/v1/items"

@@ -11,6 +11,7 @@ import pytest
 import yaml
 from aweb_naapp_testing.compose_lane import (
     BASE_COMPOSE,
+    EGRESS_NETWORK,
     ComposeLane,
     front_caddyfile,
     identity_folder,
@@ -262,3 +263,79 @@ async def test_the_lanes_apps_accept_the_registry_the_lanes_dns_names(
         assert await discover_registry_override(DOMAIN) == REGISTRY
     finally:
         server.close()
+
+
+ECHO = "egress-echo.onrender.com"
+
+
+def public_egress_lane(tmp_path, **options):
+    lane = ComposeLane(
+        "egress-lane", tmp_path, APP_DIR / "docker-compose.e2e.yml",
+        env={"NAAPP_E2E_AWID_SERVICE_TOKEN": "unused-placeholder"},
+        subnet=LANE_SUBNET,
+    )
+    lane.prepare(
+        domain=DOMAIN,
+        upstreams=UPSTREAMS,
+        app_origins=(API, LOGS_API),
+        controller_did="did:key:placeholder",
+        **options,
+    )
+    corefile = (tmp_path / "dns" / "Corefile").read_text()
+    return corefile, json.loads((tmp_path / "lane.override.json").read_text())
+
+
+def forwarded_zones(corefile):
+    """The server blocks that forward outside the lane, by zone."""
+    return [
+        zone for zone, body in re.findall(r"^(\S+):53 \{\n(.*?)^\}", corefile, re.M | re.S)
+        if "forward " in body
+    ]
+
+
+def test_a_lane_is_sealed_unless_a_journey_opts_into_public_egress(prepared_lane):
+    corefile = (prepared_lane.runtime / "dns" / "Corefile").read_text()
+    config = json.loads((prepared_lane.runtime / "lane.override.json").read_text())
+    # One internal network for every service; the only forward is the root,
+    # which an internal network gives nothing to reach.
+    assert set(config["networks"]) == {"default"}
+    assert config["networks"]["default"]["internal"] is True
+    assert all(set(service.get("networks", {})) <= {"default"} for service in config["services"].values())
+    assert forwarded_zones(corefile) == ["."]
+
+
+def test_public_egress_joins_only_secrets_and_dns_and_forwards_only_its_names(tmp_path):
+    corefile, config = public_egress_lane(
+        tmp_path, public_egress=(ECHO,), egress_service="secrets"
+    )
+    assert config["networks"]["default"]["internal"] is True
+    assert config["networks"][EGRESS_NETWORK] == {"internal": False}
+    attached = {
+        name for name, service in config["services"].items()
+        if EGRESS_NETWORK in service.get("networks", {})
+    }
+    assert attached == {"dns", "secrets"}
+    # Every other service stays on the internal network alone.
+    assert all(
+        set(service["networks"]) == {"default"}
+        for name, service in config["services"].items() if name not in attached
+    )
+    # Only the echo's own name goes outside; no root forward is left, so every
+    # other public name is refused by the lane DNS.
+    assert forwarded_zones(corefile) == [ECHO]
+    assert f"{DOMAIN}:53" in corefile
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"public_egress": (ECHO,)},
+        {"egress_service": "secrets"},
+        {"public_egress": ("onrender.com.",), "egress_service": "secrets"},
+        {"public_egress": ("*.onrender.com",), "egress_service": "secrets"},
+        {"public_egress": (".",), "egress_service": "secrets"},
+    ],
+)
+def test_public_egress_takes_exact_names_and_its_service_together(tmp_path, options):
+    with pytest.raises(ValueError):
+        public_egress_lane(tmp_path, **options)

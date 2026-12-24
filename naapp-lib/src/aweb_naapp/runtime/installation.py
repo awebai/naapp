@@ -14,17 +14,24 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime
+from functools import partial
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 
 from pgdbm import AsyncDatabaseManager, AsyncMigrationManager
 from pgdbm.core import TransactionManager
 
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER, Reductions
 from aweb_naapp.runtime.authorization import Grant, GrantSource, GrantUnavailable
 from aweb_naapp.runtime.clock import NANOSECONDS_PER_MICROSECOND, MonotonicClock, seconds_to_ns
 
 MIGRATIONS_PATH = Path(__file__).parent / "installation_migrations"
 MIGRATIONS_MODULE = "aweb_naapp_installation"
+# Restore tombstone (aweb-acyp 5b-3 item 3): an installation retired. Its
+# reducer re-inserts the retired fence row and runs on_retire again, so what a
+# retirement destroyed stays destroyed after any restore. It replaces nothing:
+# an unconfirmed retirement is completed.
+INSTALLATION_RETIRED = "installation-retired"
 MAX_FRESHNESS_SECONDS = 60
 
 
@@ -199,9 +206,23 @@ class InstallationFence:
         grants: InstallationGrantSource,
         on_retire: RetirementHook | None = None,
         monotonic: MonotonicClock = time.monotonic_ns,
+        reductions: Reductions,
     ) -> None:
+        """``reductions`` is the app's restore ledger, or NO_RESTORE_LEDGER.
+        With a ledger, ``db`` must render the ledger content's schema: the
+        retirement's reducer runs on_retire on reapply's transaction, which
+        renders with that manager."""
         if not app_id:
             raise ValueError("an installation fence needs its app ID")
+        if reductions is not NO_RESTORE_LEDGER:
+            if (db.schema or "public") != (reductions.content.schema or "public"):
+                raise ValueError(
+                    "an installation fence must share the restore ledger's content database"
+                )
+            reductions.bind(MIGRATIONS_MODULE, db)
+            reduce = partial(_reduce_installation_retired, self)
+            reductions.register(INSTALLATION_RETIRED, reduce, unconfirmed=reduce)
+        self._reductions = reductions
         self.db = db
         self.app_id = app_id
         self.grants = grants
@@ -273,8 +294,20 @@ class InstallationFence:
                    VALUES ($1, $2, $3) ON CONFLICT DO NOTHING RETURNING installation_id""",
                 self.app_id, team_id, installation_id,
             )
-            if retired is not None and self.on_retire is not None:
-                await self.on_retire(tx, team_id)
+            if retired is not None:
+                await self._reductions.defer(
+                    tx,
+                    INSTALLATION_RETIRED,
+                    {
+                        "schema": self.db.schema or "public",
+                        "app_id": self.app_id,
+                        "team_id": team_id,
+                        "installation_id": installation_id,
+                    },
+                    {},
+                )
+                if self.on_retire is not None:
+                    await self.on_retire(tx, team_id)
 
     async def admit(self, tx: TransactionManager, grant: Grant) -> AdmittedInstallation:
         """Bind admission to B1's fresh grant in the caller's transaction.
@@ -436,3 +469,19 @@ class InstallationFence:
             raise _unavailable()
         if row["installation_id"] != admitted.installation_id or row["generation"] != admitted.generation:
             raise InstallationRefused("generation_superseded", 409, "The admitted generation is no longer current")
+
+
+async def _reduce_installation_retired(
+    fence: InstallationFence, tx: TransactionManager, key: Any, record: Any
+) -> None:
+    """Retire the installation again and run on_retire, whose own receipt makes
+    it a no-op on a database that already shows the retirement."""
+    await tx.execute(
+        "INSERT INTO {{tables.retired_installation_fences}} (app_id, team_id, installation_id)"
+        " VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
+        key["app_id"],
+        key["team_id"],
+        key["installation_id"],
+    )
+    if fence.on_retire is not None:
+        await fence.on_retire(tx, key["team_id"])

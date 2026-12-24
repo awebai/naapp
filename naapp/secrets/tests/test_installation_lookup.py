@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 import pytest_asyncio
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.runtime.authorization import GrantUnavailable
 from aweb_naapp.runtime.installation import (
     InstallationFence,
@@ -52,7 +53,7 @@ async def schema_template():
 async def lookup(clone_database, schema_template):
     db = await clone_database(schema_template, suffix="root_lookup")
     source = Authority()
-    fence = InstallationFence(db, app_id=APP_ID, grants=source)
+    fence = InstallationFence(db, app_id=APP_ID, grants=source, reductions=NO_RESTORE_LEDGER)
     return InstallationLookup(fence), db, source
 
 
@@ -96,7 +97,7 @@ class TwoTeams(Authority):
 async def _two_teams(test_db_factory, installation_ids):
     db = await test_db_factory.create_db(suffix="root_lookup_teams")
     await apply_installation_migrations(db)
-    fence = InstallationFence(db, app_id=APP_ID, grants=TwoTeams(installation_ids))
+    fence = InstallationFence(db, app_id=APP_ID, grants=TwoTeams(installation_ids), reductions=NO_RESTORE_LEDGER)
     return InstallationLookup(fence), db
 
 

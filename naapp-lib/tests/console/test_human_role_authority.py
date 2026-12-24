@@ -29,6 +29,7 @@ from aweb_naapp.console.human_role_authority import (
     HumanRoleSessionTarget,
     PreparedHumanRoleHolding,
 )
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.runtime.authorization import Grant, GrantUnavailable
 from aweb_naapp.runtime.clock import seconds_to_ns
 from aweb_naapp.runtime.human_roles import HumanRoleHoldings
@@ -99,7 +100,7 @@ async def authority_for(
 ) -> HumanRoleHandoffAuthority:
     db = pw.passkeys.db
     await apply_installation_migrations(db)
-    fence = InstallationFence(db, app_id=APP_ID, grants=installations or Installations())
+    fence = InstallationFence(db, app_id=APP_ID, grants=installations or Installations(), reductions=NO_RESTORE_LEDGER)
     await fence.refresh(TEAM_ID)
     return HumanRoleHandoffAuthority(
         role=role,

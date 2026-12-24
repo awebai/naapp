@@ -8,6 +8,7 @@ import pytest
 from aweb_naapp.hooks.envelope import verify
 from aweb_naapp.hooks.producer import HookProducer, ServerProducer
 from aweb_naapp.outbox import apply_outbox_migrations
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.roles import principal_key
 from aweb_naapp.runtime.clock import seconds_to_ns
 from aweb_naapp_testing.owner_acts import INSTALLATION_ID
@@ -590,7 +591,7 @@ async def test_uninstall_then_reinstall_does_not_restore_former_owner_role(uses)
     # Production retirement purges console sessions even without a prior login.
     await apply_console_migrations(uses.world.db)
     authority = InstallationAuthority()
-    fence = installation_fence(uses.world.db, app_id="secrets", grants=authority)
+    fence = installation_fence(uses.world.db, app_id="secrets", grants=authority, reductions=NO_RESTORE_LEDGER)
     assert await has_role(uses.world.db, ALICE, OWNER_ROLE)
     authority.state = "uninstalled"
     await fence.refresh(TEAM)

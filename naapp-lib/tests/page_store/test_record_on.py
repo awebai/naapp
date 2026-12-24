@@ -6,6 +6,7 @@ import pytest
 from asyncpg.exceptions import LockNotAvailableError
 
 from aweb_naapp.page_store import StoreError
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.runtime.authorization import Grant
 from aweb_naapp.runtime.clock import seconds_to_ns
 from aweb_naapp.runtime.installation import InstallationFence, apply_installation_migrations
@@ -35,7 +36,7 @@ def request(operation):
 async def test_joined_record_and_query_roll_back_with_the_installation_fence(store, operation):
     await create(store)
     await apply_installation_migrations(store.db)
-    fence = InstallationFence(store.db, app_id=SCOPE.app_id, grants=AuthorityBeforeTransaction())
+    fence = InstallationFence(store.db, app_id=SCOPE.app_id, grants=AuthorityBeforeTransaction(), reductions=NO_RESTORE_LEDGER)
     grant = Grant(
         team_id=SCOPE.team_id,
         installation_id=SCOPE.installation_id,

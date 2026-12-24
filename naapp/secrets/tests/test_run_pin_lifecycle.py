@@ -249,6 +249,7 @@ async def test_failed_destruction_rolls_back_pin_disposal_with_the_value(uses):
 
 async def test_confirmed_uninstall_disposes_assignment_keys_in_its_retirement_transaction(uses):
     from aweb_naapp.console import apply_console_migrations
+    from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 
     from aweb_secrets.app import installation_fence
     from tests.test_reinstall import TeamServer, _grant
@@ -260,7 +261,7 @@ async def test_confirmed_uninstall_disposes_assignment_keys_in_its_retirement_tr
     authority = TeamServer()
     authority.grant = _grant(scope.installation_id, scope.generation, scope.team_id)
     authority.state = "uninstalled"
-    fence = installation_fence(db, app_id="secrets", grants=authority)
+    fence = installation_fence(db, app_id="secrets", grants=authority, reductions=NO_RESTORE_LEDGER)
     await fence.refresh(TEAM)
     assert await db.fetch_value("SELECT count(*) FROM {{tables.run_redaction_pins}}") == 0
     assert await db.fetch_value("SELECT count(*) FROM {{tables.sealed_versions}}") == 0

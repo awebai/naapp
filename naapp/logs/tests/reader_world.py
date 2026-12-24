@@ -238,7 +238,7 @@ async def world_fixture(
     ledger = await clone_database(reader_purge_template, suffix="logs_purge_ledger")
     await require_separate_database(db, ledger, ledger_name="purge ledger")
     installations = Installations()
-    fence = InstallationFence(db, app_id=APP_ID, grants=installations)
+    fence = InstallationFence(db, app_id=APP_ID, grants=installations, reductions=NO_RESTORE_LEDGER)
     signer = LogsSigner(logs_origin=LOGS, kid="logs-chain", signing_key=SigningKey.generate())
     registered = [True]
 

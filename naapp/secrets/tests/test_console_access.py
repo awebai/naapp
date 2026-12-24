@@ -625,7 +625,7 @@ async def test_only_a_current_owner_reads_the_view_on_the_human_origin(access):
         await sign_in(access.world, human, owner_scope(INSTALLATION_ID, TEAM, ALICE.principal_did))
         assert (await human.get("/access")).status_code == 200
         async with access.world.db.transaction() as tx:
-            await unassign(tx, ALICE, OWNER_ROLE)
+            await unassign(tx, ALICE, OWNER_ROLE, reductions=NO_RESTORE_LEDGER)
         refused = await human.get("/access")
         assert refused.status_code in (303, 401, 403)
         assert DB_AGENT.did_aw not in refused.text
@@ -639,7 +639,7 @@ async def test_an_owner_withdrawal_committed_under_the_snapshot_refuses_without_
 
         async def withdraw():
             async with db.transaction() as tx:
-                await unassign(tx, ALICE, OWNER_ROLE)
+                await unassign(tx, ALICE, OWNER_ROLE, reductions=NO_RESTORE_LEDGER)
                 holding.set()
                 await release.wait()
 
@@ -779,7 +779,7 @@ async def test_access_changed_while_loading_is_a_page_offering_a_fresh_load(acce
     async with clients(access) as (human, _):
         await sign_in(access.world, human, owner_scope(INSTALLATION_ID, TEAM, ALICE.principal_did))
         withdrawal, release = await owner_role_held_by(
-            db, lambda tx: unassign(tx, ALICE, OWNER_ROLE)
+            db, lambda tx: unassign(tx, ALICE, OWNER_ROLE, reductions=NO_RESTORE_LEDGER)
         )
         view = asyncio.create_task(human.get("/access"))
         try:

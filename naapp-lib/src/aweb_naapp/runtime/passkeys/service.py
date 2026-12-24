@@ -70,6 +70,9 @@ from aweb_naapp.roles import (
     lock_holding,
     refresh_holding_certificate,
 )
+from aweb_naapp.roles import (
+    register_reductions as register_role_reductions,
+)
 from aweb_naapp.runtime.approvals import (
     ActionPolicy,
     Approval,
@@ -438,6 +441,8 @@ class Passkeys:
         self._reductions = reductions
         self._schema = db.schema or "public"
         reductions.bind(MIGRATION_MODULE, db)
+        # revoke_holder ends a holding by removing its role assignment.
+        register_role_reductions(reductions, db)
         for kind, reduce, unconfirmed in (
             (APPROVER_RETIRED, _reduce_retired, _reduce_retired),
             (APPROVER_REPLACED, _reduce_retired, _keep),
@@ -799,7 +804,7 @@ class Passkeys:
         act_id, actor = await self._verified_act(tx, act, (HOLDER_REVOKE_ACT,))
         await self._refuse_used(tx, act_id)
         key = _holding_key(act)
-        if not await end_holding(tx, **key):
+        if not await end_holding(tx, **key, reductions=self._reductions):
             raise DesignationRefused("the role is not held")
         scope = holding_scope(**key)
         current = await self._current_subject_for_update(tx, scope)
@@ -2181,8 +2186,7 @@ class Passkeys:
         except (ValueError, KeyError, TypeError):
             raise PasskeyProofUnavailable() from None
         expected = {
-            field: row[field]
-            for field in ("app_id", "team_id", "installation_id", "generation")
+            field: row[field] for field in ("app_id", "team_id", "installation_id", "generation")
         }
         if (
             proof.metadata["evidence_ref"] != evidence_ref

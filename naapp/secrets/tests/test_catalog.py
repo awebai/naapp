@@ -6,6 +6,7 @@ import copy
 from dataclasses import replace
 
 import pytest
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.roles import assign, principal_key, unassign
 
 from aweb_secrets import records
@@ -92,7 +93,7 @@ async def test_role_members_see_only_their_granted_inventory(catalog, db):  # no
         await assign(tx, principal_key(BOB), ROLE)
     assert await catalog.list(grant=authority(), principal=BOB) == visible
     async with db.transaction() as tx:
-        await unassign(tx, principal_key(ALICE), ROLE)
+        await unassign(tx, principal_key(ALICE), ROLE, reductions=NO_RESTORE_LEDGER)
     assert await catalog.list(grant=authority(), principal=ALICE) == []
     assert await catalog.list(grant=authority(), principal=BOB) == visible
     async with db.transaction() as tx:

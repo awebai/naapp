@@ -89,7 +89,9 @@ async def test_real_role_members_get_metadata_and_revocation_is_immediate(
             assert body["state"] == "completed" and body["request_id"] is None
             assert [item["ref"] for item in body["result"]["secrets"]] == [SECRET["ref"]]
         async with runtime.db().transaction() as tx:
-            await unassign(tx, PrincipalKey(TEAM, alice.did_key), ROLE)
+            await unassign(
+                tx, PrincipalKey(TEAM, alice.did_key), ROLE, reductions=NO_RESTORE_LEDGER
+            )
         path = "/v1/secrets/" + SECRET["ref"]
         denied = await client.get(path, headers=headers(alice, path))
         assert denied.status_code == 404

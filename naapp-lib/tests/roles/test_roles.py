@@ -9,6 +9,7 @@ import asyncpg
 import pytest
 from pgdbm import AsyncDatabaseManager
 
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.roles import (
     PrincipalKey,
     TargetUnresolved,
@@ -168,9 +169,9 @@ async def test_a_resolved_assignment_cannot_be_removed_before_the_resolving_tran
         with pytest.raises(asyncpg.LockNotAvailableError):
             async with db.transaction() as removing:
                 await removing.execute("SET LOCAL lock_timeout = '100ms'")
-                await unassign(removing, principal_key(MEMBER), OWNER)
+                await unassign(removing, principal_key(MEMBER), OWNER, reductions=NO_RESTORE_LEDGER)
     async with db.transaction() as removing:
-        await unassign(removing, principal_key(MEMBER), OWNER)
+        await unassign(removing, principal_key(MEMBER), OWNER, reductions=NO_RESTORE_LEDGER)
     assert not await has_role(db, principal_key(MEMBER), OWNER)
 
 
@@ -248,9 +249,11 @@ async def test_a_held_role_cannot_be_unassigned_until_the_holder_commits(
     await _assign(db, MEMBER, OWNER)
     async with db.transaction() as holding:
         assert await hold_role(holding, principal_key(MEMBER), OWNER)
-        await _blocked(db, lambda tx: unassign(tx, principal_key(MEMBER), OWNER))
+        await _blocked(
+            db, lambda tx: unassign(tx, principal_key(MEMBER), OWNER, reductions=NO_RESTORE_LEDGER)
+        )
     async with db.transaction() as tx:
-        await unassign(tx, principal_key(MEMBER), OWNER)
+        await unassign(tx, principal_key(MEMBER), OWNER, reductions=NO_RESTORE_LEDGER)
     assert not await has_role(db, principal_key(MEMBER), OWNER)
 
 
@@ -266,7 +269,7 @@ async def test_a_held_role_cannot_be_purged_until_the_holder_commits(
 async def test_a_role_unassigned_before_the_hold_is_not_held(db: AsyncDatabaseManager) -> None:
     await _assign(db, MEMBER, OWNER)
     async with db.transaction() as tx:
-        await unassign(tx, principal_key(MEMBER), OWNER)
+        await unassign(tx, principal_key(MEMBER), OWNER, reductions=NO_RESTORE_LEDGER)
     async with db.transaction() as holding:
         assert not await hold_role(holding, principal_key(MEMBER), OWNER)
 
@@ -279,7 +282,7 @@ async def test_a_rolled_back_hold_releases_the_role(db: AsyncDatabaseManager) ->
             raise RuntimeError("the stage failed")
     async with db.transaction() as tx:
         await tx.execute("SET LOCAL lock_timeout = '100ms'")
-        await unassign(tx, principal_key(MEMBER), OWNER)
+        await unassign(tx, principal_key(MEMBER), OWNER, reductions=NO_RESTORE_LEDGER)
     assert not await has_role(db, principal_key(MEMBER), OWNER)
 
 
@@ -293,7 +296,7 @@ async def test_unassign_removes_only_that_role(db: AsyncDatabaseManager) -> None
     await _assign(db, MEMBER, OWNER)
     await _assign(db, MEMBER, "logs.reader")
     async with db.transaction() as tx:
-        await unassign(tx, principal_key(MEMBER), OWNER)
+        await unassign(tx, principal_key(MEMBER), OWNER, reductions=NO_RESTORE_LEDGER)
     assert await roles_of(db, principal_key(MEMBER)) == ["logs.reader"]
 
 

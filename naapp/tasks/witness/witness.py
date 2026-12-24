@@ -378,8 +378,8 @@ async def run(
         async with aclosing(
             RegistryClient(args.registry_url, transport=awid_transport)
         ) as registry_client:
-            standing.start(registry_client)
             try:
+                await standing.start(registry_client)
                 admit = {
                     "payload": {"standing": [issued]},
                     "cert_header": cert_header,

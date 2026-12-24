@@ -218,6 +218,9 @@ async def deployment(
         for index, entry in enumerate(template()["app_keys"])
     }
     server_db = coordination.server.db.get_manager("aweb")
+    # ``{"mail": False}`` runs it without mail; the rest are settings.
+    overrides = dict(getattr(request, "param", {}))
+    mail = overrides.pop("mail", True)
     settings = LogsSettings(
         _env_file=None,
         database_url=db.config.get_dsn(),
@@ -230,7 +233,7 @@ async def deployment(
         awid_service_token=SERVICE_TOKEN,
         app_key_files=key_files,
         **coordination.site.settings(),
-        **getattr(request, "param", {}),
+        **overrides,
     )
     with blocked_dns() as looked_up, SmtpServer(tmp_path / "smtp") as smtp:
         async with human_namespace(
@@ -239,7 +242,7 @@ async def deployment(
             # logs reads AWID with the namespace's authority, where production
             # checks it in DNS.
             clock = Clock()
-            email = email_settings(smtp, tmp_path)
+            email = email_settings(smtp, tmp_path) if mail else None
             service = create_app(
                 settings,
                 email=email,
@@ -313,15 +316,20 @@ async def human(deployment: Deployment, alias: str) -> HumanMember:
 
 
 def designation(
-    deployment: Deployment, reader: HumanMember, *, installation_id: str | None = None
+    deployment: Deployment,
+    reader: HumanMember,
+    *,
+    installation_id: str | None = None,
+    act: str = "human-role.designate",
 ) -> dict:
     """The body of the owner's act designating ``reader`` as a reader of the
-    installation, binding a new passkey the deployment keeps for its scope."""
+    installation (or, with ``act="human-credential.replace"``, replacing its
+    credential), binding a new passkey the deployment keeps for its scope."""
     installation_id = installation_id or deployment.installation_id
     device = SoftAuthenticator(CONSOLE)
     credential = device.bind(urlsplit(CONSOLE).hostname or "")
     signing, signature = deployment.owner.sign(
-        "human-role.designate",
+        act,
         {
             "app_id": TEST_APP_ID,
             "installation_id": installation_id,
@@ -442,6 +450,25 @@ async def test_an_owner_designated_reader_logs_in_with_its_bound_passkey_and_rea
     assert [e["event_type"] for e in events.json()["events"]] == ["role.designated"]
     assert verified.json()["intact"] is True
     assert deployment.looked_up == []
+
+
+@pytest.mark.parametrize("deployment", [{"mail": False}], indirect=True)
+async def test_without_mail_the_owner_designates_and_replaces_a_reader_who_reads(
+    deployment: Deployment,
+):
+    # A reader takes no notice contact, so none of its acts owes mail.
+    health = await deployment.agent.get("/live")
+    assert health.json()["labels"]["mail"] == "not_configured"
+    scope = await designated_reader(deployment)
+    session = await log_in(deployment, scope)
+    assert session.status_code == 200, session.text
+    assert (await deployment.console.get("/v1/events")).status_code == 200
+
+    reader = await human(deployment, "reader")
+    replaced = await deliver(
+        deployment, designation(deployment, reader, act="human-credential.replace")
+    )
+    assert replaced.status_code == 200, replaced.text
 
 
 async def test_the_agent_origin_serves_no_console_route_and_no_owner_act_delivery(

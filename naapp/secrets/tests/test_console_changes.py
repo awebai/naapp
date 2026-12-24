@@ -180,23 +180,44 @@ async def token_draft(w, human, headers):
 
 
 async def approve(w, human, headers, draft, contact="alice@acme.com"):
+    """The signed-in drafting owner approves their own draft in place."""
+    path = ROOT + "/" + draft["change_id"]
+    options = await human.post(path + "/approval-options", json={}, headers=headers)
+    assert options.status_code == 200
+    approved = await human.post(
+        path + "/approve",
+        json={"assertion": w.devices[contact].get(options.json())},
+        headers=headers,
+    )
+    assert approved.status_code == 200
+    return path
+
+
+async def approve_by_link(w, human, headers, draft, contact):
+    """Another owner approves a draft through the link mailed to them."""
     [(approval_id, token)] = [
         pair for pair in w.inbox.links[contact] if pair[0] == draft["approval_id"]
     ]
-    assert approval_id == draft["approval_id"]
     path = ROOT + "/" + draft["change_id"]
     options = await human.post(path + "/approval-options", json={"token": token}, headers=headers)
     assert options.status_code == 200
     approved = await human.post(
         path + "/approve",
-        json={
-            "token": token,
-            "assertion": w.devices[contact].get(options.json()),
-        },
+        json={"token": token, "assertion": w.devices[contact].get(options.json())},
         headers=headers,
     )
     assert approved.status_code == 200
     return path
+
+
+async def four_eyes(w) -> None:
+    """Drafts need another owner: the drafter's peers get mailed links."""
+    from aweb_secrets.change_policy import require_four_eyes
+
+    async with w.db.transaction() as tx:
+        await require_four_eyes(
+            tx, installation_id=INSTALLATION_ID, team_id=TEAM, directory=w.directory
+        )
 
 
 async def test_http_token_ingress_draft_fresh_passkey_and_confirmation_are_distinct(world):
@@ -281,7 +302,7 @@ async def test_console_draft_has_no_unsigned_scope_or_envelope_override(world):
     assert await w.db.fetch_value("SELECT count(*) FROM {{tables.change_sets}}") == 0
 
 
-async def test_other_owner_cannot_use_candidate_link_or_confirm_its_decision(world):
+async def test_other_owner_cannot_decide_in_place_or_confirm_its_decision(world):
     w = world
     scope = await enrol_owner(w, ALICE, "alice@acme.com")
     bob = await enrol_owner(w, BOB, "bob@acme.com")
@@ -289,11 +310,10 @@ async def test_other_owner_cannot_use_candidate_link_or_confirm_its_decision(wor
         headers = await sign_in(w, human, scope)
         drafted = await token_draft(w, human, headers)
         path = ROOT + "/" + drafted["change_id"]
-        [(approval_id, token)] = w.inbox.links["alice@acme.com"]
+        approval_id = drafted["approval_id"]
+        assert "alice@acme.com" not in w.inbox.links
         headers = await sign_in(w, human, bob, "bob@acme.com")
-        stolen = await human.post(
-            path + "/approval-options", json={"token": token}, headers=headers
-        )
+        stolen = await human.post(path + "/approval-options", json={}, headers=headers)
         assert stolen.status_code == 403
         assert (await w.approvals.get(approval_id)).state is ApprovalState.PENDING
         headers = await sign_in(w, human, scope)
@@ -315,14 +335,10 @@ async def test_login_assertion_cannot_replace_the_fresh_approve_assertion(world)
         headers = await sign_in(w, human, scope)
         drafted = await token_draft(w, human, headers)
         path = ROOT + "/" + drafted["change_id"]
-        [(_, token)] = w.inbox.links["alice@acme.com"]
         login_options = await human.post("/login/options", json={"scope": scope})
         refused = await human.post(
             path + "/approve",
-            json={
-                "token": token,
-                "assertion": w.devices["alice@acme.com"].get(login_options.json()),
-            },
+            json={"assertion": w.devices["alice@acme.com"].get(login_options.json())},
             headers=headers,
         )
         assert refused.status_code == 409
@@ -334,22 +350,17 @@ async def test_login_assertion_cannot_replace_the_fresh_approve_assertion(world)
 
 
 async def test_http_four_eyes_draft_uses_the_other_owners_fresh_passkey(world):
-    from aweb_secrets.change_policy import require_four_eyes
-
     w = world
     scope = await enrol_owner(w, ALICE, "alice@acme.com")
     bob = await enrol_owner(w, BOB, "bob@acme.com")
-    async with w.db.transaction() as tx:
-        await require_four_eyes(
-            tx, installation_id=INSTALLATION_ID, team_id=TEAM, directory=w.directory
-        )
+    await four_eyes(w)
     async with clients(w) as (human, _):
         headers = await sign_in(w, human, scope)
         drafted = await token_draft(w, human, headers)
         assert "alice@acme.com" not in w.inbox.links
         path = ROOT + "/" + drafted["change_id"]
         headers = await sign_in(w, human, bob, "bob@acme.com")
-        await approve(w, human, headers, drafted, "bob@acme.com")
+        await approve_by_link(w, human, headers, drafted, "bob@acme.com")
         result = await human.post(path + "/confirm", json={}, headers=headers)
         assert result.status_code == 200
         assert result.json()["revision"] == 2
@@ -566,10 +577,14 @@ async def test_personal_locator_resolves_only_the_current_candidates_frozen_chan
     w = world
     scope = await enrol_owner(w, ALICE, "alice@acme.com")
     bob = await enrol_owner(w, BOB, "bob@acme.com")
+    await four_eyes(w)
     async with clients(w) as (human, agent):
         headers = await sign_in(w, human, scope)
         drafted = await token_draft(w, human, headers)
-        [(_, token)] = w.inbox.links["alice@acme.com"]
+        [(_, token)] = w.inbox.links["bob@acme.com"]
+        refused = await human.post("/approvals/locate", json={"token": token}, headers=headers)
+        assert refused.status_code == 403 and token not in refused.text
+        headers = await sign_in(w, human, bob, "bob@acme.com")
         located = await human.post("/approvals/locate", json={"token": token}, headers=headers)
         assert located.status_code == 200
         assert located.json()["change"]["change_id"] == drafted["change_id"]
@@ -577,11 +592,7 @@ async def test_personal_locator_resolves_only_the_current_candidates_frozen_chan
         assert located.json()["can_confirm"] is False
         assert token not in located.text
         assert (await agent.post("/approvals/locate", json={"token": token})).status_code == 404
-        headers = await sign_in(w, human, bob, "bob@acme.com")
-        refused = await human.post("/approvals/locate", json={"token": token}, headers=headers)
-        assert refused.status_code == 403 and token not in refused.text
-        headers = await sign_in(w, human, scope)
-        path = await approve(w, human, headers, drafted)
+        path = await approve_by_link(w, human, headers, drafted, "bob@acme.com")
         approved = await human.get(path)
         assert approved.json()["approval_state"] == "approved"
         assert approved.json()["can_confirm"] is True
@@ -643,13 +654,15 @@ async def test_lost_session_after_commit_returns_only_an_applied_receipt_and_rea
 async def test_personal_locator_can_offer_only_its_signin_scope_before_authentication(world):
     w = world
     scope = await enrol_owner(w, ALICE, "alice@acme.com")
+    bob = await enrol_owner(w, BOB, "bob@acme.com")
+    await four_eyes(w)
     async with clients(w) as (human, agent):
         headers = await sign_in(w, human, scope)
         drafted = await token_draft(w, human, headers)
-        [(_, token)] = w.inbox.links["alice@acme.com"]
+        [(_, token)] = w.inbox.links["bob@acme.com"]
         await human.post("/logout", headers=headers)
         offered = await human.post("/approvals/sign-in", json={"token": token})
-        assert offered.status_code == 200 and offered.json() == {"scope": scope}
+        assert offered.status_code == 200 and offered.json() == {"scope": bob}
         assert token not in offered.text and drafted["change_id"] not in offered.text
         assert (await agent.post("/approvals/sign-in", json={"token": token})).status_code == 404
         refused = await human.post("/approvals/sign-in", json={"token": "unusable-locator"})

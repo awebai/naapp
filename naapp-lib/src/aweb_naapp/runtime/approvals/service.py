@@ -67,6 +67,7 @@ from aweb_naapp.runtime.approvals.model import (
     Purpose,
     Refusal,
     RequesterView,
+    SessionPresentation,
 )
 from aweb_naapp.runtime.approvals.request import DOMAIN_PREFIX, canonical_request
 from aweb_naapp.runtime.approvals.store import (
@@ -487,15 +488,28 @@ class Approvals:
         approval: Approval | None,
         link_token: str | None,
         *,
+        session: SessionPresentation | None = None,
         tx: TransactionManager | None = None,
-    ) -> tuple[Approval, Candidate, str]:
-        """Check the call arrives through the approval's own link, and find
+    ) -> tuple[Approval, Candidate, str | None]:
+        """Check the call arrives through exactly one presentation, and find
         the candidate it is for. A link is personal: it is for the candidate it
-        was sent to. Return the approval, the candidate and the link used."""
+        was sent to. A session presents only the requester's own candidate, so
+        it never stands in for a link sent to someone else. Return the
+        approval, the candidate and the link used, if any."""
         if approval is None:
             raise ApprovalRefused(Refusal.NOT_FOUND)
-        if link_token is None:
+        if (link_token is None) == (session is None):
             raise ApprovalRefused(Refusal.PRESENTATION_MISMATCH)
+        if session is not None:
+            own = approval.candidate(session.subject)
+            if (
+                own is None
+                or own.scope != session.scope
+                or not _is_requester(own, approval.requested_by)
+            ):
+                raise ApprovalRefused(Refusal.PRESENTATION_MISMATCH)
+            return approval, own, None
+        assert link_token is not None
         link = await self._usable_link(link_token, tx=tx)
         if (
             link.approval_id != approval.approval_id
@@ -593,11 +607,12 @@ class Approvals:
         assurance: Assurance,
         *,
         link_token: str | None = None,
+        session: SessionPresentation | None = None,
     ) -> Mapping[str, Any]:
         """Start one candidate's authenticator ceremony for one decision.
         Consumes nothing."""
         approval, candidate, _ = await self._presented(
-            await self._store.get(approval_id), link_token
+            await self._store.get(approval_id), link_token, session=session
         )
         self._check_pending(approval)
         return await self._challenge(approval, candidate, decision.purpose, assurance)
@@ -681,12 +696,13 @@ class Approvals:
         proof: Mapping[str, Any],
         *,
         link_token: str | None = None,
+        session: SessionPresentation | None = None,
         tx: TransactionManager | None = None,
         fence: ApprovalDecisionFence | None = None,
     ) -> Approval:
         """Record one candidate's verified decision; the first decision is the
         only one. A link presentation uses its link and revokes every other
-        candidate's.
+        candidate's; a session presentation uses none and revokes them all.
 
         An optional fence prepares the caller's complete authority after fresh
         assertion verification and before B2 locks, then checks it after the
@@ -696,7 +712,7 @@ class Approvals:
         the fresh assertion stays spent.
         """
         approval, candidate, link_id = await self._presented(
-            await self._store.get(approval_id), link_token, tx=tx
+            await self._store.get(approval_id), link_token, session=session, tx=tx
         )
         self._check_pending(approval)
         decided_by = await self._verified(approval, candidate, decision.purpose, assurance, proof)

@@ -30,7 +30,6 @@ from aweb_secrets import records
 from aweb_secrets.custody import CustodyUnavailable, SealContext, decode_value, encode_value
 from aweb_secrets.custody.opening import UseSecretOpener
 from aweb_secrets.destination import DestinationRecord
-from aweb_secrets.owners import owner_scope
 from tests.console_network import passkey_origin as passkey_origin
 from tests.harness import CertificateTokenEndpoint, oauth_certificate, running_upstream
 from tests.test_admission import BOB, POLICY_BODY, _install
@@ -38,8 +37,9 @@ from tests.test_broker_audit import envelopes
 from tests.test_broker_service import broker_for, submission
 from tests.test_change_records import ITEMS
 from tests.test_change_sets import ALICE, TEAM, enrol_owner
+from tests.test_change_sets import BOB as OWNER_BOB
 from tests.test_change_sets import world as _world
-from tests.test_console_changes import ROOT, TOKEN, application, clients, sign_in
+from tests.test_console_changes import ROOT, TOKEN, application, clients, four_eyes, sign_in
 from tests.test_console_ui import Elements
 from tests.test_console_ui_browser import browser as _browser
 
@@ -153,7 +153,9 @@ async def service(world, console_tls, console_listener, request):
         sock.close()
 
 
-async def enrolled_page(world, context, service):
+async def enrolled_page(world, context, service, *, scope=None, contact="alice@acme.com"):
+    """A signed-in console page with a virtual passkey: Alice, enrolled here,
+    unless the scope of an owner enrolled already is given."""
     page = await context.new_page()
     cdp = await context.new_cdp_session(page)
     await cdp.send("WebAuthn.enable")
@@ -173,8 +175,8 @@ async def enrolled_page(world, context, service):
     from tests.human_owner import install_virtual_credential
     from tests.test_change_sets import enrol_owner
 
-    contact = "alice@acme.com"
-    scope = await enrol_owner(world, ALICE, contact)
+    if scope is None:
+        scope = await enrol_owner(world, ALICE, contact)
     await install_virtual_credential(cdp, auth["authenticatorId"], world.devices[contact])
     await page.goto(service + "/login?" + urlencode({"scope": scope}))
     await page.get_by_role("button", name="Sign in with a passkey").click()
@@ -230,8 +232,9 @@ async def test_native_browser_draft_dispatch_and_replacement(
                 pytest.fail(f"native input leaked into {surface}")
 
     async def approve_latest(page):
-        _, locator = world.inbox.links["alice@acme.com"][-1]
-        await page.goto(service + "/approvals#token=" + quote(locator, safe=""))
+        # The drafting owner follows the saved draft to its review page and confirms there.
+        await page.locator("#native-status").get_by_role("link", name="Review this draft").click()
+        await wait_for_review(page, service + ROOT + "/*/review")
         button = page.get_by_role("button", name="Confirm with your passkey")
         await expect(button).to_be_enabled()
         await button.click()
@@ -264,7 +267,7 @@ async def test_native_browser_draft_dispatch_and_replacement(
         assert response.status == 201
         assert_value_free(value.values(), "the sealing response", await response.body())
         body = await response.json()
-        expected_fields = {"version", "created_at"}
+        expected_fields = {"change_id", "version", "created_at"}
         certificate = None
         if certificate_source == "generate":
             expected_fields.update({"certificate_pem", "certificate_sha256"})
@@ -557,9 +560,13 @@ async def test_customer_browser_token_draft_and_fresh_passkey_confirmation(
     resume_approved,
     tmp_path,
 ):
+    # The mailed-link journey for a confirming owner who is not the drafter:
+    # Alice drafts in her console; Bob confirms through the link mailed to him.
     w = world
-    async with await browser.new_context() as context:
-        page, cdp, authenticator = await enrolled_page(w, context, service)
+    async with await browser.new_context() as drafting:
+        page, _, _ = await enrolled_page(w, drafting, service)
+        bob = await enrol_owner(w, OWNER_BOB, "bob@acme.com")
+        await four_eyes(w)
         baseline_events = await w.db.fetch_value(
             "SELECT count(*) FROM {{tables.outbox_events}} WHERE kind='post-governance-hook'"
         )
@@ -567,7 +574,7 @@ async def test_customer_browser_token_draft_and_fresh_passkey_confirmation(
         await page.screenshot(path=tmp_path / "onepassword-token-entry-empty.png")
         # A fresh tab/context with only the cookie must re-authenticate, not submit.
         async with await browser.new_context() as fresh:
-            await fresh.add_cookies(await context.cookies())
+            await fresh.add_cookies(await drafting.cookies())
             other = await fresh.new_page()
             await other.goto(service + FORM)
             await expect(other.locator("#console-reauth")).to_be_visible()
@@ -589,7 +596,12 @@ async def test_customer_browser_token_draft_and_fresh_passkey_confirmation(
             await w.db.fetch_value("SELECT active_version FROM {{tables.onepassword_credentials}}")
             is None
         )
-        [(_, token)] = w.inbox.links["alice@acme.com"]
+        assert "alice@acme.com" not in w.inbox.links
+        [(_, token)] = w.inbox.links["bob@acme.com"]
+    async with await browser.new_context() as context:
+        page, cdp, authenticator = await enrolled_page(
+            w, context, service, scope=bob, contact="bob@acme.com"
+        )
         extra_context = None
         if session_mode == "new_tab":
             extra_context = await browser.new_context()
@@ -621,7 +633,7 @@ async def test_customer_browser_token_draft_and_fresh_passkey_confirmation(
                 )
         if session_mode == "stale_csrf":
             # A real second login replaces the cookie but retains the tab's old CSRF.
-            scope = owner_scope(INSTALLATION_ID, TEAM, ALICE.principal_did)
+            scope = bob
             await page.evaluate(
                 """async scope => {
                 const api = window.awebConsole;
@@ -673,7 +685,7 @@ async def test_customer_browser_token_draft_and_fresh_passkey_confirmation(
                     "WebAuthn.addCredential",
                     {"authenticatorId": second_auth["authenticatorId"], "credential": credential},
                 )
-            scope = owner_scope(INSTALLATION_ID, TEAM, ALICE.principal_did)
+            scope = bob
             await second.goto(service + "/login?" + urlencode({"scope": scope}))
             await second.get_by_role("button", name="Sign in with a passkey").click()
             await second.wait_for_url(service + "/")
@@ -805,13 +817,7 @@ async def test_runner_confirmation_renders_code_once_in_the_deciding_document(
         )
         assert drafted.status == 201
         draft = await drafted.json()
-        [token] = [
-            token
-            for approval, token in w.inbox.links["alice@acme.com"]
-            if approval == draft["approval_id"]
-        ]
-        await page.goto(service + "/approvals#token=" + quote(token))
-        await wait_for_review(page, service + ROOT + "/" + draft["change_id"] + "/review")
+        await page.goto(service + ROOT + "/" + draft["change_id"] + "/review")
         await expect(page.locator("#change-facts")).to_contain_text(runner_id)
         await expect(page.locator("#change-facts")).to_contain_text("Build runner")
         await page.get_by_role("button", name="Confirm with your passkey").click()
@@ -876,13 +882,7 @@ async def test_operation_retry_terms_are_disclosed_before_fresh_confirmation(
         )
         assert drafted.status == 201
         draft = await drafted.json()
-        [token] = [
-            token
-            for approval, token in w.inbox.links["alice@acme.com"]
-            if approval == draft["approval_id"]
-        ]
-        await page.goto(service + "/approvals#token=" + quote(token))
-        await wait_for_review(page, service + ROOT + "/" + draft["change_id"] + "/review")
+        await page.goto(service + ROOT + "/" + draft["change_id"] + "/review")
         facts = page.locator("#change-facts")
         if mode in {"absent", "manual"}:
             await expect(facts).to_contain_text(re.compile(r"manual settlement only", re.I))

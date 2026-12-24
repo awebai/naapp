@@ -184,7 +184,7 @@ def test_the_hosted_app_id_is_served_only_at_the_hosted_origin_or_loopback(tmp_p
     ("origin", "app_id"),
     [
         ("https://example-v2.aweb.test", HOSTED_ID),
-        ("https://EXAMPLE-V2.aweb.test:443/", HOSTED_ID),
+        ("https://example-v2.aweb.test/", HOSTED_ID),
         ("http://127.0.0.1:8770", HOSTED_ID),
         ("https://example.self.test", "self-example"),
     ],
@@ -202,7 +202,15 @@ def test_declared_hosted_origins_keep_the_app_id_and_selected_origin(
     assert json.loads(runtime.manifest_bytes)["app"] == {"id": app_id, "origin": origin.rstrip("/")}
 
 
-@pytest.mark.parametrize("origin", ["https://third.aweb.test", "https://example-v2.aweb.test:444"])
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "https://third.aweb.test",
+        "https://EXAMPLE-V2.aweb.test:443/",
+        "https://example-v2.aweb.test:444",
+        "http://example-v2.aweb.test",
+    ],
+)
 def test_the_hosted_id_is_refused_at_an_undeclared_origin(tmp_path: Path, origin: str) -> None:
     with pytest.raises(ValueError, match="app_id"):
         _runtime(
@@ -210,6 +218,25 @@ def test_the_hosted_id_is_refused_at_an_undeclared_origin(tmp_path: Path, origin
             _v2_template(),
             public_origin=origin,
             hosted_origins=frozenset({HOSTED_ORIGIN, "https://example-v2.aweb.test"}),
+        )
+
+
+def test_an_explicit_list_does_not_imply_the_template_origin(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="app_id"):
+        _runtime(
+            tmp_path,
+            _v2_template(),
+            hosted_origins=frozenset({"https://example-v2.aweb.test"}),
+        )
+
+
+def test_declared_hosted_origins_must_already_be_canonical(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="canonical HTTPS origins"):
+        _runtime(
+            tmp_path,
+            _v2_template(),
+            public_origin="https://example-v2.aweb.test",
+            hosted_origins=frozenset({"https://EXAMPLE-V2.aweb.test:443"}),
         )
 
 

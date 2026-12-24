@@ -352,10 +352,11 @@ declare, if the template commits a did:key or names an event type with an app
 prefix, if the filled manifest is invalid,
 or if it would serve the hosted app id outside the app's declared hosted origins
 and loopback (private-network addresses included). Apps with more than one
-hosted origin declare their exact HTTPS origins in source and pass the set as
-`NaappRuntime(hosted_origins=...)`. The runtime uses the template's `app.origin`
-when the argument is omitted. The list stays out of deployment settings and
-served manifests.
+hosted origin declare their canonical HTTPS origins in source and pass the set
+as `NaappRuntime(hosted_origins=...)`. The configured origin must match a
+declared spelling after trailing slashes are removed. The runtime uses the
+template's `app.origin` when the argument is omitted. The list stays out of
+deployment settings and served manifests.
 
 Operator rules:
 - **The app id is permanent.** Keep `<PREFIX>APP_ID` stable for the deployment's

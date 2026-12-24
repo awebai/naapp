@@ -53,7 +53,6 @@ from awid.identity_observation import (
     observe_identity_binding,
     observe_identity_kind,
 )
-from awid.log import canonical_server_origin
 from awid.registry import RegistryClient
 from awid.standing_clock import QualifiedClock, TimeInterval
 from awid.team_key_acts import TeamKeyPinStore
@@ -220,7 +219,7 @@ class NaappRuntime:
         standing_clock: Callable[[], TimeInterval | None] | None = None,
         team_key_pins: TeamKeyPinStore | None = None,
     ) -> None:
-        """``hosted_origins`` is the app source's set of HTTPS origins allowed
+        """``hosted_origins`` is the app source's set of canonical HTTPS origins allowed
         to serve its hosted id. When omitted, only the template's origin and
         loopback can serve it. The set is never part of the served manifest.
 
@@ -1138,11 +1137,13 @@ def _published_manifests(
     return served, variants
 
 
-def _canonical_hosted_origin(origin: str) -> str:
-    # The origin check excludes paths. The HTTPS URL parser validates and
-    # normalizes the raw authority, including the scheme's default port.
-    canonical_server_origin(origin)
-    return f"https://{canonical_url(origin).authority}"
+def _require_canonical_hosted_origin(origin: str) -> None:
+    try:
+        if origin == f"https://{canonical_url(origin).authority}":
+            return
+    except EgressRefused:
+        pass
+    raise ValueError("hosted_origins must contain canonical HTTPS origins")
 
 
 def _refuse_the_hosted_app_id_elsewhere(
@@ -1160,23 +1161,21 @@ def _refuse_the_hosted_app_id_elsewhere(
         raise ManifestError(
             "manifest_template_invalid", "a manifest template names the hosted app.origin"
         )
+    if hosted_origins is None:
+        hosted_origins = frozenset({hosted["origin"].rstrip("/")})
+    else:
+        for declared in hosted_origins:
+            _require_canonical_hosted_origin(declared)
+    # Match exactly the origin spelling that fill_manifest will publish.
     origin = settings.public_origin.rstrip("/")
-    if hosted_origins is None and origin == hosted["origin"].rstrip("/"):
+    if origin in hosted_origins or _only_this_host_reaches(urlsplit(origin).hostname or ""):
         return
-    if _only_this_host_reaches(urlsplit(origin).hostname or "") or settings.app_id != hosted.get("id"):
-        return
-    if hosted_origins is not None:
-        declared = {_canonical_hosted_origin(value) for value in hosted_origins}
-        try:
-            if _canonical_hosted_origin(origin) in declared:
-                return
-        except (ValueError, EgressRefused):
-            pass
-    prefix = settings.model_config.get("env_prefix", "")
-    raise ValueError(
-        f"{prefix}APP_ID is the hosted app id {hosted['id']!r} but {prefix}PUBLIC_ORIGIN is outside its "
-        "hosted origins; set the deployment's own app_id"
-    )
+    if settings.app_id == hosted.get("id"):
+        prefix = settings.model_config.get("env_prefix", "")
+        raise ValueError(
+            f"{prefix}APP_ID is the hosted app id {hosted['id']!r} but {prefix}PUBLIC_ORIGIN is outside its "
+            "hosted origins; set the deployment's own app_id"
+        )
 
 
 def _catalog_bytes(manifest: Manifest, variants: Mapping[int, bytes]) -> bytes:

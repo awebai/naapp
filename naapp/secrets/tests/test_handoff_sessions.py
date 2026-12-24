@@ -33,6 +33,7 @@ from aweb_naapp.roles import PrincipalKey, unassign
 from aweb_naapp.runtime.human_member import check_human_member
 from aweb_naapp.runtime.origins import split_origins
 from aweb_naapp.runtime.team_auth import AWIDTeamCache, authenticate_request
+from aweb_naapp.runtime.team_server import TeamServerDirectory
 from aweb_naapp_testing import REGISTRY_URL, SERVICE_TOKEN, Member, did_key
 from aweb_naapp_testing.human_members import human_namespace
 from aweb_naapp_testing.owner_acts import INSTALLATION_ID
@@ -264,6 +265,7 @@ async def journey(world, request, human_member_cache_seconds) -> AsyncIterator[J
                 world.db, client_identity=ClientIdentity(), limit=100, window=timedelta(minutes=1)
             ),
             standing_guard=no_standing_guard,
+            team_servers=TeamServerDirectory(team_cache=cache, transport=world.registry.transport),
             # A start by the holder's direct-child agent (handoff-wire 1a),
             # verified against this registry; off unless a test asks for it.
             requester_parent=(

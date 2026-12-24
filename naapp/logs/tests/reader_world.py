@@ -31,6 +31,7 @@ from aweb_naapp.runtime.human_member import HumanMemberProof, check_human_member
 from aweb_naapp.runtime.installation import InstallationFence, apply_installation_migrations
 from aweb_naapp.runtime.passkeys import Passkeys, RelyingParty
 from aweb_naapp.runtime.team_auth import AWIDTeamCache
+from aweb_naapp.runtime.team_server import TeamServerDirectory
 from aweb_naapp_testing import REGISTRY_URL, SERVICE_TOKEN, Member
 from aweb_naapp_testing.database_fixtures import (
     migrate_credential_audit,
@@ -320,6 +321,7 @@ async def world_fixture(
                     db, client_identity=ClientIdentity(), limit=12, window=timedelta(minutes=1)
                 ),
                 standing_guard=no_standing_guard,
+                team_servers=TeamServerDirectory(team_cache=state.members),
             )
             state.removals = ReaderRemovals(
                 directory,

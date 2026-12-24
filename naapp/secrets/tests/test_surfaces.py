@@ -27,6 +27,7 @@ from aweb_secrets.surfaces import (
 
 ORIGIN = "https://secrets.aweb.ai"
 CONSOLE = "https://console.secrets.test"
+REGISTRY = "https://registry.example.test"
 
 
 def test_landing_has_shared_chrome_steps_and_working_document_links() -> None:
@@ -117,6 +118,7 @@ def _runtime(tmp_path: Path) -> NaappRuntime:
         public_origin=ORIGIN,
         console_origin=CONSOLE,
         app_key_files=keys,
+        awid_registry_url=REGISTRY,
     )
     return NaappRuntime(
         settings,

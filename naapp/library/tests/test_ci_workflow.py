@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 import tomllib
 from pathlib import Path
 
@@ -201,6 +202,20 @@ def test_the_e2e_stack_runs_the_awid_the_projects_pin() -> None:
     vector_pin = _ROOT / "naapp-lib" / "tests" / "vectors" / "aweb-vector-pin.json"
     release_rev = json.loads(vector_pin.read_text(encoding="utf-8"))["rev"]
     assert build["context"] == f"https://github.com/awebai/aweb.git#{release_rev}"
+
+
+def test_the_e2e_stack_runs_the_server_of_the_pinned_aweb_release() -> None:
+    """The lane's server builds from the commit the pinned aweb client release
+    was built from, so the journeys' client and server are one release."""
+    commit = subprocess.check_output(
+        [str(_ROOT / "scripts" / "install-aweb.sh"), "--commit"], text=True
+    ).strip()
+    server = yaml.safe_load(BASE_COMPOSE.read_text(encoding="utf-8"))["services"]["aweb"]
+    assert "image" not in server
+    assert server["build"] == {
+        "context": f"https://github.com/awebai/aweb.git#{commit}",
+        "dockerfile": "server/Dockerfile",
+    }
 
 
 def test_ci_also_covers_naapp_lib() -> None:

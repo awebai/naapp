@@ -4,9 +4,11 @@
 	aatk-predicate-inventory aatk-spec-check aatk-validate-preplan aatk-validate-release
 
 API_PORT ?= 8765
-# A local .env configures the dev server only when it exists; Library itself reads
-# no .env file.
-LOCAL_ENV_FILE := $(if $(wildcard .env),--env-file .env)
+# The dev server reads a local .env when one exists, and otherwise the
+# committed .env.example, so `make run` works in a fresh clone. A variable
+# already in the environment wins over either file. Library itself reads no
+# .env file.
+LOCAL_ENV_FILE := --env-file $(if $(wildcard .env),.env,.env.example)
 export NAAPP_E2E_PROJECT ?= library-e2e
 PROD_CONFIG ?= ops/render-production.json
 RENDER_ENV_FILE ?= $(HOME)/.aweb-render/env

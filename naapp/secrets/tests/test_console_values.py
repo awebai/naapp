@@ -185,7 +185,7 @@ async def test_owner_role_revoked_during_lookup_cannot_enter_a_token(world):
         try:
             await asyncio.wait_for(ready.wait(), 5)
             async with w.db.transaction() as tx:
-                await unassign(tx, ALICE, OWNER_ROLE)
+                await unassign(tx, ALICE, OWNER_ROLE, reductions=NO_RESTORE_LEDGER)
             resume.set()
             response = await asyncio.wait_for(task, 5)
             assert response.status_code == 403
@@ -315,7 +315,7 @@ async def test_owner_role_revocation_waits_for_the_real_ingress_transaction(worl
         async def revoke():
             async with w.db.transaction() as tx:
                 started.set_result(await tx.fetch_value("SELECT pg_backend_pid()"))
-                await unassign(tx, ALICE, OWNER_ROLE)
+                await unassign(tx, ALICE, OWNER_ROLE, reductions=NO_RESTORE_LEDGER)
 
         try:
             async with w.db.transaction() as gate:

@@ -4,6 +4,7 @@ from dataclasses import replace
 
 import asyncpg
 import pytest
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.roles import PrincipalKey, apply_roles_migrations, assign, roles_of, unassign
 from aweb_naapp.runtime.installation import AdmittedInstallation
 
@@ -204,7 +205,7 @@ async def test_repeatable_snapshot_survives_narrowing_and_refresh_reads_new_memb
         )
         async with store.transaction() as narrowed:
             await records.revoke_grant(narrowed, INSTALLATION, direct.grant_id)
-            await unassign(narrowed, PRINCIPAL, ROLE)
+            await unassign(narrowed, PRINCIPAL, ROLE, reductions=NO_RESTORE_LEDGER)
         assert (
             await access_reads.confirmed_access(
                 snapshot, INSTALL, principal_did=DID_AW, roles=await selected(snapshot)

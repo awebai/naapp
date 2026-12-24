@@ -666,8 +666,8 @@ def aweb_answer(machine: str, cwd: str, *args: str) -> dict:
 
 def found_with_aweb(lane: ComposeLane, *finish_flags: str) -> dict:
     """A founder, with the released aweb, creates the organisation of their
-    own domain on the lane's registry, built from the commit that release was
-    built from; ``finish_flags`` join the create command prepare shows. Returns
+    own domain on the lane's registry, with the lane's server built from the
+    commit that release was built from; ``finish_flags`` join the create command prepare shows. Returns
     the founder's machine, working folder, protected home and create's answer."""
     released = os.environ.get("NAAPP_AWEB_BINARY")
     assert released, "set NAAPP_AWEB_BINARY to the pinned Linux aweb release"

@@ -448,7 +448,12 @@ async def test_signed_session_refuses_replay_and_never_becomes_a_cookie(journey)
 async def test_real_role_revocation_is_final(journey):
     key, issued = await journey.open()
     async with journey.world.db.transaction() as tx:
-        await unassign(tx, PrincipalKey(TEAM, journey.scope.principal), OWNER_ROLE)
+        await unassign(
+            tx,
+            PrincipalKey(TEAM, journey.scope.principal),
+            OWNER_ROLE,
+            reductions=NO_RESTORE_LEDGER,
+        )
     refused = await journey.request(key, issued)
     assert (refused.status_code, refused.json()["detail"]) == (403, "role_not_held")
 

@@ -14,10 +14,9 @@ import base64
 import hashlib
 import json
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Any
 
-from awid.attestation_records import ATTESTATION_HEADER, encode_attestation_header
 from awid.did import did_key_from_signing_key
 from awid.signing import canonical_json_bytes, sign_message
 
@@ -35,7 +34,6 @@ __all__ = [
     "Member",
     "RecordingTransport",
     "Registry",
-    "attested",
     "awid_registry",
     "did_key",
     "envelope_headers",
@@ -123,31 +121,6 @@ class Member:
             signed_payload=canonical,
             cert=cert if cert is not None else self.certificate(),
         )
-
-
-def attested(
-    member: Member, headers: dict[str, str], *, issuer: SigningKey, custodian_id: str, channel: str
-) -> dict[str, str]:
-    """``headers`` plus a principal attestation by ``issuer``, bound to their signed payload."""
-    raw = headers["X-AWEB-Signed-Payload"]
-    signed_payload = base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4))
-    now = datetime.now(UTC).replace(microsecond=0)
-    payload = {
-        "v": 1,
-        "type": "aweb.principal-attestation",
-        "team_id": member.team_id,
-        "certificate_id": member.certificate_id,
-        "member_did_key": member.did_key,
-        "custody": "custodial",
-        "custodian_id": custodian_id,
-        "issuer_did_key": did_key(issuer),
-        "channel": channel,
-        "session_id": "session-1",
-        "iat": utc_timestamp(now),
-        "exp": utc_timestamp(now + timedelta(seconds=120)),
-        "request_binding": hashlib.sha256(signed_payload).hexdigest(),
-    }
-    return {**headers, ATTESTATION_HEADER: encode_attestation_header(bytes(issuer), payload)}
 
 
 def envelope_headers(

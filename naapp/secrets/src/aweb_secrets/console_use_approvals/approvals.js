@@ -34,7 +34,7 @@
     for (const [label, value] of [
       ["Secret", v.secret_ref], ["Kind", v.secret_kind], ["Version", v.secret_version],
       ["Backend", v.secret_backend], ["Requested by", v.requester_alias],
-      ["Agent", v.requester_did], ["Request", v.request_id], ["Grant", v.grant_id],
+      ["Member", v.requester_did], ["Request", v.request_id], ["Grant", v.grant_id],
       ["Policy", v.policy_digest], ["Requested at", v.issued_at], ["Expires", v.expires_at],
     ]) fact(facts, label, value);
     const action = panel.querySelector("#request-action");
@@ -147,12 +147,12 @@
         panel.dataset.state = result.state;
         panel.dataset.approvalId = result.approval_id;
         status.textContent = result.state === "approved"
-          ? "Approved. The agent can resubmit this request to continue."
+          ? "Approved. The requester can resubmit this request to continue."
           : "Rejected. This request cannot use the credential.";
         buttons.forEach(button => { button.hidden = true; });
       } catch {
         // A lost response can follow a committed decision. Never replay it.
-        status.textContent = "The decision could not be confirmed. Check the request status with the requesting agent before trying again.";
+        status.textContent = "The decision could not be confirmed. Check the request status with the requester before trying again.";
         if (needsLogin()) offerLogin();
       } finally { busy = false; }
     });

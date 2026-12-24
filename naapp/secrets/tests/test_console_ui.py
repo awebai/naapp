@@ -104,7 +104,7 @@ async def test_home_requires_a_current_passkey_session_and_links_to_owner_pages(
         assert {"/secrets/new", "/grants/new", "/approvals", "/activity"} <= links
         assert (await browser.get("/login")).headers["location"] == "/"
         async with world.db.transaction() as tx:
-            await unassign(tx, ALICE, OWNER_ROLE)
+            await unassign(tx, ALICE, OWNER_ROLE, reductions=NO_RESTORE_LEDGER)
         assert (await browser.get("/")).status_code == 303
 
 

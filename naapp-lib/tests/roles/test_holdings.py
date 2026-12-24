@@ -13,6 +13,7 @@ from collections.abc import AsyncIterator
 import pytest
 from pgdbm import AsyncDatabaseManager
 
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.roles import (
     HoldingRecord,
     PrincipalKey,
@@ -55,7 +56,7 @@ async def _begin(db: AsyncDatabaseManager, certificate: bytes | None = CERTIFICA
 
 async def _end(db: AsyncDatabaseManager) -> bool:
     async with db.transaction() as tx:
-        return await end_holding(tx, **KEY)
+        return await end_holding(tx, **KEY, reductions=NO_RESTORE_LEDGER)
 
 
 async def test_a_begun_holding_reads_with_its_scope_certificate_and_version(
@@ -102,7 +103,7 @@ async def test_ending_and_holding_again_in_one_transaction_changes_the_version(
 ) -> None:
     first = await _begin(db)
     async with db.transaction() as tx:
-        assert await end_holding(tx, **KEY)
+        assert await end_holding(tx, **KEY, reductions=NO_RESTORE_LEDGER)
         second = await begin_holding(tx, **KEY, certificate=RENEWED)
     assert first is not None and second is not None
     assert second.held_since != first.held_since
@@ -150,7 +151,7 @@ async def test_a_held_holding_blocks_its_writers_until_the_holder_commits(
     async def writer() -> bool:
         async with db.transaction() as tx:
             started.set_result(await tx.fetch_value("SELECT pg_backend_pid()"))
-            return await end_holding(tx, **KEY)
+            return await end_holding(tx, **KEY, reductions=NO_RESTORE_LEDGER)
 
     ending = None
     try:
@@ -298,7 +299,7 @@ async def test_a_scope_names_its_record_while_held_and_after_it_ends(
     await _begin(db)
     async with db.transaction() as tx:
         assert await holding_record_of_scope(tx, scope) == held
-        assert await end_holding(tx, **KEY)
+        assert await end_holding(tx, **KEY, reductions=NO_RESTORE_LEDGER)
         ending = await tx.fetch_value("SELECT txid_current()")
         ended = HoldingRecord(**KEY, b3_scope=scope, ended_in=ending)
         assert await holding_record_of_scope(tx, scope) == ended

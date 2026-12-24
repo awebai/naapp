@@ -21,6 +21,8 @@ unconfirmed reducer:
 
 - **Pure reductions** (a grant revoked, a change set withdrawn, a never-sent
   dispatch closed) replace nothing: unconfirmed, the act is completed.
+- **A removed approver record** is named by its never-reused ``approver_id``;
+  unconfirmed, the removal is completed.
 - **A closing that claims an effect** (a change set applied): unconfirmed,
   nothing changes.
 """
@@ -34,7 +36,7 @@ from typing import Any
 from uuid import UUID
 
 from aweb_naapp.dispatch import TRANSITIONS, State, Transition
-from aweb_naapp.restore_ledger import RestoreLedger
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER, Reductions, RestoreLedger
 from pgdbm import AsyncDatabaseManager
 from pgdbm.core import TransactionManager
 
@@ -42,6 +44,7 @@ GRANT_REVOKED = "secrets-grant-revoked"
 CHANGE_SET_CLOSED = "secrets-change-set-closed"
 CHANGE_SET_APPLIED = "secrets-change-set-applied"
 DISPATCH_CLOSED = "secrets-dispatch-closed"
+APPROVER_REMOVED = "secrets-approver-removed"
 
 # The states a change set is withdrawn into, and a never-sent dispatch closes into.
 CHANGE_SET_CLOSINGS = frozenset({"cancelled", "expired"})
@@ -88,6 +91,7 @@ class Tombstones:
             (GRANT_REVOKED, _revoke_grant),
             (CHANGE_SET_CLOSED, _close_change_set),
             (DISPATCH_CLOSED, _close_dispatch),
+            (APPROVER_REMOVED, _remove_approver),
         ):
             restore.reducer(kind, reduce, unconfirmed=reduce)
         # Unconfirmed, the confirm may never have committed: the set stays
@@ -163,6 +167,17 @@ class Tombstones:
             {"state": moved.to_state.value, "from_state": moved.from_state.value},
         )
 
+    async def approver_removed(self, tx: TransactionManager, approver_id: UUID) -> None:
+        """An approver record deleted in ``tx``, named by its own id."""
+        await self._defer(tx, APPROVER_REMOVED, {"approver_id": str(approver_id)}, {})
+
+    def records_to(self, reductions: Reductions) -> bool:
+        """Whether ``reductions`` records to this ledger: both record nothing,
+        or both record to the same restore ledger."""
+        if self._restore is None:
+            return reductions is NO_RESTORE_LEDGER
+        return isinstance(reductions, Reductions) and reductions.restore is self._restore
+
     async def _defer(
         self,
         tx: TransactionManager,
@@ -220,4 +235,12 @@ async def _close_dispatch(
         UUID(key["dispatch_id"]),
         record["state"],
         sorted(restorable(record["from_state"])),
+    )
+
+
+async def _remove_approver(
+    tx: TransactionManager, key: Mapping[str, Any], record: Mapping[str, Any]
+) -> None:
+    await tx.execute(
+        "DELETE FROM {{tables.approvers}} WHERE approver_id = $1", UUID(key["approver_id"])
     )

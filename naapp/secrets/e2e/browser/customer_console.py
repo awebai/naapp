@@ -84,21 +84,28 @@ def enter_native_value(page, origin, path, ref, value):
     response = staging.value
     if response.status != 201:
         raise RuntimeError(f"native_value_{response.status}")
+    # The receipt: the sealed version, when, and the draft the owner reviews.
     receipt = response.json()
-    if set(receipt) != {"version", "created_at"} or receipt["version"] != 1:
+    if (
+        set(receipt) != {"change_id", "version", "created_at"}
+        or receipt["version"] != 1
+        or not isinstance(receipt["change_id"], str)
+        or not re.fullmatch(r"chg_[0-9a-f]{32}", receipt["change_id"])
+    ):
         raise RuntimeError("native_receipt_invalid")
     expect(page.locator("#native-status")).to_contain_text("Version 1 sealed")
     expect(field).to_have_value("")
     state = page.evaluate("() => JSON.stringify({...sessionStorage, ...localStorage})")
     if any(value in evidence for evidence in (response.text(), page.content(), state)):
         raise RuntimeError("native_value_retained")
-    return {"secret_id": secret_id}
+    return {"secret_id": secret_id, "change_id": receipt["change_id"]}
 
 
 def approve_change(page, origin, link, root, change_id):
     page.goto(link)
-    # Native value entry returns the version and timestamp. The emailed link
-    # locates its pending change, which the console shows at this review URL.
+    # The emailed link locates its pending change, which the console shows
+    # at this review URL: the draft a native value's receipt named, when the
+    # caller gives it.
     change = re.escape(change_id) if change_id else r"chg_[a-f0-9]+"
     page.wait_for_url(re.compile(re.escape(origin + root) + "/" + change + r"/review$"))
     page.get_by_role("button", name="Confirm with your passkey", exact=True).click()

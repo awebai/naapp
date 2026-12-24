@@ -29,7 +29,7 @@ The API defaults to `http://127.0.0.1:8765`.
 
 ## Configuration
 
-Folio reads its configuration from the environment only, never from a `.env` file; `make run` and `make api-serve` pass a local `.env` to the dev server when one exists. All runtime env vars use the `FOLIO_` prefix; they are the shared naapp settings (`aweb_naapp.runtime.settings`) plus Folio's own:
+Folio reads its configuration from the environment only, never from a `.env` file; `make run` and `make api-serve` pass the dev server a local `.env` when one exists and the committed `.env.example` otherwise, so they work in a fresh clone; a variable already in the environment wins over either file. All runtime env vars use the `FOLIO_` prefix; they are the shared naapp settings (`aweb_naapp.runtime.settings`) plus Folio's own:
 
 - `FOLIO_DATABASE_URL` — PostgreSQL connection string.
 - `FOLIO_AWID_REGISTRY_URL` — the AWID registry the teams are registered at. Required, with no default: Folio refuses to start without it. The hosted Folio sets `https://api.awid.ai`.

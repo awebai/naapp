@@ -24,16 +24,25 @@ from __future__ import annotations
 
 import hashlib
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
+from functools import partial
 from pathlib import Path
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from pgdbm import AsyncDatabaseManager, AsyncMigrationManager
 from pgdbm.core import TransactionManager
 
+if TYPE_CHECKING:
+    from aweb_naapp.restore_ledger import Reductions
+
 MIGRATIONS_PATH = Path(__file__).resolve().parent / "migrations"
 MIGRATIONS_MODULE = "aweb_naapp_roles"
+# A removed assignment, named by its never-reused ``assignment_id``: a restore
+# from before the removal deletes it again. Unconfirmed, the removal is
+# completed: it only takes authority away.
+ASSIGNMENT_REMOVED = "roles-assignment-removed"
 
 MAX_ROLE_NAME_LENGTH = 128
 _ROLE_NAME = re.compile(r"[a-z0-9][a-z0-9_-]*(?:\.[a-z0-9][a-z0-9_-]*)+")
@@ -114,6 +123,48 @@ async def apply_roles_migrations(db: AsyncDatabaseManager) -> None:
     ).apply_pending_migrations()
 
 
+def register_reductions(reductions: Reductions, db: AsyncDatabaseManager) -> None:
+    """Make ``reductions`` reduce this database's removed assignments. An app
+    whose transactions remove assignments (:func:`unassign`,
+    :func:`end_holding`) registers before its first start's reapply."""
+    reductions.bind(MIGRATIONS_MODULE, db)
+    reduce = partial(_reduce_removed, reductions)
+    reductions.register(ASSIGNMENT_REMOVED, reduce, unconfirmed=reduce)
+
+
+# A removal returns the removed row's id and the schema its table is in, the
+# one the reducer renders: these functions take a transaction, not a manager.
+_REMOVED = """
+        RETURNING assignment_id, (
+            SELECT n.nspname FROM pg_catalog.pg_class c
+            JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+            WHERE c.oid = tableoid
+        ) AS schema
+"""
+
+
+async def _removed(reductions: Reductions, tx: TransactionManager, row: Any) -> None:
+    await reductions.defer(
+        tx,
+        ASSIGNMENT_REMOVED,
+        {"assignment_id": str(row["assignment_id"]), "schema": row["schema"]},
+        {},
+    )
+
+
+async def _reduce_removed(
+    reductions: Reductions,
+    tx: TransactionManager,
+    key: Mapping[str, Any],
+    record: Mapping[str, Any],
+) -> None:
+    db = reductions.manager(MIGRATIONS_MODULE, key["schema"])
+    await tx.connection.execute(
+        db.prepare_query("DELETE FROM {{tables.role_assignments}} WHERE assignment_id = $1"),
+        key["assignment_id"],
+    )
+
+
 async def assign(tx: TransactionManager, principal: PrincipalKey, role: str) -> None:
     """Give ``principal`` the role in the caller's transaction; assigning twice is one assignment."""
     _require_role_name(role)
@@ -129,18 +180,25 @@ async def assign(tx: TransactionManager, principal: PrincipalKey, role: str) -> 
     )
 
 
-async def unassign(tx: TransactionManager, principal: PrincipalKey, role: str) -> None:
-    """Take the role from ``principal`` in the caller's transaction."""
+async def unassign(
+    tx: TransactionManager, principal: PrincipalKey, role: str, *, reductions: Reductions
+) -> None:
+    """Take the role from ``principal`` in the caller's transaction, a
+    transaction of ``reductions`` (NO_RESTORE_LEDGER for an app that keeps no
+    restore ledger), which records the removal."""
     _require_role_name(role)
-    await tx.execute(
+    removed = await tx.fetch_one(
         """
         DELETE FROM {{tables.role_assignments}}
         WHERE team_id = $1 AND principal_did = $2 AND role = $3
-        """,
+        """
+        + _REMOVED,
         principal.team_id,
         principal.principal_did,
         role,
     )
+    if removed is not None:
+        await _removed(reductions, tx, removed)
 
 
 @dataclass(frozen=True)
@@ -342,10 +400,19 @@ async def begin_holding(
 
 
 async def end_holding(
-    tx: TransactionManager, *, installation_id: str, team_id: str, role: str, principal: str
+    tx: TransactionManager,
+    *,
+    installation_id: str,
+    team_id: str,
+    role: str,
+    principal: str,
+    reductions: Reductions,
 ) -> bool:
     """End the holding, keeping its record as history. False, writing
-    nothing, when nothing is held."""
+    nothing, when nothing is held. ``tx`` is a transaction of ``reductions``,
+    which records the assignment's removal: a holding is its assignment and its
+    record together, so a record whose assignment is gone is not held, whatever
+    its ``ended_in``."""
     if (
         await lock_holding(
             tx, installation_id=installation_id, team_id=team_id, role=role, principal=principal
@@ -353,18 +420,19 @@ async def end_holding(
         is None
     ):
         return False
-    ended = await tx.fetch_value(
+    ended = await tx.fetch_one(
         """
         DELETE FROM {{tables.role_assignments}}
         WHERE team_id = $1 AND principal_did = $2 AND role = $3
-        RETURNING 1
-        """,
+        """
+        + _REMOVED,
         team_id,
         principal,
         role,
     )
     if ended is None:
         return False
+    await _removed(reductions, tx, ended)
     await tx.execute(
         "UPDATE {{tables.role_holdings}} SET ended_in = txid_current() WHERE b3_scope = $1",
         holding_scope(installation_id, team_id, role, principal),

@@ -32,7 +32,7 @@ class Echo(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls.port = _free_port()
-        cls.output = tempfile.TemporaryFile()
+        cls.output = cls.enterClassContext(tempfile.TemporaryFile())
         cls.process = subprocess.Popen(
             [sys.executable, "-I", str(ECHO)],
             env={"PORT": str(cls.port), "PATH": os.environ.get("PATH", "")},
@@ -53,7 +53,6 @@ class Echo(unittest.TestCase):
     def tearDownClass(cls) -> None:
         cls.process.terminate()
         cls.process.wait(timeout=10)
-        cls.output.close()
 
     def request(self, method, path, *, headers=None, body=None):
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
@@ -68,7 +67,9 @@ class Echo(unittest.TestCase):
         self.output.seek(0)
         return self.output.read()
 
-    def test_it_answers_the_method_the_path_and_a_digest_of_each_credential(self) -> None:
+    def test_it_answers_the_method_the_path_and_a_digest_of_each_credential(
+        self,
+    ) -> None:
         status, raw = self.request(
             "POST",
             "/customer/charge?amount=10",

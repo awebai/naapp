@@ -113,6 +113,41 @@ def approve_use(page, link):
     expect(page.locator("#use-approval")).to_have_attribute("data-state", "approved")
 
 
+class OwnerSteps:
+    """Every action the owner takes on the one page, counted, as the package's
+    browser test counts them (tests/test_one_page_credential_browser.py)."""
+
+    def __init__(self, page):
+        self.page, self.count = page, 0
+
+    def fill(self, label, value):
+        self.count += 1
+        self.page.get_by_label(label, exact=True).filter(visible=True).fill(value)
+
+    def click(self, name):
+        self.count += 1
+        self.page.get_by_role("button", name=name).click()
+
+
+def add_credential(page, origin, ref, value, destination):
+    """The owner adds a typed credential for the whole team on the one page and
+    confirms it there with the passkey: the five counted steps. Everything else
+    is the page's default (bearer, standard, GET, the whole team, no extra
+    approval)."""
+    page.goto(origin + "/credentials/new")
+    steps = OwnerSteps(page)
+    steps.fill("Secret name", ref)
+    steps.fill("Value", value)
+    steps.fill("Hosts and paths, one per line", destination)
+    steps.click("Review this change")
+    expect(page.locator("#credential-review")).to_be_visible()
+    steps.click("Confirm with your passkey")
+    expect(page.locator("#form-status")).to_have_attribute("data-state", "applied", timeout=60000)
+    if page.url != origin + "/credentials/new":
+        raise RuntimeError("credential_confirmed_off_page")
+    return {"state": "applied", "steps": steps.count}
+
+
 def read_audit(page, origin, expected):
     deadline = time.monotonic() + 60
     while True:
@@ -155,7 +190,11 @@ def customer_console(args, browser, authenticator):
             signin(page, origin, command["scope"])
         elif action in {"post", "enter-native"}:
             page.goto(origin + "/")
-        if action == "enter-native":
+        if action == "add-credential":
+            result = add_credential(
+                page, origin, command["ref"], command["value"], command["destination"]
+            )
+        elif action == "enter-native":
             result = enter_native_value(
                 page, origin, command["path"], command["ref"], command["value"]
             )

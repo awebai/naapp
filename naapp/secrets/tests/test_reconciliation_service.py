@@ -5,6 +5,7 @@ from datetime import timedelta
 
 import pytest
 from aweb_naapp.dispatch import State
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.roles import unassign
 from aweb_naapp.runtime.approvals import (
     ApprovalRefused,
@@ -185,7 +186,7 @@ async def test_owner_revocation_prevents_postcommit_token_presentation(uses):
     _, original, service, console, session = await service_world(uses)
     pending = await mint(uses, service, console, session, original.original.reconcile_ref)
     async with uses.world.db.transaction() as tx:
-        await unassign(tx, ALICE, OWNER_ROLE)
+        await unassign(tx, ALICE, OWNER_ROLE, reductions=NO_RESTORE_LEDGER)
     with pytest.raises(HTTPException) as refused:
         async with uses.world.db.transaction() as tx:
             await service.present(

@@ -8,6 +8,7 @@ from copy import deepcopy
 
 import pytest
 from aweb_naapp.console import CONSOLE_HEADERS
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.roles import unassign
 from aweb_naapp_testing.owner_acts import INSTALLATION_ID
 from playwright.async_api import expect
@@ -171,7 +172,7 @@ async def test_grant_page_and_draft_require_the_current_owner_session(world, sec
         assert (await agent.post(DRAFT, json=configuration(secret))).status_code == 404
         assert (await human.post(DRAFT, json=configuration(secret))).status_code == 403
         async with world.db.transaction() as tx:
-            await unassign(tx, ALICE, OWNER_ROLE)
+            await unassign(tx, ALICE, OWNER_ROLE, reductions=NO_RESTORE_LEDGER)
         assert (await human.get(PAGE)).status_code == 303
         assert (
             await human.post(DRAFT, json=configuration(secret), headers=headers)

@@ -414,7 +414,12 @@ async def test_native_value_post_rechecks_the_owner_holding_after_lookup(root, m
         # holding before the native value transaction checks it again.
         await asyncio.wait_for(observed.wait(), 10)
         async with db.transaction() as tx:
-            await unassign(tx, PrincipalKey(member.team_id, owner.body["principal"]), OWNER_ROLE)
+            await unassign(
+                tx,
+                PrincipalKey(member.team_id, owner.body["principal"]),
+                OWNER_ROLE,
+                reductions=NO_RESTORE_LEDGER,
+            )
         resume.set()
         refused = await asyncio.wait_for(posting, 10)
     finally:
@@ -442,7 +447,10 @@ async def test_the_production_console_serves_the_access_view_only_to_its_current
     assert (await client.get(human + "/console-access/access.js")).status_code == 200
     async with service.runtime.db().transaction() as tx:
         await unassign(
-            tx, PrincipalKey(team_id=member.team_id, principal_did=body["principal"]), OWNER_ROLE
+            tx,
+            PrincipalKey(team_id=member.team_id, principal_did=body["principal"]),
+            OWNER_ROLE,
+            reductions=NO_RESTORE_LEDGER,
         )
     withdrawn = await client.get(human + "/access")
     assert withdrawn.status_code in (303, 401, 403)
@@ -482,7 +490,10 @@ async def test_the_production_console_serves_audit_delivery_only_to_its_current_
     assert 'data-refused="post-governance-hook" data-undelivered="0"' in home
     async with service.runtime.db().transaction() as tx:
         await unassign(
-            tx, PrincipalKey(team_id=member.team_id, principal_did=body["principal"]), OWNER_ROLE
+            tx,
+            PrincipalKey(team_id=member.team_id, principal_did=body["principal"]),
+            OWNER_ROLE,
+            reductions=NO_RESTORE_LEDGER,
         )
     withdrawn = await client.get(human + "/audit-delivery")
     assert withdrawn.status_code in (303, 401, 403)

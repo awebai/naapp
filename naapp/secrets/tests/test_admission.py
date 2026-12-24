@@ -289,7 +289,9 @@ async def test_a_role_grant_admits_the_roles_members_only_while_they_hold_it(db,
         await assign(tx, principal_key(BOB), "secrets.role.deployers")
     await _admit(db, fence, BOB)
     async with db.transaction() as tx:
-        await unassign(tx, principal_key(BOB), "secrets.role.deployers")
+        await unassign(
+            tx, principal_key(BOB), "secrets.role.deployers", reductions=NO_RESTORE_LEDGER
+        )
     assert await _refusal(db, fence, BOB, _request("req_2")) == "grant_missing"
 
 
@@ -593,7 +595,7 @@ async def _unassign_blocked(db, principal, role) -> None:
     with pytest.raises(asyncpg.LockNotAvailableError):
         async with db.transaction() as tx:
             await tx.execute("SET LOCAL lock_timeout = '100ms'")
-            await unassign(tx, principal_key(principal), role)
+            await unassign(tx, principal_key(principal), role, reductions=NO_RESTORE_LEDGER)
 
 
 async def test_a_role_admitting_a_request_is_held_until_the_admission_commits(db, fence) -> None:
@@ -612,7 +614,9 @@ async def test_a_role_admitting_a_request_is_held_until_the_admission_commits(db
         assert admitted.grant_id == "grt_alice001"
         await _unassign_blocked(db, BOB, "secrets.role.deployers")
     async with db.transaction() as tx:
-        await unassign(tx, principal_key(BOB), "secrets.role.deployers")
+        await unassign(
+            tx, principal_key(BOB), "secrets.role.deployers", reductions=NO_RESTORE_LEDGER
+        )
 
 
 async def test_a_replay_holds_the_role_it_was_admitted_under(db, fence) -> None:

@@ -17,7 +17,9 @@ from uuid import UUID
 
 from aweb_naapp.console import ConsoleSession, KeyBoundConsoleSession, session_is_current
 from aweb_naapp.idempotency import IdempotencyConflict, IdempotencyExpired, claim
+from aweb_naapp.restore_ledger import Reductions
 from aweb_naapp.roles import PrincipalKey, principal_key, unassign
+from aweb_naapp.roles import register_reductions as register_role_reductions
 from aweb_naapp.runtime.approvals import Approvals
 from aweb_naapp.runtime.authorization import Grant
 from aweb_naapp.runtime.installation import AdmittedInstallation, InstallationFence
@@ -275,6 +277,7 @@ class Containment:
         governance: GovernanceEnqueue,
         credential_audit: "CredentialAudit",
         tombstones: Tombstones,
+        reductions: Reductions,
         deregister_runner: RunnerDeregistration | None = None,
         prepare_key_bound: KeyBoundPreparation | None = None,
     ) -> None:
@@ -287,7 +290,14 @@ class Containment:
         self.tokens = tokens
         self.governance = governance
         self.credential_audit = credential_audit
+        if not tombstones.records_to(reductions):
+            raise ValueError(
+                "containment's reductions record to another ledger than its tombstones"
+            )
         self.tombstones = tombstones
+        # The app's one Reductions: remove-role-member records the assignment's removal.
+        self.reductions = reductions
+        register_role_reductions(reductions, db)
         self.deregister_runner = deregister_runner
         self._prepare_key_bound = prepare_key_bound
 
@@ -554,7 +564,12 @@ class Containment:
         if action == "remove-role-member":
             assert target is not None and member_principal is not None
             if role_present:
-                await unassign(tx, PrincipalKey(team_id, member_principal), target)
+                await unassign(
+                    tx,
+                    PrincipalKey(team_id, member_principal),
+                    target,
+                    reductions=self.reductions,
+                )
             # Every fresh narrowing act invalidates drafts, including an
             # observed no-op. Exact receipt replays returned above.
             await bump_config_revision(tx, installation_id, team_id=team_id)
@@ -959,13 +974,16 @@ class Containment:
                     credential_id,
                 )
             if remove:
-                await tx.execute(
+                removed = await tx.fetch_value(
                     "DELETE FROM {{tables.approvers}}"
-                    " WHERE installation_id=$1 AND team_id=$2 AND scope=$3",
+                    " WHERE installation_id=$1 AND team_id=$2 AND scope=$3"
+                    " RETURNING approver_id",
                     installation_id,
                     team_id,
                     scope,
                 )
+                if removed is not None:
+                    await self.tombstones.approver_removed(tx, removed)
         kwargs = dict(scope=scope, subject=subject, authorized_by=authorized_by, protect=protect)
         try:
             if credential_id is None:

@@ -40,7 +40,7 @@ async def caller(world, audit, *, owner=True):
     service.governance = partial(producer.enqueue, hook="post-governance-hook")
     if not owner:
         async with world.db.transaction() as tx:
-            await unassign(tx, ALICE, OWNER_ROLE)
+            await unassign(tx, ALICE, OWNER_ROLE, reductions=NO_RESTORE_LEDGER)
     return service
 
 

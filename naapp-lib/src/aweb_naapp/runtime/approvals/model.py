@@ -196,6 +196,12 @@ class Evidence:
     evidence_ref: str
 
 
+def is_requester(approver: Approver | Candidate, requested_by: str) -> bool:
+    """Whether this approver is the requester: by subject, or by the principal
+    the approver stands for, when one is known."""
+    return requested_by in (approver.subject, approver.principal_did)
+
+
 @dataclass(frozen=True)
 class Approval:
     approval_id: str
@@ -221,6 +227,15 @@ class Approval:
 
     def candidate(self, subject: str) -> Candidate | None:
         return next((c for c in self.candidates if c.subject == subject), None)
+
+    def own_candidate(self, subject: str, scope: str) -> Candidate | None:
+        """The candidate a session of ``subject`` in ``scope`` may present
+        for: the requester's own, in that scope. A session never stands in
+        for a link sent to someone else."""
+        own = self.candidate(subject)
+        if own is None or own.scope != scope or not is_requester(own, self.requested_by):
+            return None
+        return own
 
     def state_at(self, now: datetime) -> ApprovalState:
         """The effective state. A consumed approval whose dispatch was never

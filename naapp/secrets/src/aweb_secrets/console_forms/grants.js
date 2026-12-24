@@ -25,6 +25,9 @@
     for (const name of ["capacity", "window_s"]) data[name] = Number(data[name]);
     return data;
   }
+  // The control a refused field is shown on: entered ids stand for "agents".
+  access.control = (form, field) =>
+    form.querySelector(`[name="${field === "agents" ? "agent_entered" : field}"]`);
   window.awebGrantAccess = Object.freeze(access);
   const form = document.querySelector("#role-grant, #graph-mailbox");
   if (!form) return;
@@ -87,8 +90,7 @@
       if ([400, 404].includes(error.status) && detail &&
           detail.code === "grant_form_invalid" && detail.draft_created === false &&
           Object.hasOwn(fields, detail.field)) {
-        const name = detail.field === "agents" ? "agent_entered" : detail.field;
-        const control = form.querySelector(`[name="${name}"]`);
+        const control = access.control(form, detail.field);
         status.dataset.state = "invalid";
         status.textContent = fields[detail.field];
         control.setAttribute("aria-invalid", "true");

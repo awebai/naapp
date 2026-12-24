@@ -167,6 +167,16 @@ def _check_template(after: Any) -> None:
         raise TeamSubjectNotTemplatable("a grant template cannot name the team")
 
 
+def names_sql(principal: str, roles: str) -> str:
+    """``GrantRecord.names`` as a condition on a grants row whose team is the
+    caller's: ``principal`` and ``roles`` are the query's parameters for the
+    principal and its role names."""
+    return (
+        f"(subject_principal = {principal} OR subject_role = ANY({roles}::text[])"
+        " OR subject_team = team_id)"
+    )
+
+
 @dataclass(frozen=True)
 class GrantRecord:
     grant_id: str
@@ -198,7 +208,8 @@ class GrantRecord:
         )
 
     def names(self, principal_did: str | None, roles: Collection[str], team_id: str) -> bool:
-        """Whether this grant's subject is the principal, one of its roles, or its team."""
+        """Whether this grant's subject is the principal, one of its roles, or
+        its team. ``names_sql`` is this rule over the grants table."""
         return (
             (principal_did is not None and self.subject_principal == principal_did)
             or self.subject_role in roles

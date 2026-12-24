@@ -14,6 +14,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from aweb_naapp.console import ConsoleRoute, ConsoleSession, KeyBoundConsoleSession
+from aweb_naapp.roles import PrincipalKey
 from aweb_naapp.runtime.installation import AdmittedInstallation, InstallationRefused
 from aweb_secrets_values import OAUTH2_CERTIFICATE
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -38,9 +39,11 @@ from aweb_secrets.custody.onepassword import (
     OnePasswordSDK,
     is_onepassword_id,
 )
-from aweb_secrets.custody.store import BACKEND_CREDENTIAL_ID, StagedOnePasswordReference
-from aweb_secrets.owners import hold_owner as hold_owner_holding
-from aweb_secrets.owners import owner_scope
+from aweb_secrets.custody.store import (
+    BACKEND_CREDENTIAL_ID,
+    StagedOnePasswordReference,
+    active_onepassword_version,
+)
 from aweb_secrets.secret import SecretInvalid, SecretRecord
 
 
@@ -67,17 +70,11 @@ class ConsoleValues:
 
     async def _authorize(
         self, tx: TransactionManager, current: ConsoleSession, admitted: AdmittedInstallation
-    ) -> None:
+    ) -> PrincipalKey:
         await self.console.fence.check(tx, admitted)
-        owner = await self.console.directory.owner_of(tx, current.scope)
-        if (
-            owner is None
-            or owner.team_id != admitted.team_id
-            or current.scope
-            != owner_scope(admitted.installation_id, admitted.team_id, owner.principal_did)
-            or not await hold_owner_holding(tx, owner, installation_id=admitted.installation_id)
-        ):
-            raise HTTPException(status_code=403, detail="owner_required")
+        owner = await self.console.require_owner(
+            tx, current.scope, installation_id=admitted.installation_id, team_id=admitted.team_id
+        )
         await self.console.prepare_session(
             tx, current, approver_pairs=[(current.scope, current.subject)]
         )
@@ -90,6 +87,7 @@ class ConsoleValues:
         ):
             raise HTTPException(status_code=401, detail="console_session_required")
         await self._session_open(tx, current)
+        return owner
 
     async def draft_native_value(
         self,
@@ -108,7 +106,7 @@ class ConsoleValues:
         admitted = await changes._installation(current, installation_id)
         registration: dict[str, str] = {}
         async with self.console.db.transaction() as tx:
-            await self._authorize(tx, current, admitted)
+            owner = await self._authorize(tx, current, admitted)
             items: list[dict[str, Any]] = []
             change = await changes._change(tx, current, admitted, items=items, reason=reason)
             # Custody seals the value below, outside the database: a draft that
@@ -129,9 +127,6 @@ class ConsoleValues:
             granted: list[dict[str, Any]] = []
             if access is not None:
                 # Built before the value is sealed; a refusal rolls back nothing sealed.
-                owner = await self.console.directory.owner_of(tx, current.scope)
-                if owner is None:
-                    raise HTTPException(403, "owner_required")
                 granted = access_changes(
                     access, secret=record, team_id=admitted.team_id, owner=owner.principal_did
                 )
@@ -235,11 +230,8 @@ class ConsoleValues:
             raise HTTPException(status_code=403, detail="owner_required")
         async with self.console.db.transaction() as tx:
             await self._authorize(tx, current, admitted)
-            version = await tx.fetch_value(
-                "SELECT active_version FROM {{tables.onepassword_credentials}}"
-                " WHERE installation_id=$1 AND team_id=$2",
-                admitted.installation_id,
-                admitted.team_id,
+            version = await active_onepassword_version(
+                tx, admitted.installation_id, admitted.team_id
             )
         if version is None:
             raise HTTPException(status_code=409, detail="onepassword_not_connected")
@@ -443,17 +435,6 @@ def console_credential_router(services: ConsoleValues, *, changes: ConsoleChange
     one change set the owner confirms in place with their passkey."""
     router = APIRouter(route_class=ConsoleRoute)
 
-    async def _access_for(current, installation_id: str, record: SecretRecord, body) -> list:
-        admitted = await changes._installation(current, installation_id)
-        async with services.console.db.transaction() as tx:
-            await changes._owner(tx, current, admitted)
-            owner = await services.console.directory.owner_of(tx, current.scope)
-            if owner is None:
-                raise HTTPException(403, "owner_required")
-            return access_changes(
-                body, secret=record, team_id=admitted.team_id, owner=owner.principal_did
-            )
-
     @router.post(
         "/installations/{installation_id}/credentials/drafts",
         status_code=201,
@@ -493,7 +474,6 @@ def console_credential_router(services: ConsoleValues, *, changes: ConsoleChange
                 or type(binding.get("version")) is not int
             ):
                 raise access_invalid("binding")
-            granted = await _access_for(current, installation_id, record, body)
             return await changes.draft(
                 current,
                 installation_id,
@@ -504,11 +484,13 @@ def console_credential_router(services: ConsoleValues, *, changes: ConsoleChange
                             "kind": "onepassword_binding", "op": "create",
                             "ref": record.secret_id, "after": binding,
                         },
-                        *granted,
                     ],
                     "sealed": [{"secret_id": record.secret_id, "version": binding["version"]}],
                     "reason": reason,
                 },
+                owner_items=lambda owner: access_changes(
+                    body, secret=record, team_id=owner.team_id, owner=owner.principal_did
+                ),
             )
 
     return router

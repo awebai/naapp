@@ -413,7 +413,7 @@
         body.value = null;
         const detail = error.detail;
         if (error.status === 400 && detail && detail.field) {
-          const control = page.querySelector(`[name="${detail.field === "agents" ? "agent_entered" : detail.field}"]`);
+          const control = window.awebGrantAccess.control(page, detail.field);
           status.dataset.state = "invalid";
           status.textContent = "Check this field: " + (control?.labels?.[0]?.textContent || detail.field) + ".";
           control?.setAttribute("aria-invalid", "true");

@@ -937,6 +937,19 @@ class Custody:
 
 
 
+async def active_onepassword_version(
+    tx: TransactionManager, installation_id: str, team_id: str
+) -> int | None:
+    """The version of the team's confirmed 1Password token, or None while the
+    team has connected none. An unlocked read: a writer locks the row itself."""
+    return await tx.fetch_value(
+        "SELECT active_version FROM {{tables.onepassword_credentials}}"
+        " WHERE installation_id=$1 AND team_id=$2",
+        installation_id,
+        team_id,
+    )
+
+
 async def destroy_rows(tx: TransactionManager, context: SealContext) -> None:
     """Delete one version's custody rows: its pins, its sealed value, and a
     reference's binding. Applied again, it changes nothing."""

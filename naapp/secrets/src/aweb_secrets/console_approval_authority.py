@@ -15,8 +15,7 @@ from fastapi import HTTPException
 from pgdbm.core import TransactionManager
 
 from aweb_secrets.console import OwnerConsole
-from aweb_secrets.owners import has_owner, is_owner_scope, owner_scope
-from aweb_secrets.owners import hold_owner as hold_owner_holding
+from aweb_secrets.owners import has_owner, is_owner_scope
 
 
 class ConsoleApprovalAuthority:
@@ -64,17 +63,12 @@ class ConsoleApprovalAuthority:
         await self._console.fence.check(tx, self.scope)
         owner = None
         if self._require_owner:
-            owner = await self._console.directory.owner_of(tx, self.owner_scope)
-            if (
-                owner is None
-                or owner.team_id != self.scope.team_id
-                or owner_scope(self.scope.installation_id, owner.team_id, owner.principal_did)
-                != self.owner_scope
-                or not await hold_owner_holding(
-                    tx, owner, installation_id=self.scope.installation_id
-                )
-            ):
-                raise HTTPException(403, "owner_required")
+            owner = await self._console.require_owner(
+                tx,
+                self.owner_scope,
+                installation_id=self.scope.installation_id,
+                team_id=self.scope.team_id,
+            )
         else:
             await self._approver(tx)
         # The actual deciding pair is the complete B3 union. Preparation is

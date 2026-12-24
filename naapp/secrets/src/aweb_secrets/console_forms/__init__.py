@@ -20,6 +20,7 @@ from aweb_secrets.console_forms.grants import (
     where_fields,
     who_fields,
 )
+from aweb_secrets.custody.store import active_onepassword_version
 from aweb_secrets.principal_display import SeenAgent, permanent_agents
 from aweb_secrets.secret import (
     ASSERTION_ALGORITHMS,
@@ -161,6 +162,19 @@ def _secret_fields(prefix: str) -> str:
     )
 
 
+def _onepassword_picker_fields() -> str:
+    """The vault and item pickers forms.js's onePasswordPicker fills, on
+    whichever page shows them."""
+    return (
+        '<label for="reference-vault">Vault</label>'
+        '<select id="reference-vault" name="vault_id" required>'
+        '<option value="">Loading your vaults…</option></select>'
+        '<label for="reference-item">Item</label>'
+        '<select id="reference-item" name="item_id" required disabled>'
+        '<option value="">Choose a vault first</option></select>'
+    )
+
+
 def _reference_form(installation_id: str, credential_version: int) -> str:
     action = "/installations/" + installation_id + "/onepassword/references"
     browse = "/installations/" + installation_id + "/onepassword/browse"
@@ -175,12 +189,7 @@ def _reference_form(installation_id: str, credential_version: int) -> str:
         f'data-browse="{escape(browse, quote=True)}">'
         f'<input type="hidden" name="credential_version" value="{credential_version}">'
         + _secret_fields("reference")
-        + '<label for="reference-vault">Vault</label>'
-        '<select id="reference-vault" name="vault_id" required>'
-        '<option value="">Loading your vaults…</option></select>'
-        '<label for="reference-item">Item</label>'
-        '<select id="reference-item" name="item_id" required disabled>'
-        '<option value="">Choose a vault first</option></select>'
+        + _onepassword_picker_fields()
         + _kind_fields("reference")
         + '<label for="reference-reason">Reason for this change (optional)</label>'
         '<input id="reference-reason" name="reason" autocomplete="off">'
@@ -200,12 +209,7 @@ def _credential_page(
         "<p>Pick the vault, item and fields; only their names are shown here, and the "
         "values stay in 1Password, read at each use. Keep a vault only for your agents’ "
         "credentials: the service account can read every item in the vaults it is given.</p>"
-        '<label for="reference-vault">Vault</label>'
-        '<select id="reference-vault" name="vault_id" required>'
-        '<option value="">Loading your vaults…</option></select>'
-        '<label for="reference-item">Item</label>'
-        '<select id="reference-item" name="item_id" required disabled>'
-        '<option value="">Choose a vault first</option></select>'
+        + _onepassword_picker_fields()
         + _kind_fields("reference")
         + "</fieldset>"
         if connected
@@ -299,11 +303,8 @@ def console_forms_router(*, changes: ConsoleChanges) -> APIRouter:
             admitted = await changes._installation(current, installation_id)
             async with changes.console.db.transaction() as tx:
                 await changes._owner(tx, current, admitted)
-                version = await tx.fetch_value(
-                    "SELECT active_version FROM {{tables.onepassword_credentials}} "
-                    "WHERE installation_id=$1 AND team_id=$2",
-                    admitted.installation_id,
-                    admitted.team_id,
+                version = await active_onepassword_version(
+                    tx, admitted.installation_id, admitted.team_id
                 )
                 await changes.console.fence.check(tx, admitted)
                 changes._unexpired(current)
@@ -338,11 +339,8 @@ def console_forms_router(*, changes: ConsoleChanges) -> APIRouter:
             admitted = await changes._installation(current, installation_id)
             async with changes.console.db.transaction() as tx:
                 await changes._owner(tx, current, admitted)
-                version = await tx.fetch_value(
-                    "SELECT active_version FROM {{tables.onepassword_credentials}} "
-                    "WHERE installation_id=$1 AND team_id=$2",
-                    admitted.installation_id,
-                    admitted.team_id,
+                version = await active_onepassword_version(
+                    tx, admitted.installation_id, admitted.team_id
                 )
                 agents = await permanent_agents(tx, team_id=admitted.team_id)
                 await changes.console.fence.check(tx, admitted)

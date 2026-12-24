@@ -22,7 +22,7 @@ from aweb_secrets.authority_integrity import (
     invalidate_authority,
 )
 from aweb_secrets.destination import DestinationRecord
-from aweb_secrets.grant import GrantRecord, GrantTemplate
+from aweb_secrets.grant import GrantRecord, GrantTemplate, names_sql
 from aweb_secrets.operation import OperationTemplate
 from aweb_secrets.policy import Policy
 from aweb_secrets.revisions import bump_config_revision
@@ -286,13 +286,9 @@ async def active_grants(
     candidate/source grants and check revocation before relying on the result.
     """
     rows = await tx.fetch_all(
-        """
-        SELECT grant_id, team_id, record FROM {{tables.grants}}
-        WHERE installation_id = $1 AND secret_id = $2 AND revoked_at IS NULL
-          AND (subject_principal = $3 OR subject_role = ANY($4::text[])
-               OR subject_team = team_id)
-        ORDER BY grant_id
-        """
+        "SELECT grant_id, team_id, record FROM {{tables.grants}}"
+        " WHERE installation_id = $1 AND secret_id = $2 AND revoked_at IS NULL"
+        f" AND {names_sql('$3', '$4')} ORDER BY grant_id"
         + (" FOR SHARE" if lock else ""),
         installation_id,
         secret_id,

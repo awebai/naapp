@@ -273,12 +273,12 @@ def _mail_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("LOGS_EMAIL_FROM", "noreply@logs.example.test")
 
 
-async def test_logs_starts_without_mail_and_reports_it(
+def _serving_environment(
     tmp_path: Path, database, purge_ledger_database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+) -> dict[str, Path]:
+    """The environment Logs serves from, on the test's databases, without
+    mail: the key files it names."""
     key_files = write_key_files(tmp_path)
-    for key in [k for k in os.environ if k.startswith("LOGS_EMAIL_")]:
-        monkeypatch.delenv(key)
     monkeypatch.setenv("LOGS_DATABASE_URL", database.config.get_dsn())
     monkeypatch.setenv("LOGS_PURGE_LEDGER_DATABASE_URL", purge_ledger_database.config.get_dsn())
     monkeypatch.setenv("LOGS_DB_SCHEMA", database.schema or "public")
@@ -287,6 +287,15 @@ async def test_logs_starts_without_mail_and_reports_it(
     monkeypatch.setenv("LOGS_CONSOLE_ORIGIN", CONSOLE)
     monkeypatch.setenv("LOGS_APP_ID", TEST_APP_ID)
     monkeypatch.setenv("LOGS_APP_KEY_FILES", json.dumps({kid: str(path) for kid, path in key_files.items()}))
+    return key_files
+
+
+async def test_logs_starts_without_mail_and_reports_it(
+    tmp_path: Path, database, purge_ledger_database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _serving_environment(tmp_path, database, purge_ledger_database, monkeypatch)
+    for key in [k for k in os.environ if k.startswith("LOGS_EMAIL_")]:
+        monkeypatch.delenv(key)
     async with running(serve()) as client:
         health = await client.get("/live")
     assert health.json()["labels"] == {"mail": "not_configured"}
@@ -295,16 +304,8 @@ async def test_logs_starts_without_mail_and_reports_it(
 async def test_logs_starts_from_its_environment_and_serves_its_committed_template(
     tmp_path: Path, database, purge_ledger_database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    key_files = write_key_files(tmp_path)
-    monkeypatch.setenv("LOGS_DATABASE_URL", database.config.get_dsn())
-    monkeypatch.setenv("LOGS_PURGE_LEDGER_DATABASE_URL", purge_ledger_database.config.get_dsn())
-    monkeypatch.setenv("LOGS_DB_SCHEMA", database.schema or "public")
-    monkeypatch.setenv("LOGS_PUBLIC_ORIGIN", ORIGIN)
-    monkeypatch.setenv("LOGS_AWID_REGISTRY_URL", "https://registry.example.test")
-    monkeypatch.setenv("LOGS_CONSOLE_ORIGIN", CONSOLE)
+    key_files = _serving_environment(tmp_path, database, purge_ledger_database, monkeypatch)
     _mail_environment(tmp_path, monkeypatch)
-    monkeypatch.setenv("LOGS_APP_ID", TEST_APP_ID)
-    monkeypatch.setenv("LOGS_APP_KEY_FILES", json.dumps({kid: str(path) for kid, path in key_files.items()}))
     async with running(serve()) as client:
         catalog = (await client.get("/.well-known/aweb-app-versions.json")).json()
         served = await client.get(catalog["variants"][0]["url"])

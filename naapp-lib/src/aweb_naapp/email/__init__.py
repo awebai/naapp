@@ -195,6 +195,10 @@ class Mailer:
     def state(self) -> MailState:
         return MailState.CONFIGURED if self.configured else MailState.NOT_CONFIGURED
 
+    def health_labels(self) -> dict[str, MailState]:
+        """The label every app's health reports its mail under."""
+        return {"mail": self.state}
+
     async def send(self, message: Message) -> None:
         """Deliver ``message``, or raise :class:`EmailNotSent`. A header holding a
         line break raises ValueError before anything is sent. Without settings,

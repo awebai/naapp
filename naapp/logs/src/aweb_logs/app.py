@@ -168,7 +168,7 @@ def create_app(
     signer = chain_signer(settings, runtime.manifest)
     authorized = runtime.authorized(grants=runtime.installation_grants(), policy=admit_members)
     mailer = Mailer(email)
-    labels = {"mail": mailer.state}
+    labels = mailer.health_labels()
     delivery = PasskeyEmailDelivery(
         mailer=mailer,
         console_origin=settings.console_origin,

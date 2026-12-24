@@ -364,14 +364,18 @@ async def designate(
     )
 
 
-async def designated_reader(deployment: Deployment, alias: str = "reader") -> str:
-    """A human member the owner designated as a reader: its holding's scope."""
-    reader = await human(deployment, alias)
-    designated = await designate(deployment, reader)
-    assert designated.status_code == 200, designated.text
+async def designated_scope(deployment: Deployment, reader: HumanMember) -> str:
+    """The owner designates ``reader``: its holding's scope."""
+    answered = await designate(deployment, reader)
+    assert answered.status_code == 200, answered.text
     return holding_scope(
         deployment.installation_id, deployment.member.team_id, READER_ROLE, reader.principal
     )
+
+
+async def designated_reader(deployment: Deployment, alias: str = "reader") -> str:
+    """A human member the owner designated as a reader: its holding's scope."""
+    return await designated_scope(deployment, await human(deployment, alias))
 
 
 async def log_in(deployment: Deployment, scope: str) -> httpx.Response:
@@ -460,11 +464,7 @@ async def test_without_mail_the_owner_designates_and_replaces_a_reader_who_reads
     health = await deployment.agent.get("/live")
     assert health.json()["labels"]["mail"] == "not_configured"
     reader = await human(deployment, "reader")
-    designated = await designate(deployment, reader)
-    assert designated.status_code == 200, designated.text
-    scope = holding_scope(
-        deployment.installation_id, deployment.member.team_id, READER_ROLE, reader.principal
-    )
+    scope = await designated_scope(deployment, reader)
     session = await log_in(deployment, scope)
     assert session.status_code == 200, session.text
     assert (await deployment.console.get("/v1/events")).status_code == 200

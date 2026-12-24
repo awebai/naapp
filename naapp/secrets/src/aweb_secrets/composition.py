@@ -777,7 +777,7 @@ def create_service(
         settings,
         policy=tool_policy,
         kms=kms,
-        health_labels={"custody_mode": custody_mode, "mail": mailer.state},
+        health_labels={"custody_mode": custody_mode, **mailer.health_labels()},
         awid_transport=awid_transport,
         awid_domain_verifier=awid_domain_verifier,
         egress=egress if egress is not None else OperatorEgress.from_settings(settings),

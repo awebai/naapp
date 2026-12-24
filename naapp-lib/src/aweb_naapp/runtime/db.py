@@ -51,12 +51,18 @@ class NaappDatabase:
         )
 
     async def connect(self) -> None:
+        """Open the pool and bring the schema up to date. A step that fails
+        after the pool opened closes it: a failed connect holds no connection."""
         await self.db.connect()
-        await self._apply(_SHARED_MIGRATIONS, _SHARED_MODULE)
-        await apply_outbox_migrations(self.db)
-        for store in self.stores:
-            await store(self.db)
-        await self._apply(self.migrations_path, self.module_name)
+        try:
+            await self._apply(_SHARED_MIGRATIONS, _SHARED_MODULE)
+            await apply_outbox_migrations(self.db)
+            for store in self.stores:
+                await store(self.db)
+            await self._apply(self.migrations_path, self.module_name)
+        except BaseException:
+            await self.db.disconnect()
+            raise
 
     async def _apply(self, migrations_path: Path, module_name: str) -> None:
         migrations = AsyncMigrationManager(

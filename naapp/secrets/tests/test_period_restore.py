@@ -108,6 +108,28 @@ async def test_a_secret_disabled_after_the_backup_stays_disabled(uses):
         await uses.world.custody.opener.open(sealed)
 
 
+async def test_a_start_touches_nothing_of_a_secret_already_disabled(uses):
+    """A reducer runs at every start, so on a database that already shows the
+    act it changes no row and no timestamp, and discards no pin again."""
+    db = uses.world.db
+    await seed(uses)
+    svc = await service(uses)
+    await seal(uses, SECRET_ID)
+    await act(svc, uses, "disable-secret", SECRET_ID)
+
+    async def rows() -> list:
+        return [
+            await db.fetch_all(f"SELECT * FROM {{{{tables.{table}}}}} ORDER BY 1, 2, 3")
+            for table in (*SECRET_TABLES, "authority_records", "run_redaction_pins")
+        ]
+
+    shown = await rows()
+    await uses.world.restore.reapply()
+    await uses.world.restore.reapply()
+
+    assert await rows() == shown
+
+
 async def test_a_secret_enabled_again_survives_every_start(uses):
     db = uses.world.db
     await seed(uses)

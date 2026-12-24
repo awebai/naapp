@@ -310,9 +310,10 @@ async def _remove_approver(
 async def _disable_secret(
     tx: TransactionManager, key: Mapping[str, Any], record: Mapping[str, Any]
 ) -> None:
-    """Disable the secret only while it is in the period the act ended, as
-    the act did: its state, its active-state evidence, its custody marker and
-    its pins."""
+    """Disable the secret only while it is enabled in the period the act
+    ended, as the act did: its state, its active-state evidence, its custody
+    marker and its pins. On a database that already shows the disable it
+    touches nothing."""
     from aweb_secrets import run_pin_store
     from aweb_secrets.authority_integrity import invalidate_authority
     from aweb_secrets.custody.store import BACKEND_CREDENTIAL_ID
@@ -321,7 +322,7 @@ async def _disable_secret(
     in_period = await tx.fetch_value(
         "UPDATE {{tables.secrets}} SET state = 'disabled', updated_at = NOW()"
         " WHERE installation_id = $1 AND team_id = $2 AND secret_id = $3 AND enabled_id = $4"
-        " RETURNING 1",
+        " AND state <> 'disabled' RETURNING 1",
         *scope,
         UUID(key["enabled_id"]),
     )

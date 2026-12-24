@@ -219,6 +219,11 @@ runner is left deregistered, and its old keys and registration code register
 nothing. After a restore, the owner re-enables what should be enabled and
 issues a new registration code for each such runner.
 
+One window is not closed: a runner that had only a pending registration code,
+and no keys yet, when it was deregistered or rotated. A backup taken and
+restored within that code's ten-minute life brings the code back until it
+expires.
+
 ## Custody and signing-key rotation
 
 **Mechanism.** Configure the new key as the custody key and the old one as the

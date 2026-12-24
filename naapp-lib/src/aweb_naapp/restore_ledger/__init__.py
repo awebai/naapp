@@ -148,15 +148,26 @@ class RestoreLedger:
                 finally:
                     # Nothing defers once the body has returned or raised.
                     self._open.discard(connection)
-                staged = await tx.fetch_all(
-                    "DELETE FROM {{tables.restore_deferred}}"
+                # One statement: this transaction's staged rows, deleted, and
+                # whether any other staged row is left. A data-modifying CTE's
+                # outer query sees the table before the DELETE, so a leftover
+                # is a visible row of another transaction id: one that
+                # outlived its transaction, since a live one's rows are
+                # invisible until it commits, and it deletes them first.
+                rows = await tx.fetch_all(
+                    "WITH staged AS ("
+                    " DELETE FROM {{tables.restore_deferred}}"
                     " WHERE txid = pg_current_xact_id_if_assigned()"
-                    " RETURNING ord, kind, key, record, recoverable_until"
+                    " RETURNING ord, kind, key, record, recoverable_until)"
+                    " SELECT EXISTS (SELECT 1 FROM {{tables.restore_deferred}}"
+                    "   WHERE txid IS DISTINCT FROM pg_current_xact_id_if_assigned()) AS leftover,"
+                    " staged.* FROM (SELECT 1) AS one LEFT JOIN staged ON TRUE"
                 )
-                if await tx.fetch_value("SELECT EXISTS (SELECT 1 FROM {{tables.restore_deferred}})"):
+                if rows[0]["leftover"]:
                     raise RestoreRefused(
                         f"staged reductions of the {self.name} outlived their transaction"
                     )
+                staged = [row for row in rows if row["ord"] is not None]
                 if staged:
                     # Held until this transaction ends: reapply settles
                     # pending entries only when no writer is in flight.

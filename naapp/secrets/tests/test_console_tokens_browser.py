@@ -7,6 +7,7 @@ import pytest
 import uvicorn
 from aweb_naapp.console import apply_console_migrations
 from aweb_naapp.dispatch import apply_dispatch_migrations
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.runtime.origins import split_origins
 from aweb_naapp.runtime.passkeys import RelyingParty
 from aweb_naapp_testing.owner_acts import INSTALLATION_ID
@@ -56,6 +57,7 @@ async def token_service(world, console_tls, console_listener):
 
     world.console = OwnerConsole(
         db=world.db,
+        reductions=NO_RESTORE_LEDGER,
         member=fixture_member_admission(world),
         passkeys=world.passkeys,
         credential_audit=world.credential_audit,

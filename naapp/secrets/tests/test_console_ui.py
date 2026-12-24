@@ -10,6 +10,7 @@ import aweb_naapp as naapp
 import httpx
 from aweb_naapp.console import CONSOLE_HEADERS, apply_console_migrations
 from aweb_naapp.css import font_bytes
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.roles import unassign
 from aweb_naapp.runtime.origins import split_origins
 from fastapi import FastAPI, HTTPException
@@ -59,6 +60,7 @@ async def application(world: World, *, human_origin: str = ORIGIN, agent_origin:
 
     services = OwnerConsole(
         db=world.db,
+        reductions=NO_RESTORE_LEDGER,
         member=fixture_member_admission(world),
         passkeys=world.passkeys,
         credential_audit=world.credential_audit,

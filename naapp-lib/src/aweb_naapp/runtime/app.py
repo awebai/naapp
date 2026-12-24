@@ -32,8 +32,8 @@ import copy
 import hashlib
 import json
 import logging
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
-from contextlib import aclosing, asynccontextmanager
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping, Sequence
+from contextlib import aclosing, asynccontextmanager, contextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -86,6 +86,7 @@ from aweb_naapp.manifest import (
     v3_compatible_document,
 )
 from aweb_naapp.outbox import oldest_undelivered_age_seconds, run_drain
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER, Reductions, RestoringManager
 from aweb_naapp.robots import robots_txt
 from aweb_naapp.runtime.app_credentials import APP_GRANT_READ, HOOK_RESOLVE, AppCredentialSigner
 from aweb_naapp.runtime.app_keys import AppKeyError, declared_did_keys, load_app_key
@@ -283,6 +284,12 @@ class NaappRuntime:
             settings, self._manifest, directory=self._team_server_directory, reach=team_server_reach
         )
         self._installation_fence: InstallationFence | None = None
+        # While the app keeps a restore ledger: the manager db() hands out,
+        # and the ledger its components defer to.
+        self._restoring: RestoringManager | None = None
+        self._reductions: Reductions = NO_RESTORE_LEDGER
+        # Set by every builder that caches a component from the raw db().
+        self._built_on_raw = False
         self._installation_grants = self._installation_grant_source(settings, team_server_reach)
         self._hook_resolver = self._hook_resolution(settings, team_server_reach)
         self._hooks = RuntimeHooks.from_settings(
@@ -446,6 +453,7 @@ class NaappRuntime:
                     await asyncio.gather(*drains)
                 await client.aclose()
                 self._installation_fence = None
+                self._built_on_raw = False
                 self._database = None
                 self._attestation_records = None
                 await database.disconnect()
@@ -510,13 +518,38 @@ class NaappRuntime:
     def connected_db(self) -> AsyncDatabaseManager | None:
         """The database while the app is running, or None, for surfaces that
         must render without it."""
-        return self._database.db if self._database is not None else None
+        return self.db() if self._database is not None else None
 
     def db(self) -> AsyncDatabaseManager:
-        """FastAPI dependency: the app's database."""
+        """FastAPI dependency: the app's database; while the app keeps a
+        restore ledger (:meth:`restoring`), the manager whose every
+        transaction is a restore transaction."""
         if self._database is None:
             raise RuntimeError("naapp database is not initialized")
-        return self._database.db
+        return self._restoring or self._database.db
+
+    @contextmanager
+    def restoring(self, reductions: Reductions) -> Iterator[RestoringManager]:
+        """Hand out a RestoringManager on ``reductions``' ledger from db() while
+        open; the runtime's own components defer to ``reductions``.
+        Enter after start-up, with the ledger on the raw database, before the
+        app composes anything: it refuses once a runtime component has been
+        cached from the raw manager, which would escape it."""
+        if self._database is None:
+            raise RuntimeError("naapp database is not initialized")
+        restore = reductions.restore
+        if restore.content is not self._database.db:
+            raise ValueError("the restore ledger must reduce the app's own database")
+        if self._built_on_raw:
+            raise RuntimeError("a runtime component was already built on the raw database")
+        self._restoring = RestoringManager(restore)
+        self._reductions = reductions
+        try:
+            yield self._restoring
+        finally:
+            self._restoring = None
+            self._reductions = NO_RESTORE_LEDGER
+            self._installation_fence = None
 
     def health_checks(self) -> dict[str, HealthCheck]:
         """The runtime's dependencies for the health routes: the database, and
@@ -586,11 +619,13 @@ class NaappRuntime:
         migrations. No app creates another copy of this authority protocol.
         """
         if self._installation_fence is None:
+            self._built_on_raw = self._built_on_raw or self._restoring is None
             self._installation_fence = InstallationFence(
                 self.db(),
                 app_id=self.manifest.app_id,
                 grants=self.installation_grants(),
                 monotonic=self.monotonic,
+                reductions=self._reductions,
             )
         return self._installation_fence
 

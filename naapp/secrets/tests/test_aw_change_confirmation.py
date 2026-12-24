@@ -14,6 +14,7 @@ import asyncpg
 import httpx
 import pytest
 from aweb_naapp.egress import InternalDestinations
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.runtime.approvals import Approvals, PgApprovalStore
 from aweb_naapp.runtime.origins import split_origins
 from aweb_naapp_testing.owner_acts import INSTALLATION_ID
@@ -27,6 +28,7 @@ from aweb_secrets.containment import Containment
 from aweb_secrets.custody import Custody, LocalKeyFileProvider, apply_custody_migrations
 from aweb_secrets.runners import apply_runner_migrations, mint_runner_id
 from aweb_secrets.tokens import ProcessTokenCache
+from aweb_secrets.tombstones import Tombstones
 from aweb_secrets.use_approvals import apply_use_approval_migrations
 from tests.governance import view as governance_view
 from tests.human_owner import fixture_member_admission
@@ -145,7 +147,7 @@ async def confirmation_journey(journey, tmp_path):  # noqa: F811
     custody = Custody(LocalKeyFileProvider(key_file), w.db)
     inbox = Inbox()
     approvals = Approvals(
-        store=PgApprovalStore(w.db),
+        store=PgApprovalStore(w.db, reductions=NO_RESTORE_LEDGER),
         policies=ChangeSetPolicies(w.db, w.directory),
         approvers=w.directory,
         delivery=inbox,
@@ -164,6 +166,7 @@ async def confirmation_journey(journey, tmp_path):  # noqa: F811
         tokens=ProcessTokenCache(),
         governance=partial(producer.enqueue, hook="post-governance-hook"),
         credential_audit=w.credential_audit,
+        tombstones=Tombstones.recording_nothing(),
     )
     writer = ChangeSets(
         w.db,
@@ -175,6 +178,7 @@ async def confirmation_journey(journey, tmp_path):  # noqa: F811
         credential_audit=w.credential_audit,
         draft_limit=DraftLimit(count=4, window=timedelta(hours=1)),
         internal_destinations=InternalDestinations.DISABLED,
+        tombstones=Tombstones.recording_nothing(),
     )
     disclosure = DisclosureGate()
 
@@ -192,6 +196,7 @@ async def confirmation_journey(journey, tmp_path):  # noqa: F811
 
     console = OwnerConsole(
         db=w.db,
+        reductions=NO_RESTORE_LEDGER,
         member=fixture_member_admission(w),
         passkeys=w.passkeys,
         directory=w.directory,

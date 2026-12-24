@@ -5,6 +5,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from aweb_naapp.dispatch import State
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.runtime.approvals import Assurance, Decision, PgApprovalStore
 from aweb_naapp.runtime.approvals.request import request_sha256
 from aweb_naapp.runtime.audit import AuditEvent, AuditKind
@@ -47,7 +48,7 @@ async def control_world(uses, *, approval_required=False):
     await apply_reconciliation_migrations(db)
     scope = uses.world.admitted
     reads = ReconciliationReads(enable_runs=True)
-    store = PgApprovalStore(db)
+    store = PgApprovalStore(db, reductions=NO_RESTORE_LEDGER)
 
     async def approval(tx, approval_id):
         return await store.get_in(approval_id, tx)

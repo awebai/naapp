@@ -32,6 +32,7 @@ from aweb_naapp.hooks.owner_act import HUMAN_ROLE_ACTS, HumanCredential
 from aweb_naapp.hooks.owner_act_nonces import OwnerActVerifier, apply_owner_act_migrations
 from aweb_naapp.manifest import canonical_bytes, load_manifest
 from aweb_naapp.ratelimit import apply_ratelimit_migrations
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.runtime.app import NaappRuntime
 from aweb_naapp.runtime.installation import apply_installation_migrations
 from aweb_naapp.runtime.owner_act_delivery import (
@@ -306,6 +307,8 @@ async def world(tmp_path, human, coordination, test_db_factory):
         return (await runtime.team_cache().get(team)).team_did_key
 
     verifier = OwnerActVerifier(
+        reductions=NO_RESTORE_LEDGER,
+        nonces=None,
         scope="example", audience=ORIGIN, acts=HUMAN_ROLE_ACTS, team_key_for=current_key
     )
     owner = TeamOwner(member.team_key, verifier, member.team_id, current_key)
@@ -320,6 +323,7 @@ async def world(tmp_path, human, coordination, test_db_factory):
         limiter=OwnerActLimiter(
             client_identity=ClientIdentity(), limit=30, window=timedelta(hours=1)
         ),
+        reductions=NO_RESTORE_LEDGER,
     )
     app.include_router(router)
     async with app.router.lifespan_context(app):

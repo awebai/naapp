@@ -35,6 +35,7 @@ from aweb_naapp.hooks.owner_act import (
 )
 from aweb_naapp.hooks.owner_act_nonces import OwnerActVerifier
 from aweb_naapp.hooks.strictjson import parse_canonical_object
+from aweb_naapp.restore_ledger import Reductions
 from aweb_naapp.runtime.app import NaappRuntime
 from aweb_naapp.runtime.credential_audit import GovernanceUnavailable
 from aweb_naapp.runtime.installation import InstallationRefused
@@ -218,9 +219,14 @@ def mount_owner_act_routes(
     effect: OwnerActEffect,
     verifier: OwnerActVerifier,
     limiter: OwnerActLimiter,
+    reductions: Reductions,
     allow_security_key: bool = False,
 ) -> None:
     """Mount once on the declared human app/router, after effect composition.
+
+    The effect runs in ``reductions``' ledger transaction on the app's
+    database, so the restore tombstones it defers reach the ledger only if
+    the act commits (NO_RESTORE_LEDGER for an app that keeps none).
 
     The dedicated verifier names this app's ID as scope, its human origin as
     audience, and HUMAN_ROLE_ACTS as vocabulary. It shares the app's nonce table
@@ -294,7 +300,7 @@ def mount_owner_act_routes(
                     )
             prepared_effect = await effect.prepare(installation=permit.admitted, delivery=delivery)
             fence = permit.store.for_installation(permit.admitted)
-            async with runtime.db().transaction() as tx:
+            async with reductions.transaction(runtime.db()) as tx:
                 await fence.prepare(tx)
                 await fence.check(tx, None)
                 act = await verifier.consume_in(

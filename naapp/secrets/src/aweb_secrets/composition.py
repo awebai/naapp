@@ -30,7 +30,7 @@ from aweb_naapp.hooks.owner_act import HUMAN_ROLE_ACTS
 from aweb_naapp.hooks.owner_act_nonces import OwnerActVerifier, apply_owner_act_migrations
 from aweb_naapp.key_file import read_key_file
 from aweb_naapp.nonces import apply_nonce_migrations
-from aweb_naapp.restore_ledger import RestoreLedger
+from aweb_naapp.restore_ledger import Reductions, RestoreLedger
 from aweb_naapp.roles import is_holding_scope
 from aweb_naapp.runtime.app import NaappRuntime
 from aweb_naapp.runtime.approvals import (
@@ -140,6 +140,7 @@ from aweb_secrets.runner_routes import runner_dispatch_router, runner_registrati
 from aweb_secrets.runners import apply_runner_migrations
 from aweb_secrets.status_service import UseStatus
 from aweb_secrets.tokens import ProcessTokenCache
+from aweb_secrets.tombstones import Tombstones
 from aweb_secrets.use_approvals import UseApprovers, UsePolicies, apply_use_approval_migrations
 from aweb_secrets.use_audit import UseApprovalAudit
 from aweb_secrets.use_context import UseCommitter, apply_use_context_migrations
@@ -213,6 +214,21 @@ class _Services:
     custody_ledger: CustodyLedger
 
 
+def reductions(
+    content: AsyncDatabaseManager, ledger: AsyncDatabaseManager, settings: ServiceSettings
+) -> tuple[RestoreLedger, CustodyLedger, Tombstones, Reductions]:
+    """The restore ledger with every reduction Secrets records registered: what
+    a start reapplies before it serves."""
+    restore = RestoreLedger(content, ledger, name="custody ledger")
+    age = timedelta(seconds=settings.max_backup_age_seconds)
+    return (
+        restore,
+        CustodyLedger(restore, max_backup_age=age),
+        Tombstones(restore, max_backup_age=age),
+        Reductions(restore, max_backup_age=age),
+    )
+
+
 async def _compose(
     runtime: NaappRuntime,
     settings: ServiceSettings,
@@ -223,13 +239,15 @@ async def _compose(
     run_dispatch: Callable[..., RunDispatch],
     previous: KeyProvider | None,
     custody_ledger: CustodyLedger,
+    tombstones: Tombstones,
+    approval_reductions: Reductions,
 ) -> _Services:
     db = runtime.db()
     fence = runtime.installation_fence()
     # Configure the shared fence; never create another G1 source or fence.
     fence.on_retire = partial(retire_team, app_id=settings.app_id)
     registrations = runtime.hook_registrations()
-    store = PgApprovalStore(db)
+    store = PgApprovalStore(db, reductions=approval_reductions)
     await store.migrate()
     for migrate in (
         apply_owner_act_migrations,
@@ -302,6 +320,7 @@ async def _compose(
         owner_scopes=is_owner_scope,
         holding_scopes=is_holding_scope,
         proof_context=contexts,
+        reductions=approval_reductions,
     )
     await passkeys.migrate()
     await credentials.migrate()
@@ -350,12 +369,15 @@ async def _compose(
             audience=settings.console_origin,
             acts=HUMAN_ROLE_ACTS,
             team_key_for=team_key,
+            reductions=approval_reductions,
+            nonces=db,
         ),
         limiter=OwnerActLimiter(
             client_identity=ClientIdentity(trusted_header=settings.client_address_header),
             limit=12,
             window=timedelta(minutes=1),
         ),
+        reductions=approval_reductions,
     )
 
     # These callbacks close the construction cycle without replacing the
@@ -381,6 +403,7 @@ async def _compose(
 
     console = OwnerConsole(
         db=db,
+        reductions=approval_reductions,
         passkeys=passkeys,
         directory=owners,
         fence=fence,
@@ -445,6 +468,7 @@ async def _compose(
         tokens=tokens,
         governance=governance,
         credential_audit=credentials,
+        tombstones=tombstones,
         prepare_key_bound=prepare_key_bound,
     )
     writer = ChangeSets(
@@ -457,6 +481,7 @@ async def _compose(
         credential_audit=credentials,
         draft_limit=DraftLimit(count=20, window=timedelta(hours=1)),
         internal_destinations=settings.internal_destinations,
+        tombstones=tombstones,
     )
     changes = ConsoleChanges(
         console=console,
@@ -490,6 +515,7 @@ async def _compose(
         sweep_margin=timedelta(seconds=settings.sweep_margin_seconds),
         derived_max_ttl_s=settings.derived_max_ttl_s,
         internal_destinations=settings.internal_destinations,
+        tombstones=tombstones,
     )
     broker = BrokerRequests(
         db,
@@ -689,30 +715,33 @@ def create_service(
         )
         await ledger_db.connect()
         try:
-            restore = RestoreLedger(runtime.db(), ledger_db, name="custody ledger")
-            custody_ledger = CustodyLedger(
-                restore, max_backup_age=timedelta(seconds=settings.max_backup_age_seconds)
+            restore, custody_ledger, tombstones, approval_reductions = reductions(
+                runtime.db(), ledger_db, settings
             )
             await restore.migrate()
-            active = await _compose(
-                runtime, settings, provider, mailer, committer, response_key, run_dispatch,
-                previous, custody_ledger,
-            )
-            # Before anything is served: a restored content database holds no
-            # value destroyed, and reissues no version allocated, after its backup.
-            await restore.reapply()
-            stop = asyncio.Event()
-            recovery = asyncio.create_task(
-                _recover(active, stop, settings.sweep_interval_seconds)
-            )
-            try:
-                yield
-            finally:
-                stop.set()
+            # From here every transaction Secrets opens, the runtime's own
+            # and the shared installation fence's included, is a restore
+            # transaction: no path can lose a deferral to a plain one.
+            with runtime.restoring(approval_reductions):
+                active = await _compose(
+                    runtime, settings, provider, mailer, committer, response_key, run_dispatch,
+                    previous, custody_ledger, tombstones, approval_reductions,
+                )
+                # Before anything is served: a restored content database holds no
+                # value destroyed, and reissues no version allocated, after its backup.
+                await restore.reapply()
+                stop = asyncio.Event()
+                recovery = asyncio.create_task(
+                    _recover(active, stop, settings.sweep_interval_seconds)
+                )
                 try:
-                    await recovery
+                    yield
                 finally:
-                    active = None
+                    stop.set()
+                    try:
+                        await recovery
+                    finally:
+                        active = None
         finally:
             await ledger_db.disconnect()
 

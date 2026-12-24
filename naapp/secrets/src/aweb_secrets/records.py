@@ -244,9 +244,10 @@ async def create_grant(
         )
 
 
-async def revoke_grant(tx: TransactionManager, installation_id: str, grant_id: str) -> None:
+async def revoke_grant(tx: TransactionManager, installation_id: str, grant_id: str) -> bool:
     """Revoke a grant at once, a narrowing act that moves the installation to its next
-    configuration revision; revoking a revoked grant changes nothing."""
+    configuration revision; revoking a revoked grant changes nothing. Whether
+    it revoked."""
     revoked = await tx.fetch_value(
         """
         UPDATE {{tables.grants}} SET revoked_at = NOW()
@@ -256,9 +257,11 @@ async def revoke_grant(tx: TransactionManager, installation_id: str, grant_id: s
         installation_id,
         grant_id,
     )
-    if revoked is not None:
-        await invalidate_authority(tx, installation_id, revoked, "grant", (grant_id,))
-        await bump_config_revision(tx, installation_id, team_id=revoked)
+    if revoked is None:
+        return False
+    await invalidate_authority(tx, installation_id, revoked, "grant", (grant_id,))
+    await bump_config_revision(tx, installation_id, team_id=revoked)
+    return True
 
 
 async def active_grants(

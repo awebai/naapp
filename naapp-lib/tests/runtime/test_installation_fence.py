@@ -15,6 +15,7 @@ from uuid import uuid4
 import pytest
 
 from aweb_naapp.dispatch import Dispatches, State, apply_dispatch_migrations
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.runtime.authorization import Grant, GrantUnavailable
 from aweb_naapp.runtime.clock import NANOSECONDS_PER_SECOND
 from aweb_naapp.runtime.installation import (
@@ -68,7 +69,7 @@ async def db(test_db_factory):
 @pytest.fixture
 async def setup(db):
     source = Source(grant())
-    return InstallationFence(db, app_id=APP, grants=source), source
+    return InstallationFence(db, app_id=APP, grants=source, reductions=NO_RESTORE_LEDGER), source
 
 
 async def admit(db, fence, current):
@@ -230,7 +231,7 @@ async def test_an_old_replica_key_denial_cannot_permanently_disable_the_current_
     old_fence, old_source = setup
     await admit(db, old_fence, old_source.current)
     current_source = Source(grant(generation=2))
-    current_fence = InstallationFence(db, app_id=APP, grants=current_source)
+    current_fence = InstallationFence(db, app_id=APP, grants=current_source, reductions=NO_RESTORE_LEDGER)
     current = await admit(db, current_fence, current_source.current)
     # During an ordinary rolling update the old digest's key is denied after
     # the new replica already observed generation 2 in the shared database.
@@ -248,7 +249,7 @@ async def test_late_cached_observation_of_an_unseen_old_id_cannot_retire_the_new
     # The old replica fetched before uninstall/reinstall, but its observation
     # reaches the shared fence after the new installation was first recorded.
     old_source = Source(grant("unseen-old-installation"))
-    old_fence = InstallationFence(db, app_id=APP, grants=old_source)
+    old_fence = InstallationFence(db, app_id=APP, grants=old_source, reductions=NO_RESTORE_LEDGER)
     fence, source = setup
     source.current = grant("current-installation", generation=2)
     await fence.refresh(TEAM)
@@ -356,7 +357,7 @@ async def test_expiry_is_rechecked_after_waiting_for_the_fence_lock(db, setup):
 async def test_app_fences_do_not_share_installations(db, setup):
     fence, source = setup
     admitted = await admit(db, fence, source.current)
-    other = InstallationFence(db, app_id="unrelated", grants=source)
+    other = InstallationFence(db, app_id="unrelated", grants=source, reductions=NO_RESTORE_LEDGER)
     # Isolate app identity: IDs and generations deliberately match.
     await admit(db, other, source.current)
     await check(db, fence, admitted)
@@ -379,7 +380,7 @@ async def hooked(db):
         await tx.execute("DELETE FROM fixture_authority WHERE team_id = $1", team_id)
 
     source = Source(grant())
-    fence = InstallationFence(db, app_id=APP, grants=source, on_retire=on_retire)
+    fence = InstallationFence(db, app_id=APP, grants=source, on_retire=on_retire, reductions=NO_RESTORE_LEDGER)
     return fence, source, on_retire
 
 
@@ -418,7 +419,7 @@ async def test_a_down_app_retires_old_authority_before_admitting_a_reinstall(db,
     await db.execute("INSERT INTO fixture_authority VALUES ($1)", TEAM)
     # A restarted replica never observed the remote uninstall, but shares the
     # durable prior ID. Retirement and hook effects precede the new admission.
-    restarted = InstallationFence(db, app_id=APP, grants=source, on_retire=hook)
+    restarted = InstallationFence(db, app_id=APP, grants=source, on_retire=hook, reductions=NO_RESTORE_LEDGER)
     new = await admit(db, restarted, grant("installation-2", generation=2))
     assert new.installation_id == "installation-2"
     assert await db.fetch_value("SELECT count(*) FROM fixture_authority") == 0
@@ -434,7 +435,7 @@ async def test_retirement_hook_failure_rolls_back_both_authority_and_new_identit
         await hook(tx, team_id)
         raise RuntimeError("authority cleanup failed")
 
-    failing = InstallationFence(db, app_id=APP, grants=source, on_retire=failing_hook)
+    failing = InstallationFence(db, app_id=APP, grants=source, on_retire=failing_hook, reductions=NO_RESTORE_LEDGER)
     with pytest.raises(RuntimeError, match="cleanup failed"):
         await admit(db, failing, grant("installation-2", generation=2))
     assert await db.fetch_value("SELECT installation_id FROM {{tables.installation_fences}}") == "installation-1"

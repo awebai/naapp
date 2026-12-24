@@ -229,7 +229,7 @@ wheels = [
 
 [[package]]
 name = "aweb-logs"
-version = "0.2.0"
+version = "0.2.1"
 source = { editable = "." }
 dependencies = [
     { name = "aweb-naapp", extra = ["egress", "hooks", "runtime"] },
@@ -268,7 +268,7 @@ dev = [
 
 [[package]]
 name = "aweb-naapp"
-version = "0.7.0"
+version = "0.7.1"
 source = { editable = "../../naapp-lib" }
 
 [package.optional-dependencies]
@@ -352,7 +352,7 @@ dev = [
 
 [[package]]
 name = "aweb-naapp-testing"
-version = "0.7.0"
+version = "0.7.1"
 source = { editable = "../../naapp-lib/testing" }
 dependencies = [
     { name = "aiosmtpd" },

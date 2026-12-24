@@ -21,6 +21,7 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -35,6 +36,7 @@ from aweb_naapp.hooks.owner_act import (
     _require_subject,
     _verified,
 )
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER, Reductions
 
 __all__ = [
     "OwnerActVerifier",
@@ -47,6 +49,10 @@ MIGRATIONS_PATH = Path(__file__).resolve().parent / "migrations"
 # How long a team key read in prepare stays current: the registry cache bound.
 KEY_FRESHNESS = timedelta(seconds=60)
 MIGRATIONS_MODULE = "aweb_naapp_hooks"
+# Restore tombstone (aweb-acyp 5b-3): a consumed nonce, deferred in the act's
+# transaction, so a restore never accepts a committed act again. An act never
+# confirmed may not have taken effect: its nonce is not burnt.
+NONCE_CONSUMED = "owner-act-nonce-consumed"
 
 
 async def apply_owner_act_migrations(db: AsyncDatabaseManager) -> None:
@@ -103,7 +109,10 @@ class OwnerActVerifier:
 
     ``team_key_for`` returns the team's current key read from its registry,
     cached at most 60 seconds, so a rotated-out key stops verifying within
-    that bound. ``clock`` returns a timezone-aware now.
+    that bound. ``clock`` returns a timezone-aware now. ``reductions`` is the
+    app's restore ledger and ``nonces`` the manager of the nonce table it
+    consumes into; NO_RESTORE_LEDGER, for an app that keeps no restore
+    ledger, needs no manager.
     """
 
     def __init__(
@@ -113,12 +122,22 @@ class OwnerActVerifier:
         audience: str,
         acts: Sequence[str],
         team_key_for: Callable[[str], Awaitable[str]],
+        reductions: Reductions,
+        nonces: AsyncDatabaseManager | None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         if not scope or not audience or not acts:
             raise Refused(
                 "verifier_misconfigured", "a scope, an audience and a vocabulary are required"
             )
+        if nonces is None and reductions is not NO_RESTORE_LEDGER:
+            raise Refused("verifier_misconfigured", "a restore ledger needs the nonce table")
+        self._reductions = reductions
+        self._schema = (nonces.schema or "public") if nonces is not None else None
+        if nonces is not None:
+            reductions.bind(MIGRATIONS_MODULE, nonces)
+            reduce = partial(_reduce_nonce_consumed, reductions)
+            reductions.register(NONCE_CONSUMED, reduce, unconfirmed=partial(_keep, reductions))
         self.scope = scope
         self.audience = audience
         self.acts = tuple(acts)
@@ -213,6 +232,15 @@ class OwnerActVerifier:
         )
         if inserted is None:
             raise Refused("nonce_reused", act.nonce)
+        await self._reductions.defer(
+            tx,
+            NONCE_CONSUMED,
+            {"schema": self._schema, "scope": self.scope, "team_id": act.team_id, "nonce": act.nonce},
+            {
+                "act_sha256": hashlib.sha256(prepared._signing).hexdigest(),
+                "expires_at": act.expires_at.replace(tzinfo=UTC).isoformat(),
+            },
+        )
         return _verified(act, int(await tx.fetch_value("SELECT txid_current()")))
 
 
@@ -233,3 +261,36 @@ async def prune_owner_act_nonces(db: AsyncDatabaseManager, *, now: datetime) -> 
         now - CLOCK_SKEW,
     )
     return len(deleted)
+
+
+async def _reduce_nonce_consumed(
+    reductions: Reductions,
+    tx: TransactionManager,
+    key: Mapping[str, Any],
+    record: Mapping[str, Any],
+) -> None:
+    """Consume the nonce again, unless its act can no longer verify (it
+    would be pruned)."""
+    db = reductions.manager(MIGRATIONS_MODULE, key["schema"])
+    await tx.connection.execute(
+        db.prepare_query(
+            "INSERT INTO {{tables.owner_act_nonces}} (scope, team_id, nonce, act_sha256, expires_at) "
+            "SELECT $1, $2, $3, $4, $5 WHERE $5 >= clock_timestamp() - $6::interval "
+            "ON CONFLICT DO NOTHING"
+        ),
+        key["scope"],
+        key["team_id"],
+        key["nonce"],
+        record["act_sha256"],
+        datetime.fromisoformat(record["expires_at"]),
+        CLOCK_SKEW,
+    )
+
+
+async def _keep(
+    reductions: Reductions,
+    tx: TransactionManager,
+    key: Mapping[str, Any],
+    record: Mapping[str, Any],
+) -> None:
+    """An act never confirmed may not have taken effect: its nonce stays free."""

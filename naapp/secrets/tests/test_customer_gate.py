@@ -2,6 +2,7 @@ import asyncio
 import json
 import sys
 
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.roles import begin_holding, end_holding
 
 from tests.human_owner import fixture_principal
@@ -85,7 +86,7 @@ async def test_gate_refuses_a_retained_setup_owner_and_then_its_remaining_sessio
         evidence_ref="fixture-private-evidence",
     )
     async with console.db.transaction() as tx:
-        assert await end_holding(tx, **role)
+        assert await end_holding(tx, **role, reductions=NO_RESTORE_LEDGER)
 
     exit_code, section = await observe(configured, credential_file, setup)
     assert exit_code == 0 and not section["passed"] and section["readable"]

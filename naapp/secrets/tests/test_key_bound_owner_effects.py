@@ -86,6 +86,7 @@ async def containment_service(journey, tmp_path, *, prepared=True):
         governance=partial(w.credential_audit._producer().enqueue, hook="post-governance-hook"),
         credential_audit=w.credential_audit,
         tombstones=Tombstones.recording_nothing(),
+        reductions=NO_RESTORE_LEDGER,
         prepare_key_bound=journey.factory.prepare if prepared else None,
     )
 

@@ -18,6 +18,7 @@ from aweb_naapp.runtime.health import mount_health
 from aweb_naapp.runtime.installation import InstallationRefused, apply_installation_migrations
 from aweb_naapp.runtime.operator_egress import OperatorEgress
 from aweb_naapp.runtime.team_auth import refusal
+from awid.dns_verify import DomainVerifier
 from awid.external_authority import TXTOutcomeResolver
 from awid.standing_clock import TimeInterval
 from fastapi import Body, Depends, FastAPI, HTTPException, Request
@@ -129,6 +130,7 @@ def create_app(
     *,
     awid_transport: httpx.AsyncBaseTransport | None = None,
     awid_txt_resolver: TXTOutcomeResolver | None = None,
+    awid_domain_verifier: DomainVerifier | None = None,
     resolver: Resolver | None = None,
     clock: Clock = utc_now,
     standing_clock: Callable[[], TimeInterval | None] | None = None,
@@ -146,6 +148,7 @@ def create_app(
         stores=(apply_installation_migrations,),
         awid_transport=awid_transport,
         awid_txt_resolver=awid_txt_resolver,
+        awid_domain_verifier=awid_domain_verifier,
         egress=OperatorEgress.from_settings(resolved, resolver=resolver),
         standing_clock=standing_clock,
     )

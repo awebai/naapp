@@ -169,6 +169,7 @@ async def confirmation_journey(journey, tmp_path):  # noqa: F811
         governance=partial(producer.enqueue, hook="post-governance-hook"),
         credential_audit=w.credential_audit,
         tombstones=Tombstones.recording_nothing(),
+        reductions=NO_RESTORE_LEDGER,
     )
     writer = ChangeSets(
         w.db,

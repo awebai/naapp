@@ -34,7 +34,7 @@
     });
     button.disabled = false;
   }
-  // Removing one agent from an owner-defined role narrows only that agent's access.
+  // Removing one member from an owner-defined role narrows only that member's access.
   for (const button of document.querySelectorAll(".access-remove-member")) {
     button.addEventListener("click", async () => {
       if (!window.confirm(button.textContent + "?")) return;
@@ -49,7 +49,7 @@
         );
         window.location.reload();
       } catch {
-        failed(button, "The agent could not be removed from the role. Try again.");
+        failed(button, "The member could not be removed from the role. Try again.");
       }
     });
     button.disabled = false;

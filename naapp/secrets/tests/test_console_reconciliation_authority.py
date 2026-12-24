@@ -112,7 +112,7 @@ async def test_authority_lost_after_request_authentication_refuses_preparation(w
     console, current = await caller(world)
     if revoked == "owner":
         async with world.db.transaction() as tx:
-            await unassign(tx, ALICE, OWNER_ROLE)
+            await unassign(tx, ALICE, OWNER_ROLE, reductions=NO_RESTORE_LEDGER)
     elif revoked == "login":
         await world.db.execute(
             "UPDATE {{tables.passkey_credentials}} SET revoked_at=clock_timestamp()"

@@ -1,6 +1,6 @@
 [project]
 name = "aweb-naapp"
-version = "0.8.0"
+version = "0.9.0"
 description = "Reusable Native Agentic App (naapp) docs surface: shared chrome, the aweb design system, and manifest-driven llms.txt and reference generators."
 readme = "README.md"
 license = { text = "MIT" }
@@ -25,7 +25,7 @@ nonces = ["pgdbm>=0.5.0"]
 # Request-time runtime code under aweb_naapp.runtime. The docs
 # surface (`import aweb_naapp`) never imports these.
 runtime = [
-  # The first awid release with the principal-attestation records the runtime reads.
+  # The awid release whose registry, identity and standing reads the runtime is built on.
   "awid-service>=0.5.44",
   "fastapi>=0.116.1",
   "httpx>=0.28.1",

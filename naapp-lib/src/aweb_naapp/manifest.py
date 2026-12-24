@@ -1227,30 +1227,6 @@ def _validate_hooks(hooks: dict[str, Any] | None, tools: dict[str, _Tool]) -> No
 
 
 @dataclass(frozen=True)
-class Attestation:
-    """A request's aweb.principal-attestation/1 as its verifier left it: whether
-    it verified, and its payload. Verification is not part of this module."""
-
-    verified: bool
-    payload: Mapping[str, Any] | None
-
-
-def caller_context(attestation: Attestation | None) -> str:
-    """The invocation context a request may use. No attestation means an agent
-    caller; a dashboard is never inferred."""
-    if attestation is None:
-        return AGENT
-    if not attestation.verified:
-        raise _refuse("attestation_invalid", "principal attestation did not verify")
-    channel = (attestation.payload or {}).get("channel")
-    if channel == "dashboard":
-        return SURFACE
-    if channel in ("mcp_l2", "api"):
-        return AGENT
-    raise _refuse("channel_invalid", "principal attestation channel is missing or not recognised")
-
-
-@dataclass(frozen=True)
 class Manifest:
     """Validated manifest bytes of either version, resolved."""
 
@@ -1304,19 +1280,6 @@ class Manifest:
         """The declared keys usable for one purpose, as ``{kid: did_key}`` in
         manifest order. A version 1 event emitter serves only ``app-event``."""
         return {kid: did_key for kid, did_key, purposes in self.app_keys if purpose in purposes}
-
-    def check_invocation_context(self, tool: str, attestation: Attestation | None) -> None:
-        """Refuse a call whose caller context is outside the tool's contexts.
-
-        It only refuses: passing grants nothing, and the call still faces the
-        app's grants, roles and policy.
-        """
-        caller = caller_context(attestation)
-        contexts = self.tool_contexts(tool)
-        if contexts is None:
-            raise _refuse("tool_not_found", f"tool {tool!r} not found")
-        if caller not in contexts:
-            raise _refuse("tool_context_denied", f"tool {tool!r} is not available to {caller} callers")
 
     def check_answer_payload(self, tool: str, body: Any) -> None:
         """Refuse a version 2 body that carries an ``answer`` member, top-level

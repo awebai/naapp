@@ -111,7 +111,6 @@ def configure_use(secret_id, owner, member, subnet):
             "open_request": True,
             "request": {"max_bytes": 65536},
             "result": {"max_bytes": 65536},
-            "requires_attestation": None,
             "distinct_approver": "not_required",
         }
     )

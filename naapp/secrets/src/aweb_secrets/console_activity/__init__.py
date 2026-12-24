@@ -143,7 +143,7 @@ def _render(page: ActivityPage, limit: int, team_id: str) -> str:
         for name, value in (
             ("Time", _escaped(entry.occurred_at.isoformat())),
             ("Outcome", _escaped(entry.outcome)),
-            ("Agent", agent),
+            ("Member", agent),
             *((label, _escaped(data.get(field))) for field, label in _LABELS),
         ):
             if value is not None:

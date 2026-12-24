@@ -471,6 +471,7 @@ async def _compose(
         governance=governance,
         credential_audit=credentials,
         tombstones=tombstones,
+        reductions=approval_reductions,
         prepare_key_bound=prepare_key_bound,
     )
     writer = ChangeSets(

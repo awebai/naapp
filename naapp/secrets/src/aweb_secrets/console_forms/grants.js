@@ -33,7 +33,7 @@
     url: "Enter an exact HTTPS URL without query parameters or wildcards.",
     secret_ref: "Enter the name of an active secret in this team.",
     who: "Choose who may use this credential.",
-    agents: "Pick or enter at least one permanent agent id (did:aw:…), each once.",
+    agents: "Pick or enter at least one member id (did:aw:…), each once.",
     access: "A sensitive credential can only be used through one exact operation.",
     destinations: "Enter HTTPS hosts and paths, one per line, and choose at least one method.",
     mailbox: "Check the mailbox object ID and email address, the Graph certificate configuration and the vault member DIDs.",

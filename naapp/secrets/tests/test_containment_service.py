@@ -52,6 +52,7 @@ async def service(uses):  # noqa: F811
         governance=partial(producer.enqueue, hook="post-governance-hook"),
         credential_audit=w.credential_audit,
         tombstones=w.tombstones,
+        reductions=w.reductions,
     )
 
 
@@ -102,7 +103,7 @@ async def test_role_and_team_are_checked_before_containment(uses):  # noqa: F811
     svc = await service(uses)
     before = await uses.world.db.fetch_value("SELECT count(*) FROM {{tables.outbox_events}}")
     async with uses.world.db.transaction() as tx:
-        await unassign(tx, ALICE, OWNER_ROLE)
+        await unassign(tx, ALICE, OWNER_ROLE, reductions=NO_RESTORE_LEDGER)
     with pytest.raises(ContainmentRefused) as refused:
         await act(svc, uses)
     assert refused.value.code == "owner_required"

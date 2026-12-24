@@ -30,6 +30,7 @@ async def test_app_role_removal_withholds_stage_while_remaining_holder_can_answe
 ):
     from pgdbm import AsyncDatabaseManager
 
+    from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
     from aweb_naapp.roles import PrincipalKey, apply_roles_migrations, assign, has_role, unassign
 
     env, *_ = app_request_context
@@ -63,9 +64,13 @@ async def test_app_role_removal_withholds_stage_while_remaining_holder_can_answe
         proposal_sha256="sha256:" + "d" * 64,
     )
     async with app_db.transaction() as tx:
-        await unassign(tx, PrincipalKey(TEAM, env.actors["bob"].did), role)
+        await unassign(
+            tx, PrincipalKey(TEAM, env.actors["bob"].did), role, reductions=NO_RESTORE_LEDGER
+        )
         if remove_all:
-            await unassign(tx, PrincipalKey(TEAM, env.actors["carol"].did), role)
+            await unassign(
+                tx, PrincipalKey(TEAM, env.actors["carol"].did), role, reductions=NO_RESTORE_LEDGER
+            )
     responses = {}
     for actor in ("bob", "carol"):
         # The owning app reads S5's real role map before it signs. Core sees

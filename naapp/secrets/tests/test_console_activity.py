@@ -150,7 +150,7 @@ async def test_activity_owner_revocation_and_f6_are_checked_before_read(world):
         assert response.status_code == 503 and str(event_id) not in response.text
         await world.fence.refresh(TEAM)
         async with world.db.transaction() as tx:
-            await unassign(tx, ALICE, OWNER_ROLE)
+            await unassign(tx, ALICE, OWNER_ROLE, reductions=NO_RESTORE_LEDGER)
         response = await human.get("/activity/events")
         assert response.status_code == 401 and str(event_id) not in response.text
         assert "Max-Age=0" in response.headers["set-cookie"]

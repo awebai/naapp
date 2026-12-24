@@ -20,6 +20,7 @@ from aweb_naapp.hooks.producer import (
     hook_targets,
 )
 from aweb_naapp.outbox import Acked, Cancelled, RetryPolicy, drain
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.roles import unassign
 from aweb_naapp_testing.owner_acts import INSTALLATION_ID
 
@@ -191,7 +192,7 @@ async def test_only_a_current_owner_reads_audit_delivery_on_the_human_origin(acc
         shown = await human.get("/audit-delivery")
         assert shown.status_code == 200 and str(fault) in shown.text
         async with db.transaction() as tx:
-            await unassign(tx, ALICE, OWNER_ROLE)
+            await unassign(tx, ALICE, OWNER_ROLE, reductions=NO_RESTORE_LEDGER)
         withdrawn = await human.get("/audit-delivery")
         assert withdrawn.status_code in (303, 401, 403)
         assert str(fault) not in withdrawn.text and LOGS not in withdrawn.text
@@ -207,7 +208,7 @@ async def test_an_owner_withdrawal_under_the_read_hides_every_fault(access):  # 
 
         async def withdraw():
             async with db.transaction() as tx:
-                await unassign(tx, ALICE, OWNER_ROLE)
+                await unassign(tx, ALICE, OWNER_ROLE, reductions=NO_RESTORE_LEDGER)
                 holding.set()
                 await release.wait()
 
@@ -267,7 +268,7 @@ async def test_only_the_current_owner_is_told_on_the_home_of_audit_delivery_faul
         await sign_in(access.world, human, owner_scope(INSTALLATION_ID, TEAM, ALICE.principal_did))
         owner_home = await human.get("/")
         async with db.transaction() as tx:
-            await unassign(tx, ALICE, OWNER_ROLE)
+            await unassign(tx, ALICE, OWNER_ROLE, reductions=NO_RESTORE_LEDGER)
         withdrawn_home = await human.get("/")
     assert approver_home.status_code == 200 and banners(approver_home.text) == []
     assert owner_home.status_code == 200

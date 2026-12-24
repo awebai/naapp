@@ -283,8 +283,7 @@ class _RepeatFence:
     """The repeat's authority, re-read from stored rows in one transaction.
 
     BrokerFence compares the original's exact intent: principal, generation,
-    grant, policy, the frozen operation digest and secret version. There is
-    no attestation evidence to replay, so a policy that requires one refuses.
+    grant, policy, the frozen operation digest and secret version.
     """
 
     def __init__(
@@ -468,7 +467,6 @@ class BrokerRequests:
             request=inputs.request,
             dispatch_id=dispatch_id,
             headers=inputs.headers,
-            attestation=submission.authorization.attestation,
             clock=self._clock,
             derived_max_ttl_s=self._derived_max_ttl_s,
             internal_destinations=self._internal_destinations,
@@ -679,7 +677,6 @@ class BrokerRequests:
                         grant=auth.grant,
                         principal=auth.principal,
                         request=inputs.request,
-                        attestation=auth.attestation,
                         now=self._clock(),
                         clock=self._clock,
                         derived_max_ttl_s=self._derived_max_ttl_s,
@@ -1360,7 +1357,6 @@ class BrokerRequests:
                 request=inputs.request,
                 dispatch_id=continuation_id,
                 headers=inputs.headers,
-                attestation=None,
                 clock=self._clock,
                 derived_max_ttl_s=self._derived_max_ttl_s,
                 internal_destinations=self._internal_destinations,

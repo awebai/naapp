@@ -122,7 +122,6 @@ class RunDispatchAuthority:
             grant=self._grant,
             principal=self._original.principal,
             plan=self._original.plan,
-            attestation=self._original.attestation,
         )
         secret_ids = sorted(
             {secret_id for slot in prepared.slots for secret_id in slot.ancestry_ids}

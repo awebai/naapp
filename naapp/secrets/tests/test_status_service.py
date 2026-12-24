@@ -5,6 +5,7 @@ import secrets
 from dataclasses import replace
 
 import pytest
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.roles import principal_key, unassign
 from aweb_naapp.runtime.authorization import Authorization, DeclaredTool
 
@@ -145,7 +146,7 @@ async def test_current_grant_and_owner_role_are_required_for_retrieval(db, fence
         await service.get(ref="broker-request", authorization=authorization(holder))
     ).status == 404
     async with db.transaction() as tx:
-        await unassign(tx, principal_key(holder), "secrets.owner")
+        await unassign(tx, principal_key(holder), "secrets.owner", reductions=NO_RESTORE_LEDGER)
     assert (
         await service.get(ref=admission.intent_id, authorization=authorization(holder))
     ).status == 404

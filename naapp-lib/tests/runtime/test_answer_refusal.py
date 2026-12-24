@@ -16,9 +16,9 @@ from typing import Annotated, Any
 
 import httpx
 import pytest
-from aweb_naapp_testing import REGISTRY_URL, Member, attested
+from aweb_naapp_testing import REGISTRY_URL, Member
+from aweb_naapp_testing.human_members import human_namespace
 from fastapi import Depends, FastAPI, Request
-from nacl.signing import SigningKey
 from pydantic import Field
 from pydantic_settings import SettingsConfigDict
 
@@ -35,7 +35,6 @@ from .test_runtime_manifest_vectors import _as_template
 MANIFEST = V2["base_manifests"]["v2"]
 ORIGIN = MANIFEST["app"]["origin"]
 SCOPES = frozenset(scope for tool in MANIFEST["tools"] for scope in tool["scopes"])
-CUSTODIAN = "custodian.example"
 
 # The app's page action definitions: action_id to kind.
 PAGE_ACTIONS = {"refresh": "command", "approve": "answer"}
@@ -102,6 +101,8 @@ async def _running(
         migrations_path=migrations,
         manifest_path=manifest_path,
         awid_transport=registry.transport,
+        # A member with a stable ID has its identity read under the namespace's authority.
+        awid_domain_verifier=registry.namespace_authority,
     )
     app = FastAPI(lifespan=runtime.lifespan)
     authorized = runtime.authorized(grants=AllGranted(), policy=allow_all, action_kind=action_kind)
@@ -116,11 +117,9 @@ async def _running(
             yield client
 
 
-async def _post(client, member, path: str, body: dict[str, Any], **attestation: Any) -> tuple[int, str | None]:
+async def _post(client, member, path: str, body: dict[str, Any]) -> tuple[int, str | None]:
     content = json.dumps(body).encode()
     headers = member.headers(aud=ORIGIN, method="POST", path=path, body=content)
-    if attestation:
-        headers = attested(member, headers, **attestation)
     response = await client.post(path, content=content, headers={**headers, "Content-Type": "application/json"})
     if response.status_code == 200:
         return 200, None
@@ -189,15 +188,18 @@ async def test_a_body_carrying_an_answer_member_is_refused_outside_the_answer_to
     assert top_level == nested == (403, "answer_payload_refused")
 
 
-async def test_the_answer_tool_takes_answers_from_a_surface(registry, app_database_url, tmp_path, member):
-    issuer = SigningKey.generate()
-    await registry.add_custody(member, custodian_id=CUSTODIAN, issuer=issuer)
-    async for client in _running(registry, app_database_url, tmp_path, action_kind=page_action_kind):
-        outcome = await _post(
-            client, member, ANSWER, {"request": {"action_id": "approve", "answer": {"choice": "accept"}}},
-            issuer=issuer, custodian_id=CUSTODIAN, channel="dashboard",
-        )
-    assert outcome == (200, None)
+async def test_the_answer_tool_takes_answers_from_a_person_and_from_no_agent(
+    registry, app_database_url, tmp_path, member
+):
+    answer = {"request": {"action_id": "approve", "answer": {"choice": "accept"}}}
+    ana = Member(
+        team_id=member.team_id, team_key=member.team_key, alias="ana", certificate_id="cert-ana"
+    )
+    async with human_namespace(registry, member.team_id.split(":", 1)[1]) as namespace:
+        await namespace.register(ana, name="ana")
+        async for client in _running(registry, app_database_url, tmp_path, action_kind=page_action_kind):
+            assert await _post(client, ana, ANSWER, answer) == (200, None)
+            assert await _post(client, member, ANSWER, answer) == (403, "tool_context_denied")
 
 
 async def test_a_raw_body_is_not_inspected_for_answer_members(registry, app_database_url, tmp_path, member):

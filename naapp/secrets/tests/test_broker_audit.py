@@ -659,7 +659,6 @@ async def test_outer_admission_refusal_survives_rolled_back_inner_claim_without_
                 grant=grant,
                 principal=BOB,
                 request=_request(),
-                attestation=None,
                 now=NOW,
                 clock=lambda: NOW,
             )

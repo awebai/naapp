@@ -35,7 +35,6 @@ POLICY_BODY = {
     "open_request": False,
     "request": {"max_bytes": 65536},
     "result": {"max_bytes": 65536},
-    "requires_attestation": None,
     "distinct_approver": "required",
 }
 POLICY_DIGEST = Policy.from_body(POLICY_BODY).digest

@@ -1,6 +1,7 @@
 """Actual owner policy/directory reads share the caller's visibility and rollback."""
 
 import pytest
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.roles import unassign
 
 from aweb_secrets.change_sets import ChangeSetPolicies, change_policy_ref
@@ -25,7 +26,7 @@ async def test_owner_policy_and_directory_see_the_callers_uncommitted_revocation
     with pytest.raises(RollBack):
         async with world.db.transaction() as tx:
             await world.fence.check(tx, world.admitted)
-            await unassign(tx, ALICE, OWNER_ROLE)
+            await unassign(tx, ALICE, OWNER_ROLE, reductions=NO_RESTORE_LEDGER)
             assert await policies.current(ref, tx=tx) is None
             assert await world.directory.candidates(before, {}, tx=tx) == []
             assert not await world.directory.is_current(scope, approver.subject, tx=tx)

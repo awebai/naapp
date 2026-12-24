@@ -30,6 +30,7 @@ from aweb_naapp.runtime.event_emit import AppEvents
 from aweb_naapp.runtime.installation import InstallationRefused
 from aweb_naapp.runtime.team_auth import Principal
 from aweb_naapp_testing import Member
+from aweb_naapp_testing.human_members import human_namespace
 from awid.standing_clock import TimeInterval
 from awid_service.testing import REGISTRY_URL, SERVICE_TOKEN, dns_naming
 from nacl.signing import SigningKey
@@ -145,6 +146,8 @@ async def world_fixture(coordination, test_db_factory, tmp_path):
     app = create_app(
         settings, awid_transport=coordination.registry.transport,
         awid_txt_resolver=dns_naming(DOMAIN, NAMESPACE_KEY),
+        # A member with a stable ID has its identity read under the namespace's authority.
+        awid_domain_verifier=coordination.registry.namespace_authority,
         resolver=coordination.site.resolver(), clock=clock,
         standing_clock=clock.interval,
     )
@@ -185,6 +188,25 @@ async def test_a_member_creates_shows_and_lists_numbered_tasks(world: World) -> 
     ]:
         listed = await world.ok(alice, "GET", f"/v1/tasks?{query}")
         assert [t["number"] for t in listed] == numbers, query
+
+
+async def test_a_person_calls_tasks_as_any_member(world: World) -> None:
+    """Person model N1: a person's call is a team request signed with the
+    person's key, whoever holds that key. Tasks admits it as it admits an
+    agent's, and records the person's stable id and name."""
+    alice = world.teams["ours"][0]
+    ana = Member(team_id=alice.team_id, team_key=alice.team_key, certificate_id="c_ana", alias="ana")
+    async with human_namespace(world.coordination.registry, DOMAIN) as namespace:
+        person = await namespace.register(ana, name="ana")
+    await world.coordination.connect(ana)
+
+    created = await world.ok(ana, "POST", "/v1/tasks", {"title": "Asked by a person"})
+
+    assert created["creator"] == {
+        "team_id": ana.team_id, "did_key": ana.did_key, "did_aw": person.principal,
+        "certificate_id": "c_ana", "alias": "ana",
+    }
+    assert [t["number"] for t in await world.ok(alice, "GET", "/v1/tasks")] == [created["number"]]
 
 
 async def test_comment_add_accepts_text_files_and_legacy_json(world: World) -> None:

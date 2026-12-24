@@ -182,11 +182,12 @@ Team-auth proves neither who holds a key (custody mode), a separate OAuth human
 principal, nor that a request originated in a human surface. Its optional
 `operation` field is informational (`A docs/team-auth-envelope-v2.md:34`–`:38`),
 and mixed custody intentionally shares membership verification (`A
-docs/product-authority-sot.md:114`–`:130`). Any credential policy requiring
-those extra facts needs a separately verified attestation/delegation contract
-(for hosted custody, a Cloud-produced signed attestation is a legitimate candidate);
-unknown proof refuses that policy, never guesses from a header or hostname.
-Ordinary page/tool operations do not gain a new custody-proof prerequisite.
+docs/product-authority-sot.md:114`–`:130`). A person is told from an agent by
+their ID's kind at the registry (aweb's app-manifest contract, "Tool
+invocation contexts"), and who holds a person's key is read from
+`identity_custody` on the address their certificate names; nothing is guessed
+from a header or hostname. Ordinary page/tool operations do not gain a
+custody-proof prerequisite.
 
 ## 2. Portable page format
 
@@ -593,13 +594,11 @@ shared-account subject, so such an approval cannot be expressed. Designation
 names one person and one registered contact, and the owner act attests that it
 is one person. A shared account, shared credential or member identity known to
 be used by more than one person must not be designated, and the host provisions
-one member per person. A `member_session` approval from a member the host does
-not attest as a single person is refused: the `member_session` adapter (pages,
-C2) requires the host's single-person attestation and fails authentication
-without it. Whether the primitive also checks a structural field is decided
-with that adapter's design. A host's attestation is a recorded declaration by
-the owner when designating or inviting that person, carried to the app; it is
-not detection. A passkey is enrolled per person through that person's own
+one member per person. A `member_session` approval from a member who is not a
+registered human ID, current and not revoked, is refused: the `member_session`
+adapter (pages, C2) requires it and fails authentication without it (aweb's
+page-actions contract). The ID's kind is the issuer's statement when it issues
+that person; it is not detection. A passkey is enrolled per person through that person's own
 contact. The primitive records the designated subject and cannot detect sharing
 itself, so this rule is enforced at designation, provisioning and in the
 adapters.
@@ -1287,7 +1286,7 @@ consumer/approval checks, not for aw-hooks design.
 | trace_id minting/propagation | **Fit for the carrier, downstream for the format:** a separate signed `trace_id` payload member, never the `operation` value, is admissible under team-auth v2 (§5). Minting and propagation are the hooks lane's. At A, `cli/go/cmd/aw/doctor_support_bundle.go:532`–`:538` extracts trace fields; this is not manifest-call propagation. |
 | Hook catalog/version and future blocking pre-hooks | **Downstream/out of D1 design:** slot binds catalog/version; unsupported entries remain inactive. No hook names or blocking semantics are approved here. |
 | Shared verifier, hashed/request-bound atomic single-use links | **Fit/change in D1:** shared runtime and capability options above; valid local/global neighbors, revoked/rotated keys and concurrent consume cases required. |
-| Verified custody/connector-human/surface provenance | **Downstream proof change:** same request signature cannot prove custody or an additional human. A separately verified carrier/delegation is needed where policy depends on it. For hosted custody, a Cloud-produced signed attestation is a legitimate candidate, specified by its owner; an unsigned header or hostname is not. |
+| Verified custody/connector-human/surface provenance | **Downstream proof change:** same request signature cannot prove custody or an additional human. A person is told from an agent by their ID's kind at the registry, and custody is read from the address their certificate names; an unsigned header or hostname is not proof. |
 
 ## 11. Revised task graph and acceptance
 

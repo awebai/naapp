@@ -546,6 +546,33 @@ async def test_a_member_removes_a_reader_but_never_the_last(deployment: Deployme
     assert deployment.looked_up == []
 
 
+async def test_a_person_removes_a_reader_as_any_member(deployment: Deployment):
+    """Person model N1: a person's call is a team request signed with the
+    person's key, whoever holds that key. Logs admits it as it admits an
+    agent's."""
+    await designated_reader(deployment, "reader")
+    removed = await designated_reader(deployment, "second-reader")
+    person = await deployment.humans.register(
+        Member(
+            team_id=deployment.member.team_id,
+            team_key=deployment.member.team_key,
+            alias="ana",
+            certificate_id="cert-ana",
+        ),
+        name="ana",
+    )
+    path = REMOVE_READER_TOOL["path"]
+    body = json.dumps({"scope": removed}).encode()
+    headers = person.member.headers(aud=ORIGIN, method="POST", path=path, body=body)
+
+    response = await deployment.agent.post(
+        path, content=body, headers={**headers, "Content-Type": "application/json"}
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json() == {"scope": removed}
+
+
 @pytest.mark.parametrize(
     "body", [{}, {"scope": 7}, {"scope": "x", "extra": 1}], ids=["empty", "number", "extra"]
 )

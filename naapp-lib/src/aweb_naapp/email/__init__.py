@@ -7,6 +7,15 @@ and fails at startup if anything is missing or malformed: ``<PREFIX>EMAIL_SMTP_H
 :func:`aweb_naapp.key_file.read_key_file`; the password is never taken from the
 environment), ``_FROM``, and optionally ``_CA_FILE`` for a private CA.
 
+:meth:`EmailSettings.from_env_if_set` reads the same settings for an app that
+may run with mail unset: it answers ``None`` when none of the settings that name
+a mail service is given (``_SMTP_HOST``, ``_USERNAME``, ``_PASSWORD_FILE``,
+``_FROM``; the port, TLS mode and CA file only shape one), and otherwise reads
+them as :meth:`EmailSettings.from_env` does, so half-set mail still fails at
+startup. A :class:`Mailer` without settings refuses every message with
+``not_configured`` and sends nothing; its :attr:`Mailer.state` is the health
+label an operator reads.
+
 :meth:`Mailer.send` sends one message to one recipient, text and HTML as
 multipart/alternative, through the standard library's smtplib in a worker
 thread. The server's certificate is verified; if TLS cannot be had, nothing is
@@ -28,6 +37,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from email.message import EmailMessage
 from email.utils import parseaddr
+from enum import StrEnum
 from pathlib import Path
 from typing import Literal
 
@@ -39,10 +49,19 @@ logger = logging.getLogger(__name__)
 Tls = Literal["starttls", "implicit"]
 TLS_MODES: tuple[Tls, ...] = ("starttls", "implicit")
 DEFAULT_TIMEOUT_SECONDS = 10.0
+# The settings that name a mail service; the others only shape one.
+IDENTITY_SETTINGS = ("EMAIL_SMTP_HOST", "EMAIL_USERNAME", "EMAIL_PASSWORD_FILE", "EMAIL_FROM")
+
+
+class MailState(StrEnum):
+    """Whether the app sends mail, as its health label reports it."""
+
+    CONFIGURED = "configured"
+    NOT_CONFIGURED = "not_configured"
 
 
 class EmailNotSent(Exception):
-    """A message was not delivered. ``code`` is one of ``tls_unavailable``,
+    """A message was not delivered. ``code`` is one of ``not_configured``, ``tls_unavailable``,
     ``auth_failed``, ``recipient_refused``, ``message_refused``,
     ``connection_failed`` or ``timeout``; the message never carries the body."""
 
@@ -70,6 +89,20 @@ class EmailSettings:
     sender: str
     password: str = field(repr=False)
     ca_file: Path | None = None
+
+    @classmethod
+    def from_env_if_set(
+        cls, prefix: str, *, environ: Mapping[str, str] | None = None
+    ) -> EmailSettings | None:
+        """``None`` when no setting under ``prefix`` names a mail service, the
+        settings otherwise, read as :meth:`from_env` reads them."""
+        env = os.environ if environ is None else environ
+        given = (
+            prefix + name + suffix for name in IDENTITY_SETTINGS for suffix in ("", "_FILE")
+        )
+        if prefix + "EMAIL_PASSWORD" not in env and not any(env.get(key, "").strip() for key in given):
+            return None
+        return cls.from_env(prefix, environ=env)
 
     @classmethod
     def from_env(cls, prefix: str, *, environ: Mapping[str, str] | None = None) -> EmailSettings:
@@ -124,16 +157,28 @@ def masked(address: str) -> str:
 
 class Mailer:
     def __init__(
-        self, settings: EmailSettings, *, timeout: float = DEFAULT_TIMEOUT_SECONDS
+        self, settings: EmailSettings | None, *, timeout: float = DEFAULT_TIMEOUT_SECONDS
     ) -> None:
         if timeout <= 0:
             raise ValueError("the email timeout must be positive")
         self._settings = settings
         self._timeout = timeout
 
+    @property
+    def configured(self) -> bool:
+        return self._settings is not None
+
+    @property
+    def state(self) -> MailState:
+        return MailState.CONFIGURED if self.configured else MailState.NOT_CONFIGURED
+
     async def send(self, message: Message) -> None:
         """Deliver ``message``, or raise :class:`EmailNotSent`. A header holding a
-        line break raises ValueError before anything is sent."""
+        line break raises ValueError before anything is sent. Without settings,
+        every message is refused with ``not_configured``."""
+        if self._settings is None:
+            logger.warning("email to %s not sent: not_configured", masked(message.to))
+            raise EmailNotSent("not_configured")
         prepared = self._prepared(message)
         try:
             await asyncio.to_thread(self._deliver, prepared, message.to)
@@ -143,6 +188,7 @@ class Mailer:
         logger.info("email sent to %s", masked(message.to))
 
     def _prepared(self, message: Message) -> EmailMessage:
+        assert self._settings is not None
         prepared = EmailMessage()
         prepared["From"] = self._settings.sender
         prepared["To"] = message.to
@@ -153,6 +199,7 @@ class Mailer:
 
     def _deliver(self, prepared: EmailMessage, to: str) -> None:
         s = self._settings
+        assert s is not None
         context = ssl.create_default_context(cafile=str(s.ca_file) if s.ca_file else None)
         smtp: smtplib.SMTP | None = None
         try:
@@ -196,4 +243,4 @@ class Mailer:
                     smtp.close()
 
 
-__all__ = ["EmailNotSent", "EmailSettings", "Mailer", "Message", "masked"]
+__all__ = ["EmailNotSent", "EmailSettings", "MailState", "Mailer", "Message", "masked"]

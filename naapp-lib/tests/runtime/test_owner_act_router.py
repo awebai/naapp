@@ -32,6 +32,7 @@ from aweb_naapp.hooks.owner_act import HUMAN_ROLE_ACTS, HumanCredential
 from aweb_naapp.hooks.owner_act_nonces import OwnerActVerifier, apply_owner_act_migrations
 from aweb_naapp.manifest import canonical_bytes, load_manifest
 from aweb_naapp.ratelimit import apply_ratelimit_migrations
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.runtime.app import NaappRuntime
 from aweb_naapp.runtime.installation import apply_installation_migrations
 from aweb_naapp.runtime.owner_act_delivery import (
@@ -320,6 +321,7 @@ async def world(tmp_path, human, coordination, test_db_factory):
         limiter=OwnerActLimiter(
             client_identity=ClientIdentity(), limit=30, window=timedelta(hours=1)
         ),
+        reductions=NO_RESTORE_LEDGER,
     )
     app.include_router(router)
     async with app.router.lifespan_context(app):

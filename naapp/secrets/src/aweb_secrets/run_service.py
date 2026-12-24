@@ -412,7 +412,7 @@ class RunDispatch:
         view = await self._registration_view(auth.grant.team_id)
         try:
             with self._use_audit.prepared_view(view):
-                async with self._db.transaction() as tx:
+                async with self._tombstones.transaction(self._db) as tx:
                     scope = await self._fence.admit(tx, auth.grant)
                     row = await tx.fetch_one(
                         "SELECT dispatch_id FROM {{tables.run_contexts}} WHERE installation_id=$1"
@@ -550,7 +550,7 @@ class RunDispatch:
         pending: tuple[PendingRunApproval, ...] = ()
         async with self._db.transaction() as discovery:
             candidate = await jobs.current_job(discovery, auth.grant.installation_id, job)
-        async with self._db.transaction() as tx:
+        async with self._tombstones.transaction(self._db) as tx:
             scope = await self._fence.admit(tx, auth.grant)
             who = principal_key(auth.principal)
             previous = await tx.fetch_one(
@@ -1236,7 +1236,7 @@ class RunDispatch:
         # such as audit_target_unavailable; record other causes as unavailable.
         if not packaged_catalog().hooks[_HOOK].fields["refusal_code"].accepts(cause):
             cause = "runner_unavailable"
-        async with self._db.transaction() as tx:
+        async with self._tombstones.transaction(self._db) as tx:
             scope = await self._fence.admit(tx, grant)
             if scope != original.installation:
                 raise RunnerRefused("runner_dispatch_unknown")
@@ -1254,6 +1254,9 @@ class RunDispatch:
                 revoked_by="secrets",
                 reason=cause,
                 tx=tx,
+            )
+            await self._tombstones.dispatch_closed(
+                tx, original.dispatch_id, State.REFUSED, from_state=State(state)
             )
             await self._machine(original, refusal_code=cause).refuse(tx, original.dispatch_id)
             await self._consume(tx, submission, grant)
@@ -1548,7 +1551,7 @@ class RunDispatch:
             if refusal is not None
             else await self._original_redaction(dispatch_ref, submission, grant, parsed.runner_id)
         )
-        async with self._db.transaction() as tx:
+        async with self._tombstones.transaction(self._db) as tx:
             scope = await self._fence.admit(tx, grant)
             await self._consume(tx, submission, grant)
             original = await self._assigned(tx, dispatch_ref, parsed.runner_id, grant)
@@ -1648,6 +1651,9 @@ class RunDispatch:
         if await self._record(
             tx, original, State.NOT_SENT, ToolReply(200, receipt), None, approvals
         ):
+            await self._tombstones.dispatch_closed(
+                tx, original.dispatch_id, State.REFUSED, from_state=State.NOT_SENT
+            )
             await self._machine(original, refusal_code=code).refuse(tx, original.dispatch_id)
         await tx.execute(
             "UPDATE {{tables.run_deliveries}} SET report_sha256=$2 WHERE dispatch_id=$1",
@@ -1859,7 +1865,7 @@ class RunDispatch:
         )
         for row in unclaimed:
             try:
-                async with self._db.transaction() as tx:
+                async with self._tombstones.transaction(self._db) as tx:
                     original = await original_run(tx, row["dispatch_id"])
                     if original is None:
                         raise UseAuditUnavailable()

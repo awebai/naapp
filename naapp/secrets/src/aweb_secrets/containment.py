@@ -324,7 +324,7 @@ class Containment:
         }
         if principal.did_aw:
             actor["did_aw"] = principal.did_aw
-        async with self.db.transaction() as tx:
+        async with self.tombstones.transaction(self.db) as tx:
             installed = await self.fence.admit(tx, grant)
             if action == "revoke-approver":
                 await prepare_retirement(tx, installation=installed)
@@ -381,7 +381,7 @@ class Containment:
         lookup. All authority, effects and the governance outbox share this tx.
         """
         self._validate(request_id, action, target, credential_id, member_principal)
-        async with self.db.transaction() as tx:
+        async with self.tombstones.transaction(self.db) as tx:
             await self.fence.check(tx, admitted)
             self._session_unexpired(session)
             _, role_present = await self._authorize_console(

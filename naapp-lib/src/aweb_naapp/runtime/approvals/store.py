@@ -38,8 +38,9 @@ from aweb_naapp.runtime.links import LinkLifetime
 MIGRATIONS = Path(__file__).parent / "migrations"
 MIGRATION_MODULE = "aweb_naapp_approvals"
 
-# Restore tombstones (aweb-acyp 5b-1): each recorded at the write, before the
-# act's transaction commits, with the state the act moved the row from.
+# Restore tombstones (aweb-acyp 5b-1, (b)): each deferred in the act's
+# transaction with the state the act moved the row from, so an act refused at
+# any later step (its audit, a link already used, a fence) records nothing.
 REVOKED = "approvals-revoked"
 REJECTED = "approvals-rejected"
 CANDIDATE_RETIRED = "approvals-candidate-retired"
@@ -303,7 +304,7 @@ class _PgLockedApproval:
         other candidate's link."""
         if state is ApprovalState.REJECTED:
             assert self.approval is not None
-            await self._reductions.record(
+            await self._reductions.defer(
                 self.transaction,
                 REJECTED,
                 {"approval_id": self.approval.approval_id, "schema": self._schema},
@@ -312,8 +313,8 @@ class _PgLockedApproval:
                     "decided_subject": decided_by.subject,
                     "authenticator": decided_by.assurance.value,
                     "auth_evidence_ref": decided_by.evidence_ref,
+                    "from_state": self.approval.state.value,
                 },
-                from_state=self.approval.state.value,
             )
         approval = await self._update(
             "state = $2, decided_scope = $3, decided_subject = $4, authenticator = $5, "
@@ -342,12 +343,11 @@ class _PgLockedApproval:
 
     async def revoke(self, at: datetime) -> Approval:
         assert self.approval is not None
-        await self._reductions.record(
+        await self._reductions.defer(
             self.transaction,
             REVOKED,
             {"approval_id": self.approval.approval_id, "schema": self._schema},
-            {},
-            from_state=self.approval.state.value,
+            {"from_state": self.approval.state.value},
         )
         approval = await self._update(
             "state = CASE WHEN state = 'consumed' THEN state ELSE 'revoked' END, revoked_at = $2",
@@ -385,12 +385,6 @@ class PgApprovalStore:
     def __init__(self, db: AsyncDatabaseManager, *, reductions: Reductions) -> None:
         """``reductions`` is the app's restore ledger, or NO_RESTORE_LEDGER for
         an app that keeps none. A ledger must reduce this store's database."""
-        try:
-            content = reductions.content
-        except AttributeError:
-            content = None
-        if content is not None and _dsn(content) != _dsn(db):
-            raise ValueError("the restore ledger must reduce this store's content database")
         self.db = db
         self._reductions = reductions
         self._schema = db.schema or "public"
@@ -413,7 +407,7 @@ class PgApprovalStore:
     @asynccontextmanager
     async def transaction(self, tx: TransactionManager | None) -> AsyncIterator[TransactionManager]:
         if tx is None:
-            async with self.db.transaction() as own:
+            async with self._reductions.transaction(self.db) as own:
                 yield own
         else:
             async with TransactionManager(tx.connection, self.db).transaction() as nested:
@@ -638,12 +632,11 @@ class PgApprovalStore:
             at,
         )
         for row in retired:
-            await self._reductions.record(
+            await self._reductions.defer(
                 tx,
                 CANDIDATE_RETIRED,
                 {"approval_id": row["approval_id"], "subject": subject, "schema": self._schema},
-                {},
-                from_state="candidate",
+                {"from_state": "candidate"},
             )
         await tx.execute(
             "UPDATE {{tables.approval_links}} SET revoked_at = $3 "
@@ -666,12 +659,11 @@ class PgApprovalStore:
             argument,
         )
         for row in live:
-            await self._reductions.record(
+            await self._reductions.defer(
                 tx,
                 REVOKED,
                 {"approval_id": row["approval_id"], "schema": self._schema},
-                {},
-                from_state=row["state"],
+                {"from_state": row["state"]},
             )
         rows = await tx.fetch_all(
             f"UPDATE {{{{tables.approvals}}}} SET revoked_at = $2, "
@@ -776,6 +768,3 @@ async def _reduce_candidate_retired(
         key["subject"],
     )
 
-
-def _dsn(db: AsyncDatabaseManager) -> str | None:
-    return db.config.get_dsn() if db.config is not None else None

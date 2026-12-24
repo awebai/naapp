@@ -2,39 +2,40 @@
 design note sections 6.1, 8.4 and 10).
 
 A restored content database brings back authority removed after its backup.
-Each act below commits its reduction to the restore ledger at the write, before
-its content transaction commits, keyed by the row's own never-reused id. Before
+Each act below defers its reduction in its own restore transaction
+(:meth:`Tombstones.transaction`), keyed by the row's own never-reused id: it
+is staged in the act's transaction, or savepoint, and reaches the ledger only
+if the act's body completes, so an act refused at any later step (an audit
+emit, a fence check, a revision bump) records nothing. Before
 a restored database serves, the ledger is reapplied and each reducer sets the
 same marker again. A reducer only reduces: it changes a row only from a state
 the act moved it out of, so it never adds authority and never undoes a later
 act.
 
-Two ways to record, by what a failed act may leave behind:
+Each entry carries the state the act verified under lock and moved the row
+from; the reducer moves a row only from that state, or from one that can
+precede it and cannot follow it (:func:`restorable`): a restore puts rows back
+to earlier states. A change set's first state is pending, so pending alone is
+its guard. What an entry whose commit was never confirmed does is its kind's
+unconfirmed reducer:
 
-- **Recorded at once, with its from-state** (:meth:`RestoreLedger.record`): a
-  reduction the act verified under lock. The entry carries the state the act
-  moved the row from, and the reducer moves a row only from that state, or
-  from one that can precede it and cannot follow it (:func:`restorable`): a
-  restore puts rows back to earlier states. So it can do no more than the act
-  did. A change set's first state is pending, so pending alone is its guard. If the act's transaction fails after the
-  record, the next start completes the act on a row still in that state, and
-  changes nothing on a row that moved on. These kinds replace nothing, so the
-  unconfirmed reducer is the reducer.
-- **Deferred** (:meth:`RestoreLedger.defer`, in the act's restore
-  transaction): a closing that claims an effect, such as a change set
-  applied. It reaches the ledger only if the transaction's body completes, is
-  confirmed by its commit or its marker, and, unconfirmed, changes nothing.
+- **Pure reductions** (a grant revoked, a change set withdrawn, a never-sent
+  dispatch closed) replace nothing: unconfirmed, the act is completed.
+- **A closing that claims an effect** (a change set applied): unconfirmed,
+  nothing changes.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Mapping
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
 from aweb_naapp.dispatch import TRANSITIONS, State
 from aweb_naapp.restore_ledger import RestoreLedger
+from pgdbm import AsyncDatabaseManager
 from pgdbm.core import TransactionManager
 
 GRANT_REVOKED = "secrets-grant-revoked"
@@ -44,9 +45,9 @@ DISPATCH_CLOSED = "secrets-dispatch-closed"
 
 # The states a change set is withdrawn into, and a never-sent dispatch closes into.
 CHANGE_SET_CLOSINGS = frozenset({"cancelled", "expired"})
-DISPATCH_CLOSINGS = frozenset({"approval_denied", "approval_expired", "cancelled"})
+DISPATCH_CLOSINGS = frozenset({"approval_denied", "approval_expired", "cancelled", "refused"})
 # The states a dispatch closing moves a row from: never sent.
-DISPATCH_OPEN = frozenset({"awaiting_approval", "admitted", "not_sent"})
+DISPATCH_OPEN = frozenset({"received", "awaiting_approval", "admitted", "not_sent"})
 
 
 def _reachable(state: State) -> frozenset[State]:
@@ -99,13 +100,25 @@ class Tombstones:
         tombstones._restore, tombstones._age = None, timedelta(0)
         return tombstones
 
+    @asynccontextmanager
+    async def transaction(self, db: AsyncDatabaseManager) -> AsyncIterator[TransactionManager]:
+        """The top-level transaction of an act that reduces authority, rendered
+        by ``db``, a manager on the ledger's content database: its tombstones
+        are deferred in it. Recording nothing, a plain transaction."""
+        if self._restore is None:
+            async with db.transaction() as tx:
+                yield tx
+            return
+        async with self._restore.transaction() as tx:
+            yield TransactionManager(tx.connection, db)
+
     async def grant_revoked(
         self, tx: TransactionManager, installation_id: str, grant_id: str, *, from_state: str
     ) -> None:
         """A grant revoked while active (``revoked_at`` NULL, under the act's lock)."""
         if from_state != "active":
             raise ValueError("a grant is revoked only from active")
-        await self._record(
+        await self._defer(
             tx,
             GRANT_REVOKED,
             {"installation_id": installation_id, "grant_id": grant_id},
@@ -119,7 +132,7 @@ class Tombstones:
         which the act checked under FOR UPDATE."""
         if state not in CHANGE_SET_CLOSINGS or from_state != "pending":
             raise ValueError(f"a change set is not withdrawn from {from_state} to {state}")
-        await self._record(
+        await self._defer(
             tx, CHANGE_SET_CLOSED, {"change_id": change_id}, {"state": state, "from_state": from_state}
         )
 
@@ -128,42 +141,37 @@ class Tombstones:
         deferred, so a confirm refused later in that transaction records nothing."""
         if from_state != "pending":
             raise ValueError(f"a change set is not applied from {from_state}")
-        if self._restore is not None:
-            await self._restore.defer(
-                tx,
-                CHANGE_SET_APPLIED,
-                {"change_id": change_id},
-                {"state": "applied", "from_state": from_state},
-                recoverable_until=self._horizon(),
-            )
+        await self._defer(
+            tx, CHANGE_SET_APPLIED, {"change_id": change_id}, {"state": "applied", "from_state": from_state}
+        )
 
     async def dispatch_closed(
         self, tx: TransactionManager, dispatch_id: UUID, state: str, *, from_state: str
     ) -> None:
         """A never-sent dispatch closed from ``from_state``. A closing that then
-        loses its transition (a concurrent admission won) leaves an entry that
-        cannot apply: the row is no longer in ``from_state``."""
+        loses its transition (a concurrent admission won) rolls back with its
+        savepoint, and its entry with it."""
         if state not in DISPATCH_CLOSINGS or from_state not in DISPATCH_OPEN:
             raise ValueError(f"a dispatch is not closed from {from_state} to {state}")
-        await self._record(
+        await self._defer(
             tx,
             DISPATCH_CLOSED,
             {"dispatch_id": str(dispatch_id)},
             {"state": state, "from_state": from_state},
         )
 
-    async def _record(
+    async def _defer(
         self,
         tx: TransactionManager,
         kind: str,
         key: Mapping[str, Any],
         record: Mapping[str, Any],
     ) -> None:
-        """Commit at once, before ``tx`` commits; mark it seen in ``tx``."""
+        """Stage in ``tx``, a transaction of :meth:`transaction` or a savepoint
+        of one."""
         if self._restore is None:
             return
-        seq = await self._restore.record(kind, key, record, recoverable_until=self._horizon())
-        await self._restore.seen(tx, seq)
+        await self._restore.defer(tx, kind, key, record, recoverable_until=self._horizon())
 
     def _horizon(self) -> datetime:
         return datetime.now(UTC) + self._age

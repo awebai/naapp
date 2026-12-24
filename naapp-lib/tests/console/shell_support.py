@@ -29,6 +29,7 @@ from aweb_naapp.console.browser import (
     ConsoleShell,
     SignInCopy,
 )
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.runtime.origins import split_origins
 from tests.console.support import NoInstallation
 from tests.runtime.credential_audit.support import World
@@ -119,6 +120,7 @@ async def shell_app(world: World, *, human_origin: str, agent_origin: str) -> Sh
 
     sessions = ConsoleSessions(
         world.db,
+        reductions=NO_RESTORE_LEDGER,
         passkeys=world.passkeys,
         scopes=admitted,
         member=member,

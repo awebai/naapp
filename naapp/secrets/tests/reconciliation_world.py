@@ -7,6 +7,7 @@ This adapter exercises the service protocol against actual authority stores.
 from datetime import UTC, datetime
 
 from aweb_naapp.console import COOKIE_NAME
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.roles import has_role, hold_role
 from fastapi import HTTPException, Request
 
@@ -91,6 +92,7 @@ async def service_world(uses, *, approval_required=False):
 
     console = OwnerConsole(
         db=w.db,
+        reductions=NO_RESTORE_LEDGER,
         member=fixture_member_admission(w),
         passkeys=w.passkeys,
         directory=w.directory,

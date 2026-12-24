@@ -11,6 +11,7 @@ from contextlib import asynccontextmanager
 import httpx
 import pytest
 from aweb_naapp.console import apply_console_migrations
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.roles import unassign
 from aweb_naapp.runtime.origins import split_origins
 from fastapi import FastAPI
@@ -46,6 +47,7 @@ async def clients(
 
     services = OwnerConsole(
         db=world.db,
+        reductions=NO_RESTORE_LEDGER,
         member=fixture_member_admission(world),
         passkeys=world.passkeys,
         credential_audit=world.credential_audit,

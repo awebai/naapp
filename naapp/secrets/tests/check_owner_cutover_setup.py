@@ -26,6 +26,7 @@ def check_production_fixture_inputs(credential, origin):
 
     from aweb_naapp.hooks.owner_act import HUMAN_ROLE_ACTS, Refused, _check_owner_act
     from aweb_naapp.hooks.owner_act_nonces import OwnerActVerifier
+    from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
     from aweb_naapp.runtime.installation import AdmittedInstallation
     from aweb_naapp_testing.owner_acts import TeamOwner
     from awid.team_certificate import verify_team_certificate_signature
@@ -132,6 +133,8 @@ def check_production_fixture_inputs(credential, origin):
         return root_member.team_did_key
 
     verifier = OwnerActVerifier(
+        reductions=NO_RESTORE_LEDGER,
+        nonces=None,
         scope=admitted.app_id, audience=origin, acts=HUMAN_ROLE_ACTS, team_key_for=current_key
     )
     owner = TeamOwner(root_member.team_key, verifier, other.team_id)
@@ -526,6 +529,7 @@ def main():
     store = PgApprovalStore(db, reductions=NO_RESTORE_LEDGER)
     passkeys = Passkeys(
         db,
+        reductions=NO_RESTORE_LEDGER,
         rp=RelyingParty(origin="https://secrets.example.com", name="Secrets"),
         delivery=Contacts(),
         audit=audit,
@@ -543,6 +547,8 @@ def main():
         return (await cache.get(team_id)).team_did_key
 
     verifier = OwnerActVerifier(
+        reductions=NO_RESTORE_LEDGER,
+        nonces=None,
         scope="secrets", audience=passkeys.rp.origin, acts=APP_ACTS, team_key_for=current_team_key
     )
     producer = HookProducer(
@@ -579,6 +585,7 @@ def main():
 
     console = OwnerConsole(
         db=db,
+        reductions=NO_RESTORE_LEDGER,
         member=reject_sign_in,
         passkeys=passkeys,
         directory=OwnerDirectory(passkeys, db),

@@ -86,6 +86,7 @@ class World:
 
         self.console = OwnerConsole(
             db=db,
+            reductions=NO_RESTORE_LEDGER,
             member=fixture_member_admission(self),
             passkeys=passkeys,
             credential_audit=credential_audit,
@@ -145,6 +146,7 @@ async def world(request, clone_database, owner_templates, awid_template) -> Asyn
     contacts = Contacts()
     passkeys = Passkeys(
         db,
+        reductions=NO_RESTORE_LEDGER,
         rp=RelyingParty(origin=ORIGIN, name="secrets"),
         delivery=contacts,
         audit=audit,

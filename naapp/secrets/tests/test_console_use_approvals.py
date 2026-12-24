@@ -6,6 +6,7 @@ from copy import deepcopy
 import httpx
 import pytest
 from aweb_naapp.console import CONSOLE_HEADERS, apply_console_migrations
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.runtime.approvals import ApprovalState
 from aweb_naapp.runtime.origins import split_origins
 from aweb_naapp_testing.owner_acts import INSTALLATION_ID
@@ -44,6 +45,7 @@ async def application(uses, *, origin=ORIGIN, agent_origin=API, registration_vie
 
     console = OwnerConsole(
         db=w.db,
+        reductions=NO_RESTORE_LEDGER,
         member=fixture_member_admission(w),
         passkeys=w.passkeys,
         credential_audit=w.credential_audit,

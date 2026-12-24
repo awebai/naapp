@@ -197,6 +197,8 @@ async def apply_holder(world, act, principal, contact, *, member=None, client=No
             )
             certificate = canonical(cert)
     verifier = OwnerActVerifier(
+        reductions=NO_RESTORE_LEDGER,
+        nonces=None,
         scope=world.owner.verifier.scope,
         audience=world.passkeys.rp.origin,
         acts=HUMAN_ROLE_ACTS,
@@ -317,6 +319,8 @@ async def bind_owner(db, fence, registry, *, team_id):
     owner = await team_owner(registry, team_id=team_id, acts=HUMAN_ROLE_ACTS)
     # Component credentials and their authorizing act must share the RP host.
     owner.verifier = OwnerActVerifier(
+        reductions=NO_RESTORE_LEDGER,
+        nonces=None,
         scope=admitted.app_id,
         audience="https://secrets.example.com",
         acts=HUMAN_ROLE_ACTS,
@@ -325,6 +329,7 @@ async def bind_owner(db, fence, registry, *, team_id):
     audit = Audit(db)
     passkeys = Passkeys(
         db,
+        reductions=NO_RESTORE_LEDGER,
         rp=RelyingParty(origin="https://secrets.example.com", name="Secrets"),
         delivery=Contacts(),
         audit=audit,

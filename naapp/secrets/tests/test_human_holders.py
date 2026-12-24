@@ -8,6 +8,7 @@ import asyncio
 from dataclasses import dataclass, replace
 
 import pytest
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.roles import assign, unassign
 from aweb_naapp.runtime.installation import InstallationRefused
 from aweb_naapp_testing.owner_acts import INSTALLATION_ID
@@ -37,6 +38,7 @@ def authority(w):
     return OwnerHoldingAuthority(
         console=OwnerConsole(
             db=w.db,
+            reductions=NO_RESTORE_LEDGER,
             member=fixture_member_admission(w),
             passkeys=w.passkeys,
             directory=w.directory,

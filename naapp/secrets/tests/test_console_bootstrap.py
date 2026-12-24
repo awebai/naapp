@@ -11,6 +11,7 @@ import httpx
 import pytest
 import uvicorn
 from aweb_naapp.console import CONSOLE_HEADERS
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.runtime.origins import split_origins
 from aweb_naapp.runtime.passkeys import RelyingParty
 from aweb_naapp_testing.owner_acts import INSTALLATION_ID
@@ -42,6 +43,7 @@ async def application(world: World, *, human_origin: str, agent_origin: str):
 
     console = OwnerConsole(
         db=world.db,
+        reductions=NO_RESTORE_LEDGER,
         member=fixture_member_admission(world),
         passkeys=world.passkeys,
         credential_audit=world.credential_audit,

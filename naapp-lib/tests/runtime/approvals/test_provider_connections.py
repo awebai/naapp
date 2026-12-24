@@ -14,6 +14,7 @@ import pytest
 from aweb_naapp_testing.webauthn import SoftAuthenticator
 from pgdbm import AsyncDatabaseManager
 
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.runtime.approvals import (
     Approvals,
     ApprovalState,
@@ -174,7 +175,7 @@ async def test_five_fenced_operations_do_not_checkout_a_sixth_connection(
         "CREATE TABLE {{tables.approval_test_policies}} (policy_ref text PRIMARY KEY, scope text)"
     )
     world.approvals = Approvals(
-        store=PgApprovalStore(db),
+        store=PgApprovalStore(db, reductions=NO_RESTORE_LEDGER),
         policies=DatabasePolicies(db) if database_policy else world.policies,
         approvers=world.passkeys,
         delivery=world.contacts,
@@ -219,7 +220,7 @@ async def test_five_fenced_operations_do_not_checkout_a_sixth_connection(
 
     current = grant(ttl=60)
     effects = FencedEffects(
-        InstallationFence(db, app_id="fixture", grants=Source(current)), current
+        InstallationFence(db, app_id="fixture", grants=Source(current), reductions=NO_RESTORE_LEDGER), current
     )
     # Use an existing fence row, as concurrent requests of an installed team do.
     await effects.fence.refresh(current.team_id)

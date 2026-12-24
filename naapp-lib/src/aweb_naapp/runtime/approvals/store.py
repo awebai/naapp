@@ -11,16 +11,18 @@ locks are held until the caller's transaction ends.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from typing import Any, Protocol
 
 from pgdbm import AsyncDatabaseManager, AsyncMigrationManager
 from pgdbm.core import TransactionManager
 
+from aweb_naapp.restore_ledger import Reductions, restorable
 from aweb_naapp.runtime.approvals.model import (
     Approval,
     ApprovalState,
@@ -35,6 +37,24 @@ from aweb_naapp.runtime.links import LinkLifetime
 
 MIGRATIONS = Path(__file__).parent / "migrations"
 MIGRATION_MODULE = "aweb_naapp_approvals"
+
+# Restore tombstones (aweb-acyp 5b-1, (b)): each deferred in the act's
+# transaction with the state the act moved the row from, so an act refused at
+# any later step (its audit, a link already used, a fence) records nothing.
+REVOKED = "approvals-revoked"
+REJECTED = "approvals-rejected"
+CANDIDATE_RETIRED = "approvals-candidate-retired"
+# An approval's lifecycle, for the states a restore can bring a row back in.
+# revoked_at is the revocation; a consumed approval keeps its state when revoked.
+LIFECYCLE: Mapping[str, frozenset[str]] = {
+    "pending": frozenset({"approved", "rejected", "revoked"}),
+    "approved": frozenset({"consumed", "revoked"}),
+}
+
+
+def revocable_from(from_state: str) -> frozenset[str]:
+    """The states a restored approval revoked from ``from_state`` may hold."""
+    return restorable(LIFECYCLE, from_state) - {"revoked", "rejected"}
 
 
 @dataclass(frozen=True)
@@ -236,9 +256,17 @@ async def _revoke_links(tx: TransactionManager, approval_ids: list[str], at: dat
 
 
 class _PgLockedApproval:
-    def __init__(self, tx: TransactionManager, approval: Approval | None) -> None:
+    def __init__(
+        self,
+        tx: TransactionManager,
+        approval: Approval | None,
+        reductions: Reductions,
+        schema: str,
+    ) -> None:
         self.transaction = tx
         self.approval = approval
+        self._reductions = reductions
+        self._schema = schema
 
     async def _update(self, assignments: str, *args: Any) -> Approval:
         assert self.approval is not None
@@ -274,6 +302,20 @@ class _PgLockedApproval:
     ) -> Approval:
         """Record the one decision, use the decider's link, and revoke every
         other candidate's link."""
+        if state is ApprovalState.REJECTED:
+            assert self.approval is not None
+            await self._reductions.defer(
+                self.transaction,
+                REJECTED,
+                {"approval_id": self.approval.approval_id, "schema": self._schema},
+                {
+                    "decided_scope": decided_by.scope,
+                    "decided_subject": decided_by.subject,
+                    "authenticator": decided_by.assurance.value,
+                    "auth_evidence_ref": decided_by.evidence_ref,
+                    "from_state": self.approval.state.value,
+                },
+            )
         approval = await self._update(
             "state = $2, decided_scope = $3, decided_subject = $4, authenticator = $5, "
             "auth_evidence_ref = $6, task_answer_ref = $7, decided_at = $8",
@@ -300,6 +342,13 @@ class _PgLockedApproval:
         return approval
 
     async def revoke(self, at: datetime) -> Approval:
+        assert self.approval is not None
+        await self._reductions.defer(
+            self.transaction,
+            REVOKED,
+            {"approval_id": self.approval.approval_id, "schema": self._schema},
+            {"from_state": self.approval.state.value},
+        )
         approval = await self._update(
             "state = CASE WHEN state = 'consumed' THEN state ELSE 'revoked' END, revoked_at = $2",
             at,
@@ -333,8 +382,22 @@ class PgApprovalStore:
     table names on that transaction's connection.
     """
 
-    def __init__(self, db: AsyncDatabaseManager) -> None:
+    def __init__(self, db: AsyncDatabaseManager, *, reductions: Reductions) -> None:
+        """``reductions`` is the app's restore ledger, or NO_RESTORE_LEDGER for
+        an app that keeps none. A ledger must reduce this store's database."""
         self.db = db
+        self._reductions = reductions
+        self._schema = db.schema or "public"
+        # Each is a pure reduction (it replaces nothing): its unconfirmed
+        # reducer is the reducer.
+        reductions.bind(MIGRATION_MODULE, db)
+        for kind, function in (
+            (REVOKED, _reduce_revoked),
+            (REJECTED, _reduce_rejected),
+            (CANDIDATE_RETIRED, _reduce_candidate_retired),
+        ):
+            reduce = partial(function, reductions)
+            reductions.register(kind, reduce, unconfirmed=reduce)
 
     async def migrate(self) -> None:
         await AsyncMigrationManager(
@@ -344,7 +407,7 @@ class PgApprovalStore:
     @asynccontextmanager
     async def transaction(self, tx: TransactionManager | None) -> AsyncIterator[TransactionManager]:
         if tx is None:
-            async with self.db.transaction() as own:
+            async with self._reductions.transaction(self.db) as own:
                 yield own
         else:
             async with TransactionManager(tx.connection, self.db).transaction() as nested:
@@ -526,7 +589,7 @@ class PgApprovalStore:
                     "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
                     f"{MIGRATION_MODULE}:{approval.request_sha256}",
                 )
-            yield _PgLockedApproval(t, approval)
+            yield _PgLockedApproval(t, approval, self._reductions, self._schema)
 
     async def lock_many(self, approval_ids: Sequence[str], tx: TransactionManager) -> None:
         """Hold existing approval rows in ID order until the caller's transaction ends."""
@@ -568,6 +631,13 @@ class PgApprovalStore:
             subject,
             at,
         )
+        for row in retired:
+            await self._reductions.defer(
+                tx,
+                CANDIDATE_RETIRED,
+                {"approval_id": row["approval_id"], "subject": subject, "schema": self._schema},
+                {"from_state": "candidate"},
+            )
         await tx.execute(
             "UPDATE {{tables.approval_links}} SET revoked_at = $3 "
             "WHERE approval_id = ANY($1::text[]) AND candidate_subject = $2 AND revoked_at IS NULL",
@@ -580,16 +650,121 @@ class PgApprovalStore:
     async def _revoke_live(
         self, tx: TransactionManager, selection: str, argument: Any, at: datetime
     ) -> list[Approval]:
-        rows = await tx.fetch_all(
-            f"UPDATE {{{{tables.approvals}}}} SET revoked_at = $2, "
-            "state = CASE WHEN state = 'consumed' THEN state ELSE 'revoked' END "
+        live = await tx.fetch_all(
+            f"SELECT approval_id, state FROM {{{{tables.approvals}}}} "
             f"WHERE {selection} AND revoked_at IS NULL "
             "AND (state IN ('pending', 'approved') "
             "OR (state = 'consumed' AND dispatch_outcome = 'not_sent')) "
-            f"RETURNING {_APPROVAL_COLUMNS}",
+            "ORDER BY approval_id FOR UPDATE",
             argument,
+        )
+        for row in live:
+            await self._reductions.defer(
+                tx,
+                REVOKED,
+                {"approval_id": row["approval_id"], "schema": self._schema},
+                {"from_state": row["state"]},
+            )
+        rows = await tx.fetch_all(
+            f"UPDATE {{{{tables.approvals}}}} SET revoked_at = $2, "
+            "state = CASE WHEN state = 'consumed' THEN state ELSE 'revoked' END "
+            "WHERE approval_id = ANY($1::text[]) "
+            f"RETURNING {_APPROVAL_COLUMNS}",
+            [row["approval_id"] for row in live],
             at,
         )
         revoked = [a for a in [await _with_candidates(tx, row) for row in rows] if a is not None]
         await _revoke_links(tx, [a.approval_id for a in revoked], at)
         return revoked
+
+
+# Reducers, applied to a restored content database before it serves. Each
+# renders with the store's own manager on the reapply transaction's connection
+# and moves a row only from a state the act's recorded from-state could have
+# been restored to.
+
+
+async def _run(db: AsyncDatabaseManager, tx: TransactionManager, query: str, *args: Any) -> None:
+    await tx.connection.execute(db.prepare_query(query), *args)
+
+
+async def _revoke_links_of(db: AsyncDatabaseManager, tx: TransactionManager, approval_id: str) -> None:
+    await _run(
+        db,
+        tx,
+        "UPDATE {{tables.approval_links}} SET revoked_at = clock_timestamp() "
+        "WHERE approval_id = $1 AND revoked_at IS NULL",
+        approval_id,
+    )
+
+
+async def _reduce_revoked(
+    reductions: Reductions,
+    tx: TransactionManager,
+    key: Mapping[str, Any],
+    record: Mapping[str, Any],
+) -> None:
+    db = reductions.manager(MIGRATION_MODULE, key["schema"])
+    states = revocable_from(record["from_state"])
+    await _run(
+        db,
+        tx,
+        "UPDATE {{tables.approvals}} SET revoked_at = clock_timestamp(), "
+        "state = CASE WHEN state = 'consumed' THEN state ELSE 'revoked' END "
+        "WHERE approval_id = $1 AND revoked_at IS NULL AND state = ANY($2::text[]) "
+        "AND (state <> 'consumed' OR dispatch_outcome = 'not_sent')",
+        key["approval_id"],
+        sorted(states),
+    )
+    await _revoke_links_of(db, tx, key["approval_id"])
+
+
+async def _reduce_rejected(
+    reductions: Reductions,
+    tx: TransactionManager,
+    key: Mapping[str, Any],
+    record: Mapping[str, Any],
+) -> None:
+    db = reductions.manager(MIGRATION_MODULE, key["schema"])
+    # Pending is an approval's first state: only a pending row can be rejected.
+    await _run(
+        db,
+        tx,
+        "UPDATE {{tables.approvals}} SET state = 'rejected', decided_at = clock_timestamp(), "
+        "decided_scope = $2, decided_subject = $3, authenticator = $4, auth_evidence_ref = $5 "
+        "WHERE approval_id = $1 AND state = 'pending' AND revoked_at IS NULL",
+        key["approval_id"],
+        record["decided_scope"],
+        record["decided_subject"],
+        record["authenticator"],
+        record["auth_evidence_ref"],
+    )
+    await _revoke_links_of(db, tx, key["approval_id"])
+
+
+async def _reduce_candidate_retired(
+    reductions: Reductions,
+    tx: TransactionManager,
+    key: Mapping[str, Any],
+    record: Mapping[str, Any],
+) -> None:
+    db = reductions.manager(MIGRATION_MODULE, key["schema"])
+    await _run(
+        db,
+        tx,
+        "UPDATE {{tables.approval_candidates}} c SET retired_at = clock_timestamp() "
+        "FROM {{tables.approvals}} a "
+        "WHERE c.approval_id = $1 AND c.subject = $2 AND c.retired_at IS NULL "
+        "AND a.approval_id = c.approval_id AND a.state = 'pending' AND a.revoked_at IS NULL",
+        key["approval_id"],
+        key["subject"],
+    )
+    await _run(
+        db,
+        tx,
+        "UPDATE {{tables.approval_links}} SET revoked_at = clock_timestamp() "
+        "WHERE approval_id = $1 AND candidate_subject = $2 AND revoked_at IS NULL",
+        key["approval_id"],
+        key["subject"],
+    )
+

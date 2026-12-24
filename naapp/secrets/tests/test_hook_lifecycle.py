@@ -14,6 +14,7 @@ import pytest
 from aweb_naapp.hooks.envelope import verify
 from aweb_naapp.hooks.producer import HookProducer, Registration, RegistrationView, ServerProducer
 from aweb_naapp.hooks.strictjson import Refused
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.runtime.approvals import ApprovalRevocation, ApprovalState, PgApprovalStore
 from aweb_naapp.runtime.audit import AuditKind
 from aweb_naapp_testing.owner_acts import INSTALLATION_ID
@@ -88,7 +89,7 @@ async def composition(context, *, fault=None):
         "request_sha256": approval.request_sha256,
     }
     context.approvals._revocation = ApprovalRevocation(
-        PgApprovalStore(context.world.db),
+        PgApprovalStore(context.world.db, reductions=NO_RESTORE_LEDGER),
         FrozenUseAudit(producer, approval.approval_id, scope, fault=fault),
         clock=context.clock,
     )

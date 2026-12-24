@@ -9,6 +9,7 @@ from urllib.parse import parse_qs, urlsplit
 import httpx
 import pytest
 from aweb_naapp.dispatch import apply_dispatch_migrations
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.roles import PrincipalKey, has_role
 from aweb_naapp_testing import Member, did_key
 from aweb_naapp_testing.webauthn import SoftAuthenticator
@@ -183,6 +184,7 @@ async def test_owner_console_s4_uses_the_shared_verified_session_once(journey):
     original = journey.world.console
     console = OwnerConsole(
         db=original.db,
+        reductions=NO_RESTORE_LEDGER,
         member=original.sessions.member,
         passkeys=original.passkeys,
         directory=original.directory,
@@ -215,6 +217,7 @@ def bound_console(journey, *, prepared=True):
     original = journey.world.console
     return OwnerConsole(
         db=original.db,
+        reductions=NO_RESTORE_LEDGER,
         member=original.sessions.member,
         passkeys=original.passkeys,
         directory=original.directory,

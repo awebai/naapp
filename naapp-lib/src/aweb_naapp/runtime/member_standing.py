@@ -64,12 +64,13 @@ _UNAVAILABLE = frozenset(
 
 @asynccontextmanager
 async def member_write(
-    db: AsyncDatabaseManager, standing_guard: Callable[[], None]
+    db: AsyncDatabaseManager, standing_guard: Callable[[], None] | None
 ) -> AsyncIterator[TransactionManager]:
     """Recheck admitted standing after the write's last wait and before commit."""
     async with db.transaction() as tx:
         yield tx
-        standing_guard()
+        if standing_guard is not None:
+            standing_guard()
 
 
 @dataclass(frozen=True)

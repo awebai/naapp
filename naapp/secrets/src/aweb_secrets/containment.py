@@ -21,7 +21,6 @@ from aweb_naapp.roles import PrincipalKey, principal_key, unassign
 from aweb_naapp.runtime.approvals import Approvals
 from aweb_naapp.runtime.authorization import Grant
 from aweb_naapp.runtime.installation import AdmittedInstallation, InstallationFence
-from aweb_naapp.runtime.member_standing import member_write
 from aweb_naapp.runtime.passkeys import (
     PasskeyInstallationContext,
     PasskeyProofUnavailable,
@@ -44,6 +43,7 @@ from aweb_secrets.owners import hold_owner as hold_owner_holding
 from aweb_secrets.principal import is_principal
 from aweb_secrets.revisions import bump_config_revision
 from aweb_secrets.tokens import TokenCache
+from aweb_secrets.tombstones import Tombstones
 
 if TYPE_CHECKING:
     from aweb_naapp.runtime.credential_audit import CredentialAudit, PreparedContainment
@@ -274,6 +274,7 @@ class Containment:
         tokens: TokenCache,
         governance: GovernanceEnqueue,
         credential_audit: "CredentialAudit",
+        tombstones: Tombstones,
         deregister_runner: RunnerDeregistration | None = None,
         prepare_key_bound: KeyBoundPreparation | None = None,
     ) -> None:
@@ -286,6 +287,7 @@ class Containment:
         self.tokens = tokens
         self.governance = governance
         self.credential_audit = credential_audit
+        self.tombstones = tombstones
         self.deregister_runner = deregister_runner
         self._prepare_key_bound = prepare_key_bound
 
@@ -323,7 +325,9 @@ class Containment:
         }
         if principal.did_aw:
             actor["did_aw"] = principal.did_aw
-        async with member_write(self.db, standing_guard) as tx:
+        async with self.tombstones.transaction(
+            self.db, before_commit=standing_guard,
+        ) as tx:
             installed = await self.fence.admit(tx, grant)
             if action == "revoke-approver":
                 await prepare_retirement(tx, installation=installed)
@@ -380,7 +384,7 @@ class Containment:
         lookup. All authority, effects and the governance outbox share this tx.
         """
         self._validate(request_id, action, target, credential_id, member_principal)
-        async with self.db.transaction() as tx:
+        async with self.tombstones.transaction(self.db) as tx:
             await self.fence.check(tx, admitted)
             self._session_unexpired(session)
             _, role_present = await self._authorize_console(
@@ -590,6 +594,7 @@ class Containment:
                 tx,
                 self.approvals,
                 self.custody,
+                self.tombstones,
                 grant_id=target,
                 **kwargs,
             )

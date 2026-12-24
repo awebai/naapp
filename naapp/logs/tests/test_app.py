@@ -63,6 +63,7 @@ def _deployment(
         purge_ledger_database_url=purge_ledger_database_url,
         db_schema=db_schema,
         public_origin=ORIGIN,
+        awid_registry_url="https://registry.example.test",
         console_origin=CONSOLE,
         app_id=TEST_APP_ID,
         app_key_files=write_key_files(tmp_path),
@@ -279,6 +280,7 @@ async def test_logs_starts_from_its_environment_and_serves_its_committed_templat
     monkeypatch.setenv("LOGS_PURGE_LEDGER_DATABASE_URL", purge_ledger_database.config.get_dsn())
     monkeypatch.setenv("LOGS_DB_SCHEMA", database.schema or "public")
     monkeypatch.setenv("LOGS_PUBLIC_ORIGIN", ORIGIN)
+    monkeypatch.setenv("LOGS_AWID_REGISTRY_URL", "https://registry.example.test")
     monkeypatch.setenv("LOGS_CONSOLE_ORIGIN", CONSOLE)
     _mail_environment(tmp_path, monkeypatch)
     monkeypatch.setenv("LOGS_APP_ID", TEST_APP_ID)
@@ -295,6 +297,7 @@ def test_logs_does_not_start_without_its_mail_settings(
     monkeypatch.setenv("LOGS_DATABASE_URL", "postgresql://localhost/logs")
     monkeypatch.setenv("LOGS_PURGE_LEDGER_DATABASE_URL", "postgresql://localhost/logs_purges")
     monkeypatch.setenv("LOGS_PUBLIC_ORIGIN", ORIGIN)
+    monkeypatch.setenv("LOGS_AWID_REGISTRY_URL", "https://registry.example.test")
     monkeypatch.setenv("LOGS_CONSOLE_ORIGIN", CONSOLE)
     monkeypatch.setenv("LOGS_APP_ID", TEST_APP_ID)
     key_files = write_key_files(tmp_path)
@@ -311,6 +314,7 @@ def test_logs_reads_its_configuration_from_the_environment_only(
     monkeypatch.setenv("LOGS_DATABASE_URL", "postgresql://localhost/logs")
     monkeypatch.setenv("LOGS_PURGE_LEDGER_DATABASE_URL", "postgresql://localhost/logs_purges")
     monkeypatch.setenv("LOGS_PUBLIC_ORIGIN", ORIGIN)
+    monkeypatch.setenv("LOGS_AWID_REGISTRY_URL", "https://registry.example.test")
     monkeypatch.setenv("LOGS_APP_ID", TEST_APP_ID)
     key_files = write_key_files(tmp_path)
     monkeypatch.setenv("LOGS_APP_KEY_FILES", json.dumps({kid: str(path) for kid, path in key_files.items()}))
@@ -342,11 +346,28 @@ async def test_each_origin_serves_only_its_own_routes(
             assert page.headers["content-type"].startswith("text/html")
             assert (await public.get("/login")).status_code == 404
             assert (await public.get("/ready")).status_code == 200
-            assert (await console.get("/ready")).status_code == 404
+            assert (await console.get("/ready")).status_code == 200
             assert (await console.get("/.well-known/aweb-app-versions.json")).status_code == 404
             # The console never takes team-auth.
             refused = await console.get("/login", headers={"Authorization": "x"})
             assert refused.status_code == 403
+
+
+async def test_live_answers_on_each_configured_host_and_any_other(
+    tmp_path: Path, database, purge_ledger_database
+) -> None:
+    """A platform health check (Render's) names one of the service's hosts, any
+    of them; the console host must answer it as the public host does."""
+    service = _app(_deployment_on(tmp_path, database, purge_ledger_database))
+    async with running(service) as public:
+        for origin in (ORIGIN, CONSOLE, "http://10.0.0.7:10000"):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=service), base_url=origin
+            ) as client:
+                live = await client.get("/live")
+                assert live.status_code == 200, origin
+                assert live.json()["service"] == TEST_APP_ID, origin
+        assert (await public.get("/ready")).status_code == 200
 
 
 async def test_a_stopped_logs_starts_again_with_the_same_routes(
@@ -357,4 +378,4 @@ async def test_a_stopped_logs_starts_again_with_the_same_routes(
         async with running(service) as public:
             assert (await public.post("/v1/reader-removals", json={})).status_code == 401
             assert (await public.get("/ready")).status_code == 200
-    assert {route.path for route in service.console_app.routes} == set()
+    assert {route.path for route in service.console_app.routes} == {"/live", "/ready", "/health"}

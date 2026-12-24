@@ -53,7 +53,6 @@ from aweb_naapp.runtime.installation import (
     InstallationFence,
     InstallationRefused,
 )
-from aweb_naapp.runtime.member_standing import member_write
 from aweb_naapp.runtime.team_auth import Principal
 from fastapi import HTTPException
 from pgdbm import AsyncDatabaseManager
@@ -100,6 +99,7 @@ from aweb_secrets.response_capacity import (
 )
 from aweb_secrets.status_service import UseStatus
 from aweb_secrets.tokens import TokenCache
+from aweb_secrets.tombstones import Tombstones
 from aweb_secrets.use_approval import BrokerOpen, BrokerOperation, UseApprovalRefused
 from aweb_secrets.use_approvals import admit_approved_use, request_use_approval
 from aweb_secrets.use_audit import UseApprovalAudit, UseAuditUnavailable
@@ -392,7 +392,9 @@ class BrokerRequests:
         repeat_ceiling: timedelta,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         integrity_key: AuthorityIntegrityKey | None = None,
+        tombstones: Tombstones,
     ) -> None:
+        self._tombstones = tombstones
         if not isinstance(response_key, ResponseKey):
             raise ValueError("broker requests require the independent response key")
         if (approvals is None) != (approval_authority is None):
@@ -533,7 +535,9 @@ class BrokerRequests:
                 if self._use_audit is not None
                 else nullcontext()
             ):
-                async with member_write(self._db, submission.standing_guard) as tx:
+                async with self._tombstones.transaction(
+                    self._db, before_commit=submission.standing_guard,
+                ) as tx:
                     scope = await self._fence.admit(tx, auth.grant)
                     use = await self._own_use(tx, scope, auth.principal, request_id)
                     if use is None:
@@ -660,7 +664,9 @@ class BrokerRequests:
         refusal_ref = None
         candidate_id = body.get("request_id")
         request_id = candidate_id if isinstance(candidate_id, str) and candidate_id else None
-        async with member_write(self._db, submission.standing_guard) as tx:
+        async with self._tombstones.transaction(
+            self._db, before_commit=submission.standing_guard,
+        ) as tx:
             scope = await self._fence.admit(tx, auth.grant)
             context = CommitmentContext(
                 scope.app_id, scope.team_id, scope.installation_id, scope.generation, "request"
@@ -966,7 +972,9 @@ class BrokerRequests:
                     scope.installation_id, scope.team_id, use.dispatch_id, use.inputs.canonical
                 )
             final = _PublicationFence(self, use, submission, observation, view)
-            async with member_write(self._db, submission.standing_guard) as tx:
+            async with self._tombstones.transaction(
+                self._db, before_commit=submission.standing_guard,
+            ) as tx:
                 await final.prepare(tx)
                 current = await self._machine(view).get(tx, use.dispatch_id)
                 if current.state not in {
@@ -1048,7 +1056,9 @@ class BrokerRequests:
                 )
             if refused.code == "release_context_unavailable":
                 raise refused from None
-            async with self._db.transaction() as tx:
+            async with self._tombstones.transaction(
+                self._db, before_commit=submission.standing_guard,
+            ) as tx:
                 scope = await self._fence.admit(tx, submission.authorization.grant)
                 if scope != use.admission.installation:
                     raise AdmissionRefused("generation_superseded", 409) from None
@@ -1644,7 +1654,8 @@ class BrokerRequests:
         if current.state is State.AWAITING_APPROVAL:
             await self._close_waiting(tx, use.dispatch_id, code, view)
         elif current.state in {State.RECEIVED, State.ADMITTED, State.NOT_SENT}:
-            await self._machine(view, refusal_code=code).refuse(tx, use.dispatch_id)
+            moved = await self._machine(view, refusal_code=code).refuse(tx, use.dispatch_id)
+            await self._tombstones.dispatch_closed(tx, moved)
         else:
             return await self._receipt(tx, use.admission, use.dispatch_id)
         return ToolReply(
@@ -1677,4 +1688,5 @@ class BrokerRequests:
                 [approval.approval_id], revoked_by="secrets", reason=code, tx=tx
             )
             state = State.CANCELLED
-        await self._machine(view).close(tx, dispatch_id, state)
+        moved = await self._machine(view).close(tx, dispatch_id, state)
+        await self._tombstones.dispatch_closed(tx, moved)

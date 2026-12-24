@@ -25,6 +25,11 @@ async def retire_team(tx: TransactionManager, team_id: str, *, app_id: str) -> N
         app_id,
         team_id,
     )
+    if not retired:
+        # Nothing left to retire: a second call, or a start's reapply on a
+        # database that already shows the retirement. Purging the team's roles
+        # here would take a later installation's.
+        return
     scopes_by_installation = {}
     for row in retired:
         installation_id = row["installation_id"]

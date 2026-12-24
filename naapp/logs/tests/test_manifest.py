@@ -68,6 +68,7 @@ def test_owners_designate_log_readers_on_the_console_origin(tmp_path: Path) -> N
         database_url="postgresql://localhost/logs",
         purge_ledger_database_url="postgresql://localhost/logs_purges",
         public_origin=ORIGIN,
+        awid_registry_url="https://registry.example.test",
         console_origin=CONSOLE,
         app_id=TEST_APP_ID,
         app_key_files=write_key_files(tmp_path),
@@ -146,6 +147,7 @@ def test_kids_and_purposes_come_from_the_file_and_keys_from_configuration(
         database_url="postgresql://localhost/logs",
         purge_ledger_database_url="postgresql://localhost/logs_purges",
         public_origin=ORIGIN,
+        awid_registry_url="https://registry.example.test",
         console_origin="https://console.logs.example.test",
         app_key_files=key_files,
     )

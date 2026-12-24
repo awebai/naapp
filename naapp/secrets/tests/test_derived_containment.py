@@ -54,6 +54,7 @@ async def test_revoking_a_source_grant_atomically_contains_only_its_descendants(
             tx,
             uses.approvals,
             uses.world.custody,
+            uses.world.tombstones,
             installation_id=INSTALLATION_ID,
             team_id=team,
             grant_id=source,

@@ -16,11 +16,13 @@ from typing import Any
 from awid.signing import sign_message
 from awid_service.testing import REGISTRY_URL, SERVICE_TOKEN
 from nacl.signing import SigningKey
+from pgdbm import AsyncDatabaseManager
 from pgdbm.core import TransactionManager
 
 from aweb_naapp.hooks.owner_act import APP_ACTS, PREFIX, VerifiedOwnerAct
 from aweb_naapp.hooks.owner_act_nonces import OwnerActVerifier, PreparedOwnerAct
 from aweb_naapp.hooks.strictjson import canonical
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER, Reductions
 from aweb_naapp.runtime.passkeys import contact_sha256
 from aweb_naapp.runtime.team_auth import AWIDTeamCache
 from aweb_naapp_testing import did_key
@@ -42,6 +44,9 @@ class TeamOwner:
     # The origin the acts are addressed to: the app's human origin, whose host
     # is the relying party a human-role credential is bound to.
     audience: str = AUDIENCE
+    # The app's restore ledger and nonce table, for every verifier made here.
+    reductions: Reductions = NO_RESTORE_LEDGER
+    nonces: AsyncDatabaseManager | None = None
 
     def for_acts(self, acts: tuple[str, ...], *, audience: str | None = None) -> TeamOwner:
         """The same owner and registry, through a verifier for ``acts``,
@@ -51,9 +56,22 @@ class TeamOwner:
             self.verifier.audience if self.verifier is not None else self.audience
         )
         verifier = OwnerActVerifier(
-            scope=APP_ID, audience=audience, acts=acts, team_key_for=self.team_key_for
+            scope=APP_ID,
+            audience=audience,
+            acts=acts,
+            team_key_for=self.team_key_for,
+            reductions=self.reductions,
+            nonces=self.nonces,
         )
-        return TeamOwner(self.team_key, verifier, self.team_id, self.team_key_for, audience)
+        return TeamOwner(
+            self.team_key,
+            verifier,
+            self.team_id,
+            self.team_key_for,
+            audience,
+            self.reductions,
+            self.nonces,
+        )
 
     def sign(self, act: str, subject: dict[str, Any]) -> tuple[bytes, str]:
         issued = datetime.now(UTC).replace(microsecond=0)
@@ -108,9 +126,13 @@ async def team_owner(
     team_id: str = TEAM_ID,
     acts: tuple[str, ...] = APP_ACTS,
     audience: str = AUDIENCE,
+    reductions: Reductions = NO_RESTORE_LEDGER,
+    nonces: AsyncDatabaseManager | None = None,
 ) -> TeamOwner:
     """Register a real owner key for the team the app fixture actually uses,
-    with a verifier for ``acts`` addressed to ``audience``."""
+    with a verifier for ``acts`` addressed to ``audience``. ``reductions`` and
+    ``nonces`` are the app's restore ledger and nonce table; by default the
+    owner's acts record no restore tombstones."""
     key = SigningKey.generate()
     await registry.add_team(team_id, did_key(key))
     cache = AWIDTeamCache(
@@ -124,7 +146,12 @@ async def team_owner(
         return (await cache.get(team_id)).team_did_key
 
     verifier = OwnerActVerifier(
-        scope=APP_ID, audience=audience, acts=acts, team_key_for=current_team_key
+        scope=APP_ID,
+        audience=audience,
+        acts=acts,
+        team_key_for=current_team_key,
+        reductions=reductions,
+        nonces=nonces,
     )
     return TeamOwner(
         team_key=key,
@@ -132,4 +159,6 @@ async def team_owner(
         team_key_for=current_team_key,
         team_id=team_id,
         audience=audience,
+        reductions=reductions,
+        nonces=nonces,
     )

@@ -1236,7 +1236,7 @@ class RunDispatch:
         # such as audit_target_unavailable; record other causes as unavailable.
         if not packaged_catalog().hooks[_HOOK].fields["refusal_code"].accepts(cause):
             cause = "runner_unavailable"
-        async with self._db.transaction() as tx:
+        async with self._tombstones.transaction(self._db) as tx:
             scope = await self._fence.admit(tx, grant)
             if scope != original.installation:
                 raise RunnerRefused("runner_dispatch_unknown")

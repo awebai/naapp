@@ -374,6 +374,7 @@ async def _compose(
             limit=12,
             window=timedelta(minutes=1),
         ),
+        reductions=approval_reductions,
     )
 
     # These callbacks close the construction cycle without replacing the

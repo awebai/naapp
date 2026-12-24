@@ -427,11 +427,15 @@ def restorable(transitions: Mapping[str, frozenset[str]], from_state: str) -> fr
 
 
 class Reductions:
-    """One app's restore ledger, as its components record reductions to it.
+    """One app's restore ledger, as its components defer reductions to it.
 
-    A component takes one as a required argument and registers its kinds.
-    :data:`NO_RESTORE_LEDGER` is the named value for an app that keeps no
-    restore ledger: it records nothing."""
+    A component takes one as a required argument and registers its kinds. An
+    act that reduces authority opens :meth:`transaction` and its components
+    defer in it, or in a savepoint of it: a reduction reaches the ledger only
+    if its act's body completes, and a kind's unconfirmed reducer says what an
+    entry whose commit was never confirmed does. :data:`NO_RESTORE_LEDGER` is
+    the named value for an app that keeps no restore ledger: it records
+    nothing."""
 
     def __init__(self, restore: RestoreLedger, *, max_backup_age: timedelta) -> None:
         if max_backup_age <= timedelta(0):
@@ -442,8 +446,19 @@ class Reductions:
 
     def bind(self, component: str, manager: AsyncDatabaseManager) -> None:
         """Make ``manager`` the one that renders ``component``'s reductions
-        recorded from its schema."""
+        recorded from its schema. It must be on this ledger's content
+        database."""
+        _require_content(self.content, manager)
         self._managers[(component, manager.schema or "public")] = manager
+
+    @asynccontextmanager
+    async def transaction(self, db: AsyncDatabaseManager) -> AsyncIterator[TransactionManager]:
+        """A top-level content transaction (:meth:`RestoreLedger.transaction`)
+        rendered by ``db``, a manager on the content database: an act whose
+        components defer reductions runs in one."""
+        _require_content(self.content, db)
+        async with self.restore.transaction() as tx:
+            yield TransactionManager(tx.connection, db)
 
     def manager(self, component: str, schema: str) -> AsyncDatabaseManager:
         """The manager that renders ``component``'s reductions recorded from
@@ -471,25 +486,11 @@ class Reductions:
         self.restore.reducer(kind, reduce, unconfirmed=unconfirmed)
         self._registered[kind] = names
 
-    async def record(
-        self,
-        tx: TransactionManager,
-        kind: str,
-        key: Mapping[str, Any],
-        record: Mapping[str, Any],
-        *,
-        from_state: str,
-    ) -> None:
-        """Commit a reduction the act verified under lock from ``from_state``,
-        before ``tx`` commits; mark it seen in ``tx``."""
-        seq = await self.restore.record(
-            kind, key, {**record, "from_state": from_state}, recoverable_until=self._horizon()
-        )
-        await self.restore.seen(tx, seq)
-
     async def defer(
         self, tx: TransactionManager, kind: str, key: Mapping[str, Any], record: Mapping[str, Any]
     ) -> None:
+        """Stage a reduction in ``tx``, a :meth:`transaction` or a savepoint of
+        one; the record carries the from-state the act verified under lock."""
         await self.restore.defer(tx, kind, key, record, recoverable_until=self._horizon())
 
     def _horizon(self) -> datetime:
@@ -504,14 +505,16 @@ class _RecordsNothing(Reductions):
     def bind(self, component: str, manager: AsyncDatabaseManager) -> None:
         return None
 
+    @asynccontextmanager
+    async def transaction(self, db: AsyncDatabaseManager) -> AsyncIterator[TransactionManager]:
+        async with db.transaction() as tx:
+            yield tx
+
     @property
     def content(self) -> AsyncDatabaseManager:
         raise AttributeError("NO_RESTORE_LEDGER has no content database")
 
     def register(self, kind: str, reduce: Reducer, *, unconfirmed: Reducer) -> None:
-        return None
-
-    async def record(self, tx, kind, key, record, *, from_state) -> None:  # type: ignore[no-untyped-def]
         return None
 
     async def defer(self, tx, kind, key, record) -> None:  # type: ignore[no-untyped-def]
@@ -520,6 +523,15 @@ class _RecordsNothing(Reductions):
 
 #: For an app that keeps no restore ledger: its components record nothing.
 NO_RESTORE_LEDGER: Reductions = _RecordsNothing()
+
+
+def _require_content(content: AsyncDatabaseManager, db: AsyncDatabaseManager) -> None:
+    if _dsn(content) != _dsn(db):
+        raise ValueError("the restore ledger must reduce this component's content database")
+
+
+def _dsn(db: AsyncDatabaseManager) -> str | None:
+    return db.config.get_dsn() if db.config is not None else None
 
 
 def _name(function: Any) -> str:

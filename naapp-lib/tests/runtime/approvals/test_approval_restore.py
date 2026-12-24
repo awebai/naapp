@@ -105,7 +105,7 @@ async def test_a_rejected_approval_stays_rejected(world):
 async def test_a_retired_candidate_stays_retired(world):
     _, pending = await mint(world)
     taken = await _backup(world.store.db)
-    async with world.store.db.transaction() as tx:
+    async with world.restore.transaction() as tx:
         await world.store.retire_candidate(APPROVER.subject, datetime.now(UTC), tx)
 
     await _restore(world.store.db, taken)
@@ -130,7 +130,7 @@ async def test_a_revocation_after_a_failed_retry_never_lands_on_a_later_dispatch
     await world.approvals.admit(approval.approval_id, REQUEST, "op-1")
     await world.approvals.record_outcome(approval.approval_id, "op-1", DispatchOutcome.NOT_SENT)
     taken = await _backup(world.store.db)
-    async with world.store.db.transaction() as tx:
+    async with world.restore.transaction() as tx:
         [revoked] = await world.store.revoke_many([approval.approval_id], datetime.now(UTC), tx)
     assert revoked.revoked_at is not None
     # The backup is restored with its dispatch retried and in flight.

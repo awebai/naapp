@@ -11,7 +11,7 @@ from fastapi import Response
 
 from aweb_secrets import broker as broker_module
 from aweb_secrets.change import ChangeRefused, covered_bytes, parse_change, validate_change
-from aweb_secrets.console_forms.grants import _configuration
+from aweb_secrets.console_forms.grants import access_changes
 from aweb_secrets.destination import DestinationInvalid, DestinationRecord
 from aweb_secrets.operation import OperationInvalid, OperationTemplate
 from aweb_secrets.operation_request import render_operation
@@ -32,7 +32,7 @@ CEILING = 64 * 1024 * 1024
 
 def test_owner_form_carries_its_raised_bound_to_all_confirmed_definitions():
     maximum = 32 * 1024 * 1024
-    changes = _configuration(
+    changes = access_changes(
         {
             "who": "role",
             "access": "operation",

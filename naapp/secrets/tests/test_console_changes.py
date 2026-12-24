@@ -19,6 +19,7 @@ from aweb_secrets.console import OwnerConsole, owner_console_router
 from aweb_secrets.console_changes import ConsoleChanges, console_changes_router
 from aweb_secrets.console_values import (
     ConsoleValues,
+    console_credential_router,
     console_native_values_router,
     console_values_router,
 )
@@ -90,6 +91,7 @@ async def application(
     )
     human_app.include_router(console_changes_router(changes))
     human_app.include_router(console_native_values_router(values, changes=changes))
+    human_app.include_router(console_credential_router(values, changes=changes))
     if forms:
         from aweb_secrets.console_forms import console_forms_router
 

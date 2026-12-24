@@ -534,6 +534,35 @@ async def test_listed_coverage_agrees_with_real_admission(access):
     )
 
 
+async def test_a_team_grant_is_listed_once_for_the_whole_team_and_admission_agrees(access):
+    team_policy = Policy.from_body(
+        {**POLICY_BODY, "rate": [{"per": "secret", "capacity": 30, "window_s": 3600}]}
+    )
+    team = grant(
+        "grt_team0001", PAYMENTS, {"team": TEAM}, open_request=True, policy=team_policy
+    )
+    async with access.world.db.transaction() as tx:
+        await records.create_policy(tx, INSTALLATION_ID, team_policy, team_id=TEAM)
+        await records.create_grant(tx, INSTALLATION_ID, TEAM, team)
+    async with clients(access) as (human, _):
+        await sign_in(access.world, human, owner_scope(INSTALLATION_ID, TEAM, ALICE.principal_did))
+        page = await owner_page(human, access)
+    [section] = page.all("access-team")
+    assert section["data-team-id"] == TEAM
+    # The widest subject is the first thing seen.
+    order = [name for name, _ in page.found]
+    assert order.index("access-team") < order.index("access-agent")
+    team_rows = [g for g in page.all("access-grant") if g.get("data-team-id") == TEAM]
+    assert [g["data-grant-id"] for g in team_rows] == [team.grant_id]
+    # Shown once, under the team: never repeated under each agent.
+    agent_rows = [g for g in page.all("access-grant") if "data-principal-did" in g]
+    assert team.grant_id not in {g["data-grant-id"] for g in agent_rows}
+    assert set(agents(page)) == {DB_AGENT.did_aw, READER.did_aw, OPEN_AGENT.did_aw}
+    # An agent with no grant of its own and no role is admitted under the team's grant.
+    newcomer = _member(44)
+    assert await admission(access, newcomer, PAYMENTS, "", 1) is None
+
+
 async def test_revoking_the_displayed_grant_removes_the_access_and_admission_refuses(access):
     async with clients(access) as (human, _):
         csrf = await sign_in(

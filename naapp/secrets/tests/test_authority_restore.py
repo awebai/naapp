@@ -367,3 +367,24 @@ async def test_a_run_refused_at_its_claim_is_never_released_after_a_restore(uses
     claim = await context.service.claim(context.signed("/runner/v1/claim"))
     assert claim.status == 204 and claim.body is None
     assert await db.fetch_value("SELECT state FROM {{tables.dispatches}}") == "refused"
+
+
+async def test_a_dispatch_closing_refuses_a_pair_the_machine_cannot_make():
+    """dispatch_closed takes the machine's transition and refuses one no
+    edge of TRANSITIONS makes (naapp-review note on #167)."""
+    from uuid import uuid4
+
+    from aweb_naapp.dispatch import State, Transition
+
+    from aweb_secrets.tombstones import Tombstones
+
+    impossible = Transition(
+        dispatch_id=uuid4(),
+        subject="s",
+        action="a",
+        from_state=State.RECEIVED,
+        to_state=State.CANCELLED,
+        occurred_at=datetime.now(UTC),
+    )
+    with pytest.raises(ValueError):
+        await Tombstones.recording_nothing().dispatch_closed(None, impossible)

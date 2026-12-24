@@ -30,6 +30,9 @@ from aweb_tasks.decisions import Code, TaskStatus
 from aweb_tasks.store import Clock, Fields, TaskRefused, TaskStore, utc_now
 
 MIGRATIONS_PATH = Path(__file__).resolve().parent / "migrations"
+HOSTED_ORIGINS = frozenset({
+    "https://tasks.aweb.ai",
+})
 
 # The HTTP status of each refusal: a missing task is not found; every other
 # refusal is the task's or lease's state conflicting with the request.
@@ -139,6 +142,7 @@ def create_app(
         module_name="tasks",
         migrations_path=MIGRATIONS_PATH,
         manifest_path=MANIFEST_PATH,
+        hosted_origins=HOSTED_ORIGINS,
         stores=(apply_installation_migrations,),
         awid_transport=awid_transport,
         awid_txt_resolver=awid_txt_resolver,

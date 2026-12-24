@@ -350,8 +350,12 @@ did:key derived from that kid's configured key, then serves the canonical bytes
 has no configured key, if a key is configured for a kid the template does not
 declare, if the template commits a did:key or names an event type with an app
 prefix, if the filled manifest is invalid,
-or if it would serve the hosted app id at an origin others can reach (anything
-but the hosted origin or a loopback origin, private-network addresses included).
+or if it would serve the hosted app id outside the app's declared hosted origins
+and loopback (private-network addresses included). Apps with more than one
+hosted origin declare their exact HTTPS origins in source and pass the set as
+`NaappRuntime(hosted_origins=...)`. The runtime uses the template's `app.origin`
+when the argument is omitted. The list stays out of deployment settings and
+served manifests.
 
 Operator rules:
 - **The app id is permanent.** Keep `<PREFIX>APP_ID` stable for the deployment's

@@ -15,7 +15,7 @@ Configuration is the environment only, under `TASKS_`: `DATABASE_URL`,
 kids `tasks:emit-1` and `tasks:grant-read-1`, and `APP_EVENTS_ORIGIN`, the
 team's aweb server. The image serves on port 8765 and answers `/live`.
 
-The hosted origin is `https://tasks.aweb.ai`, the manifest template's
-`app.origin`. Only it (or a loopback origin) may serve the hosted id `tasks`;
-any other deployment sets its own `TASKS_APP_ID`, and its members reach it as
-`aw <that id>`.
+The Tasks source declares its hosted origins in `HOSTED_ORIGINS`. The list
+currently contains `https://tasks.aweb.ai`. A declared origin or a loopback
+origin may serve the hosted id `tasks`. Any other deployment sets its own
+`TASKS_APP_ID`, and its members reach it as `aw <that id>`.

@@ -53,6 +53,7 @@ from awid.identity_observation import (
     observe_identity_binding,
     observe_identity_kind,
 )
+from awid.log import canonical_server_origin
 from awid.registry import RegistryClient
 from awid.standing_clock import QualifiedClock, TimeInterval
 from awid.team_key_acts import TeamKeyPinStore
@@ -64,6 +65,8 @@ from pgdbm import AsyncDatabaseManager
 from starlette.routing import BaseRoute, Host, Mount
 
 from aweb_naapp.asset_responses import font_response, stylesheet_response
+from aweb_naapp.egress.refused import EgressRefused
+from aweb_naapp.egress.urls import canonical_url
 from aweb_naapp.hooks.producer import HookProducer
 from aweb_naapp.hooks.resolver import TeamServerRegistrations
 from aweb_naapp.identity_assets import mount_identity_routes
@@ -204,6 +207,7 @@ class NaappRuntime:
         module_name: str,
         migrations_path: Path,
         manifest_path: Path,
+        hosted_origins: frozenset[str] | None = None,
         owner_acts: Mapping[str, Any] | None = None,
         owner_acts_origin: str | None = None,
         root_path: str = "",
@@ -216,7 +220,11 @@ class NaappRuntime:
         standing_clock: Callable[[], TimeInterval | None] | None = None,
         team_key_pins: TeamKeyPinStore | None = None,
     ) -> None:
-        """``egress`` is the deployment's one guard; by default it is built
+        """``hosted_origins`` is the app source's set of HTTPS origins allowed
+        to serve its hosted id. When omitted, only the template's origin and
+        loopback can serve it. The set is never part of the served manifest.
+
+        ``egress`` is the deployment's one guard; by default it is built
         from ``settings`` with the system resolver. ``monotonic`` is the one
         clock the team server's answers are kept fresh by: the grant reads and
         their cache, the installation fence, the hook resolver and request
@@ -248,6 +256,7 @@ class NaappRuntime:
         self._manifest, self._manifest_variants = _published_manifests(
             settings,
             json.loads(manifest_path.read_bytes()),
+            hosted_origins=hosted_origins,
             owner_acts=owner_acts,
             owner_acts_origin=owner_acts_origin,
         )
@@ -1075,6 +1084,7 @@ def _published_manifests(
     settings: NaappSettings,
     template: dict[str, Any],
     *,
+    hosted_origins: frozenset[str] | None,
     owner_acts: Mapping[str, Any] | None,
     owner_acts_origin: str | None,
 ) -> tuple[Manifest, dict[int, bytes]]:
@@ -1084,7 +1094,7 @@ def _published_manifests(
     did:keys. Owner acts publish a v3 manifest beside a v2 template. V4 also
     publishes compatible v3 and v2 variants without identity tools.
     """
-    _refuse_the_hosted_app_id_elsewhere(settings, template)
+    _refuse_the_hosted_app_id_elsewhere(settings, template, hosted_origins)
     served_bytes = fill_manifest(
         template,
         app_id=settings.app_id,
@@ -1128,12 +1138,21 @@ def _published_manifests(
     return served, variants
 
 
+def _canonical_hosted_origin(origin: str) -> str:
+    # The origin check excludes paths. The HTTPS URL parser validates and
+    # normalizes the raw authority, including the scheme's default port.
+    canonical_server_origin(origin)
+    return f"https://{canonical_url(origin).authority}"
+
+
 def _refuse_the_hosted_app_id_elsewhere(
-    settings: NaappSettings, template: Mapping[str, Any]
+    settings: NaappSettings,
+    template: Mapping[str, Any],
+    hosted_origins: frozenset[str] | None,
 ) -> None:
     """A deployment others can reach must configure its own app id: serving the
-    hosted one there would claim the hosted app's identity. Only the hosted
-    origin and a loopback origin, which no other team can reach, may serve it."""
+    hosted one there would claim the hosted app's identity. The app's own
+    declared origins and loopback origins may serve the hosted id."""
     hosted = template.get("app")
     if not isinstance(hosted, dict):
         return
@@ -1142,16 +1161,22 @@ def _refuse_the_hosted_app_id_elsewhere(
             "manifest_template_invalid", "a manifest template names the hosted app.origin"
         )
     origin = settings.public_origin.rstrip("/")
-    if origin == hosted["origin"].rstrip("/") or _only_this_host_reaches(
-        urlsplit(origin).hostname or ""
-    ):
+    if hosted_origins is None and origin == hosted["origin"].rstrip("/"):
         return
-    if settings.app_id == hosted.get("id"):
-        prefix = settings.model_config.get("env_prefix", "")
-        raise ValueError(
-            f"{prefix}APP_ID is the hosted app id {hosted['id']!r} but {prefix}PUBLIC_ORIGIN is not the "
-            "hosted origin; set the deployment's own app_id"
-        )
+    if _only_this_host_reaches(urlsplit(origin).hostname or "") or settings.app_id != hosted.get("id"):
+        return
+    if hosted_origins is not None:
+        declared = {_canonical_hosted_origin(value) for value in hosted_origins}
+        try:
+            if _canonical_hosted_origin(origin) in declared:
+                return
+        except (ValueError, EgressRefused):
+            pass
+    prefix = settings.model_config.get("env_prefix", "")
+    raise ValueError(
+        f"{prefix}APP_ID is the hosted app id {hosted['id']!r} but {prefix}PUBLIC_ORIGIN is outside its "
+        "hosted origins; set the deployment's own app_id"
+    )
 
 
 def _catalog_bytes(manifest: Manifest, variants: Mapping[int, bytes]) -> bytes:

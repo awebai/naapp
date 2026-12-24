@@ -59,7 +59,13 @@ def _v2_template(*keys: tuple[str, list[str]], **extra: Any) -> dict[str, Any]:
     }
 
 
-def _runtime(tmp_path: Path, template: dict[str, Any], **settings: Any) -> NaappRuntime:
+def _runtime(
+    tmp_path: Path,
+    template: dict[str, Any],
+    *,
+    hosted_origins: frozenset[str] | None = None,
+    **settings: Any,
+) -> NaappRuntime:
     path = tmp_path / "aweb-app.json"
     tmp_path.mkdir(parents=True, exist_ok=True)
     path.write_bytes(canonical_bytes(template))
@@ -70,6 +76,7 @@ def _runtime(tmp_path: Path, template: dict[str, Any], **settings: Any) -> Naapp
         module_name="example",
         migrations_path=migrations,
         manifest_path=path,
+        hosted_origins=hosted_origins,
     )
 
 
@@ -171,6 +178,39 @@ def test_the_hosted_app_id_is_served_only_at_the_hosted_origin_or_loopback(tmp_p
     assert _runtime(tmp_path / "hosted", _v2_template()).manifest.app_id == HOSTED_ID
     own = _runtime(tmp_path / "own", _v2_template(), public_origin="https://example.self.test", app_id="self-example")
     assert own.manifest.app_id == "self-example"
+
+
+@pytest.mark.parametrize(
+    ("origin", "app_id"),
+    [
+        ("https://example-v2.aweb.test", HOSTED_ID),
+        ("https://EXAMPLE-V2.aweb.test:443/", HOSTED_ID),
+        ("http://127.0.0.1:8770", HOSTED_ID),
+        ("https://example.self.test", "self-example"),
+    ],
+)
+def test_declared_hosted_origins_keep_the_app_id_and_selected_origin(
+    tmp_path: Path, origin: str, app_id: str
+) -> None:
+    runtime = _runtime(
+        tmp_path,
+        _v2_template(),
+        public_origin=origin,
+        app_id=app_id,
+        hosted_origins=frozenset({HOSTED_ORIGIN, "https://example-v2.aweb.test"}),
+    )
+    assert json.loads(runtime.manifest_bytes)["app"] == {"id": app_id, "origin": origin.rstrip("/")}
+
+
+@pytest.mark.parametrize("origin", ["https://third.aweb.test", "https://example-v2.aweb.test:444"])
+def test_the_hosted_id_is_refused_at_an_undeclared_origin(tmp_path: Path, origin: str) -> None:
+    with pytest.raises(ValueError, match="app_id"):
+        _runtime(
+            tmp_path,
+            _v2_template(),
+            public_origin=origin,
+            hosted_origins=frozenset({HOSTED_ORIGIN, "https://example-v2.aweb.test"}),
+        )
 
 
 def test_a_committed_event_type_must_be_local_at_every_deployment(tmp_path: Path) -> None:

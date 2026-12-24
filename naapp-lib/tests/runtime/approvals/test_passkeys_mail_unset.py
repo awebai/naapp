@@ -66,3 +66,24 @@ async def test_a_contact_change_refuses_and_rolls_back(pw):
     assert (await pw.passkeys.designated_approver("approvers.finance")).contact == (
         "finance@example.com"
     )
+
+
+async def test_mail_lost_after_the_commit_is_raised_and_logged_not_recorded_as_failed(
+    pw, caplog: pytest.LogCaptureFixture
+):
+    # Can't happen while the check guards every link; if it ever does, the
+    # designation has committed, so the operator must see it in the log.
+    async def unset(*_: object) -> None:
+        raise MailNotConfigured()
+
+    pw.contacts.deliver_enrolment_link = unset
+    before = await pw.audit.rows()
+
+    with pytest.raises(MailNotConfigured):
+        await designate(pw, "human@example.com")
+
+    # The designation committed: its audit rows are there.
+    assert len(await pw.audit.rows()) > len(before)
+    assert [r.levelname for r in caplog.records if r.name == "aweb_naapp.runtime.passkeys.service"] == [
+        "ERROR"
+    ]

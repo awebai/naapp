@@ -135,6 +135,7 @@ def emitting(tmp_path: Path) -> AppEvents:
         _env_file=None, database_url="postgresql://localhost/unused", app_id=TEST_APP_ID,
         public_origin="https://tasks.example.test", app_key_files=key_files,
         app_events_origin="https://aweb.example.test",
+        awid_registry_url="https://registry.example.test",
     )
     return AppEvents.from_settings(settings, load_manifest(served_manifest(key_files, origin=settings.public_origin)))
 

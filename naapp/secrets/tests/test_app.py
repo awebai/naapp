@@ -490,7 +490,8 @@ def test_app_key_configuration_is_taken_from_the_secrets_environment(tmp_path, m
     monkeypatch.setenv(
         "SECRETS_APP_KEY_FILES", json.dumps({kid: str(path) for kid, path in keys.items()})
     )
-    assert SecretsSettings(_env_file=None).app_key_files == keys
+    settings = SecretsSettings(_env_file=None, awid_registry_url=REGISTRY_URL)
+    assert settings.app_key_files == keys
 
 
 def test_an_undeclared_configured_key_is_refused_before_startup(tmp_path) -> None:

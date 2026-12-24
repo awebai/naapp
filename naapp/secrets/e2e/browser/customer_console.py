@@ -98,17 +98,18 @@ def enter_native_value(page, origin, path, ref, value):
     state = page.evaluate("() => JSON.stringify({...sessionStorage, ...localStorage})")
     if any(value in evidence for evidence in (response.text(), page.content(), state)):
         raise RuntimeError("native_value_retained")
-    return {"secret_id": secret_id, "change_id": receipt["change_id"]}
+    # The saved draft leads to the review of the change the receipt named.
+    page.locator("#native-status").get_by_role("link", name="Review this draft", exact=True).click()
+    page.wait_for_url(re.compile(re.escape("/change-sets/" + receipt["change_id"]) + "/review$"))
+    return secret_id
 
 
-def approve_change(page, origin, link, root, change_id):
-    page.goto(link)
-    # The emailed link locates its pending change, which the console shows
-    # at this review URL: the draft a native value's receipt named, when the
-    # caller gives it.
-    change = re.escape(change_id) if change_id else r"chg_[a-f0-9]+"
-    page.wait_for_url(re.compile(re.escape(origin + root) + "/" + change + r"/review$"))
-    page.get_by_role("button", name="Confirm with your passkey", exact=True).click()
+def confirm_in_place(page):
+    """The owner confirms their own draft on its review page with their
+    passkey: nobody mailed them a link."""
+    button = page.get_by_role("button", name="Confirm with your passkey", exact=True)
+    expect(button).to_be_enabled()
+    button.click()
     expect(page.locator("#form-status")).to_have_attribute("data-state", "applied")
 
 
@@ -160,16 +161,19 @@ def customer_console(args, browser, authenticator):
     try:
         if not saved:
             signin(page, origin, command["scope"])
-        elif action in {"post", "enter-native"}:
+        elif action in {"post", "add-native"}:
             page.goto(origin + "/")
-        if action == "enter-native":
-            result = enter_native_value(
+        if action == "add-native":
+            secret_id = enter_native_value(
                 page, origin, command["path"], command["ref"], command["value"]
             )
+            confirm_in_place(page)
+            result = {"state": "applied", "secret_id": secret_id}
         elif action == "post":
             result = post(page, command["path"], command["body"])
-        elif action == "approve-change":
-            approve_change(page, origin, command["link"], command["path"], command.get("change_id"))
+        elif action == "confirm-change":
+            page.goto(f"{origin}{command['path']}/{command['change_id']}/review")
+            confirm_in_place(page)
             result = {"state": "applied"}
         elif action == "approve-use":
             approve_use(page, command["link"])

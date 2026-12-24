@@ -11,10 +11,10 @@
       "/manifests/v2.json": "3eb6ebd43fa12bb34c503813ec1f460d0d1dcc9017bc911a8f2f7c636eac4b86"
     },
     "logs": {
-      "/.well-known/aweb-app-versions.json": "b7924c005a602f7664c156641fbf3ceb1a0b6ea4f072134846a7a70807321eb4",
-      "/aweb-app.json": "8a35c22797d15bd607bd9d2dd66d611a1a7d91f22a7b264f1c1bd3c953e011b9",
-      "/manifests/v2.json": "50fe831ebeaeec5d945f443f985bd127bd573767f26792c04f3b8feb55590e0b",
-      "/manifests/v3.json": "8a35c22797d15bd607bd9d2dd66d611a1a7d91f22a7b264f1c1bd3c953e011b9"
+      "/.well-known/aweb-app-versions.json": "d22d3f3e763b5b3e5d4f2be8b52feffb01f5d49fd6c3e9beccdb9e13c5eb2915",
+      "/aweb-app.json": "2891546cb34a5da0ee1d5099b48c37eb9a290f37a6212767f33619d2da0d9ae7",
+      "/manifests/v2.json": "776c18463fded3951400351345386313b9fc28682ebe8344250c44d3a273c44f",
+      "/manifests/v3.json": "2891546cb34a5da0ee1d5099b48c37eb9a290f37a6212767f33619d2da0d9ae7"
     },
     "secrets": {
       "/.well-known/aweb-app-versions.json": "543401882d5e802fba589dc4eb4b9589c62b0464ffbc41136311152c07e3c96f",
@@ -28,5 +28,5 @@
       "/manifests/v2.json": "0bd99212bd34abce1d317867ddc22999d35c27a9c169fafe119590ac6788d125"
     }
   },
-  "recorded_from": "folio: aweb d8ee9ed31ad275da7cab3a3cade0006e06587f02, in its own aweb environment; library: naapp, after its manifest declared the grant-read key (every installation re-pins); logs: naapp, after its app.version became 0.2.0 (every installation re-pins); secrets: naapp, after its app.version became 0.2.0 (every installation re-pins); tasks: naapp, after its app.version became 0.1.1 (every installation re-pins)"
+  "recorded_from": "folio: aweb d8ee9ed31ad275da7cab3a3cade0006e06587f02, in its own aweb environment; library: naapp, after its manifest declared the grant-read key (every installation re-pins); logs: naapp, after its app.version became 0.2.1 (every installation re-pins); secrets: naapp, after its app.version became 0.2.0 (every installation re-pins); tasks: naapp, after its app.version became 0.1.1 (every installation re-pins)"
 }

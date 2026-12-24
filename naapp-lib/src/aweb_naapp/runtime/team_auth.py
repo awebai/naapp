@@ -922,6 +922,13 @@ async def bounded_body(request: Request, maximum: int) -> None:
     An early/oversize/disconnected request has no complete body and therefore
     no attributable event. Never drain it to make it attributable.
     """
+    declared = request.headers.get("content-length", "").strip()
+    if declared.isascii() and declared.isdecimal():
+        # Decimal lengths can exceed Python's limit for converting to int.
+        digits = declared.lstrip("0")
+        limit = str(maximum)
+        if (len(digits), digits) > (len(limit), limit):
+            raise HTTPException(status_code=413, detail={"code": "request_too_large"})
     body = bytearray()
     async for chunk in request.stream():
         if len(body) + len(chunk) > maximum:

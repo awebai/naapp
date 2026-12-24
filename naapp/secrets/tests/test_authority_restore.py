@@ -388,3 +388,15 @@ async def test_a_dispatch_closing_refuses_a_pair_the_machine_cannot_make():
     )
     with pytest.raises(ValueError):
         await Tombstones.recording_nothing().dispatch_closed(None, impossible)
+
+
+async def test_every_manager_the_production_root_hands_out_restores(root):
+    """aweb-acyp opener head (secrets b041f9d9): once Secrets keeps its restore
+    ledger, the runtime's manager, and the shared installation fence's, open
+    every transaction through it."""
+    from aweb_naapp.restore_ledger import RestoringManager
+
+    service, *_ = root
+    db = service.runtime.db()
+    assert isinstance(db, RestoringManager)
+    assert service.runtime.installation_fence().db is db

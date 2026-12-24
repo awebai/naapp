@@ -239,11 +239,13 @@ still checks the creator's page/installation permissions separately.
 
 ### Request body bound
 
-`authenticate_request` reads a signed request's body only up to
-`team_auth_max_request_bytes` (default 8 MiB, maximum 16 MiB), before any
-signature is checked. A larger body is refused with 413 `request_too_large`
-while it is still being read, without draining the rest. The reader is
-`team_auth.bounded_body`, the same one the manifest-hook bound uses.
+`team_auth_max_request_bytes` is a positive byte count with a default of
+8 MiB. Raising it increases memory per in-flight signed request because the
+app buffers the body before checking its signature. A `Content-Length` above
+the configured limit returns 413 `request_too_large` before the reader asks
+for any body bytes. The reader still counts actual bytes and refuses as soon
+as a chunk would cross the limit, without draining the rest. The same
+`team_auth.bounded_body` reader enforces the separate manifest-hook bound.
 
 ### Member standing
 
@@ -443,7 +445,9 @@ human_origin=...)` is one ASGI app that dispatches on `Host`:
   direction, so its only authority is the team-auth signature;
 - the human origin refuses any request carrying `Authorization`, `X-AWEB-*` or
   `X-AWID-*` (`403 team_auth_refused`);
-- any other host is `421 unknown_origin`.
+- any other host is `421 unknown_origin`, except `GET /live`, which checks
+  nothing and is the agent app's there, because a platform's health check
+  (Render's) names a host of its own choosing.
 
 A route exists on one origin because it is declared in one of the two apps. The
 lifespan is the agent app's.

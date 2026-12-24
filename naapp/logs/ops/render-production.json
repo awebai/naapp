@@ -1,0 +1,11 @@
+{
+  "service_id": "",
+  "service_name": "logs",
+  "region": "virginia",
+  "repo": "https://github.com/awebai/naapp",
+  "branch": "main",
+  "image_repository": "ghcr.io/awebai/logs",
+  "origin_url": "",
+  "public_url": "https://logs.aweb.ai",
+  "health_path": "/live"
+}

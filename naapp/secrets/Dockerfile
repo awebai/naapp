@@ -54,5 +54,6 @@ RUN groupadd --gid 10001 secrets \
 USER 10001:10001
 EXPOSE 8770
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s \
-    CMD ["/app/.venv/bin/python", "-c", "import os,urllib.request; r=urllib.request.Request('http://127.0.0.1:8770/live',headers={'Host':__import__('urllib.parse',fromlist=['urlsplit']).urlsplit(os.environ['SECRETS_PUBLIC_ORIGIN']).netloc}); urllib.request.urlopen(r,timeout=4).close()"]
-CMD ["/app/.venv/bin/uvicorn", "aweb_secrets.deployment:create_app", "--factory", "--host", "0.0.0.0", "--port", "8770", "--no-access-log", "--no-proxy-headers"]
+    CMD ["/app/.venv/bin/python", "-c", "import os,urllib.request; r=urllib.request.Request('http://127.0.0.1:'+os.environ.get('PORT','8770')+'/live',headers={'Host':__import__('urllib.parse',fromlist=['urlsplit']).urlsplit(os.environ['SECRETS_PUBLIC_ORIGIN']).netloc}); urllib.request.urlopen(r,timeout=4).close()"]
+# Listens on the platform's PORT (Render sets it), 8770 otherwise.
+CMD ["sh", "-c", "exec /app/.venv/bin/uvicorn aweb_secrets.deployment:create_app --factory --host 0.0.0.0 --port ${PORT:-8770} --no-access-log --no-proxy-headers"]

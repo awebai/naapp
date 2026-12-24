@@ -384,7 +384,12 @@ async def test_non_ascii_request_target_is_a_client_error(registry, member, raw_
     )
 
 
-async def test_a_body_over_the_bound_is_refused_before_its_signature_is_checked(registry, member):
+@pytest.mark.parametrize(
+    ("content_length", "expected_reads"), [(None, 5), ("4097", 0), ("1024", 5)]
+)
+async def test_a_body_over_the_bound_is_refused_before_its_signature_is_checked(
+    registry, member, content_length, expected_reads
+):
     from awid_service.testing import REGISTRY_URL
     from fastapi import HTTPException
     from starlette.requests import Request
@@ -393,6 +398,8 @@ async def test_a_body_over_the_bound_is_refused_before_its_signature_is_checked(
 
     # Correctly shaped headers, signed over a different body.
     headers = member.headers(aud=ORIGIN, method="POST", path="/v1/items", body=b"{}")
+    if content_length is not None:
+        headers["Content-Length"] = content_length
     scope = {
         "type": "http",
         "method": "POST",
@@ -415,4 +422,45 @@ async def test_a_body_over_the_bound_is_refused_before_its_signature_is_checked(
             Request(scope, receive), public_origin=ORIGIN, team_cache=cache, max_body_bytes=4096
         )
     assert (caught.value.status_code, caught.value.detail["code"]) == (413, "request_too_large")
-    assert sent < 64
+    assert sent == expected_reads
+
+
+async def test_a_signed_body_above_16_mib_can_use_the_app_bound(registry, member):
+    from awid_service.testing import REGISTRY_URL
+    from starlette.requests import Request
+
+    from aweb_naapp.runtime.settings import NaappSettings
+    from aweb_naapp.runtime.team_auth import AWIDTeamCache, authenticate_request
+
+    body = b"x" * ((16 << 20) + 1)
+    settings = NaappSettings(
+        database_url="postgresql://localhost/unused",
+        public_origin=ORIGIN,
+        app_id="example",
+        team_auth_max_request_bytes=len(body),
+    )
+    path = "/v1/items"
+    headers = member.headers(aud=ORIGIN, method="POST", path=path, body=body)
+    headers["Content-Length"] = str(len(body))
+    scope = {
+        "type": "http",
+        "method": "POST",
+        "path": path,
+        "raw_path": path.encode(),
+        "query_string": b"",
+        "headers": [(k.lower().encode(), v.encode()) for k, v in headers.items()],
+    }
+
+    async def receive():
+        return {"type": "http.request", "body": body, "more_body": False}
+
+    request = Request(scope, receive)
+    cache = AWIDTeamCache(registry_url=REGISTRY_URL, ttl_seconds=60, transport=registry.transport)
+    principal = await authenticate_request(
+        request,
+        public_origin=settings.public_origin,
+        team_cache=cache,
+        max_body_bytes=settings.team_auth_max_request_bytes,
+    )
+    assert principal.did_key == member.did_key
+    assert await request.body() == body

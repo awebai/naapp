@@ -349,6 +349,23 @@ async def test_each_origin_serves_only_its_own_routes(
             assert refused.status_code == 403
 
 
+async def test_live_answers_on_each_configured_host_and_any_other(
+    tmp_path: Path, database, purge_ledger_database
+) -> None:
+    """A platform health check (Render's) names one of the service's hosts, any
+    of them; the console host must answer it as the public host does."""
+    service = _app(_deployment_on(tmp_path, database, purge_ledger_database))
+    async with running(service) as public:
+        for origin in (ORIGIN, CONSOLE, "http://10.0.0.7:10000"):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=service), base_url=origin
+            ) as client:
+                live = await client.get("/live")
+                assert live.status_code == 200, origin
+                assert live.json()["service"] == TEST_APP_ID, origin
+        assert (await public.get("/ready")).status_code == 200
+
+
 async def test_a_stopped_logs_starts_again_with_the_same_routes(
     tmp_path: Path, database, purge_ledger_database
 ) -> None:

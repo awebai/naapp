@@ -45,9 +45,9 @@ DISPATCH_CLOSED = "secrets-dispatch-closed"
 
 # The states a change set is withdrawn into, and a never-sent dispatch closes into.
 CHANGE_SET_CLOSINGS = frozenset({"cancelled", "expired"})
-DISPATCH_CLOSINGS = frozenset({"approval_denied", "approval_expired", "cancelled"})
+DISPATCH_CLOSINGS = frozenset({"approval_denied", "approval_expired", "cancelled", "refused"})
 # The states a dispatch closing moves a row from: never sent.
-DISPATCH_OPEN = frozenset({"awaiting_approval", "admitted", "not_sent"})
+DISPATCH_OPEN = frozenset({"received", "awaiting_approval", "admitted", "not_sent"})
 
 
 def _reachable(state: State) -> frozenset[State]:

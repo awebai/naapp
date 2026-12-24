@@ -1621,6 +1621,9 @@ class BrokerRequests:
         if current.state is State.AWAITING_APPROVAL:
             await self._close_waiting(tx, use.dispatch_id, code, view)
         elif current.state in {State.RECEIVED, State.ADMITTED, State.NOT_SENT}:
+            await self._tombstones.dispatch_closed(
+                tx, use.dispatch_id, State.REFUSED, from_state=current.state
+            )
             await self._machine(view, refusal_code=code).refuse(tx, use.dispatch_id)
         else:
             return await self._receipt(tx, use.admission, use.dispatch_id)

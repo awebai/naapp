@@ -1255,6 +1255,9 @@ class RunDispatch:
                 reason=cause,
                 tx=tx,
             )
+            await self._tombstones.dispatch_closed(
+                tx, original.dispatch_id, State.REFUSED, from_state=State(state)
+            )
             await self._machine(original, refusal_code=cause).refuse(tx, original.dispatch_id)
             await self._consume(tx, submission, grant)
             await self._fence.check(tx, scope)
@@ -1548,7 +1551,7 @@ class RunDispatch:
             if refusal is not None
             else await self._original_redaction(dispatch_ref, submission, grant, parsed.runner_id)
         )
-        async with self._db.transaction() as tx:
+        async with self._tombstones.transaction(self._db) as tx:
             scope = await self._fence.admit(tx, grant)
             await self._consume(tx, submission, grant)
             original = await self._assigned(tx, dispatch_ref, parsed.runner_id, grant)
@@ -1648,6 +1651,9 @@ class RunDispatch:
         if await self._record(
             tx, original, State.NOT_SENT, ToolReply(200, receipt), None, approvals
         ):
+            await self._tombstones.dispatch_closed(
+                tx, original.dispatch_id, State.REFUSED, from_state=State.NOT_SENT
+            )
             await self._machine(original, refusal_code=code).refuse(tx, original.dispatch_id)
         await tx.execute(
             "UPDATE {{tables.run_deliveries}} SET report_sha256=$2 WHERE dispatch_id=$1",

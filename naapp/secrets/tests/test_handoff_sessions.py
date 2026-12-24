@@ -28,6 +28,7 @@ from aweb_naapp.console import (
 )
 from aweb_naapp.console.handoff_authority import HandoffAuthority, PublicScope
 from aweb_naapp.console.handoff_sessions import ConsoleHandoffs
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.roles import PrincipalKey, unassign
 from aweb_naapp.runtime.human_member import check_human_member
 from aweb_naapp.runtime.origins import split_origins
@@ -276,6 +277,7 @@ async def journey(world, request, human_member_cache_seconds) -> AsyncIterator[J
         original = world.console
         console = OwnerConsole(
             db=original.db,
+            reductions=NO_RESTORE_LEDGER,
             passkeys=original.passkeys,
             directory=original.directory,
             fence=original.fence,

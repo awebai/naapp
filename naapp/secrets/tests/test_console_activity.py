@@ -9,6 +9,7 @@ import pytest
 from aweb_naapp.console import CONSOLE_HEADERS, apply_console_migrations
 from aweb_naapp.dispatch import apply_dispatch_migrations
 from aweb_naapp.hooks.commitment import CommitmentContext
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.runtime.origins import split_origins
 from aweb_naapp_testing.owner_acts import INSTALLATION_ID
 from fastapi import FastAPI
@@ -43,6 +44,7 @@ async def application(w, *, origin=ORIGIN, agent_origin=API):
 
     console = OwnerConsole(
         db=w.db,
+        reductions=NO_RESTORE_LEDGER,
         member=fixture_member_admission(w),
         passkeys=w.passkeys,
         credential_audit=w.credential_audit,

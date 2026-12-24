@@ -9,9 +9,11 @@ confirmed, or rolled back, leaves its nonce unburnt, so the owner can retry it.
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 import pytest_asyncio
-from aweb_naapp_testing.owner_acts import designation_subject, team_owner
+from aweb_naapp_testing.owner_acts import designation_subject
 
 from aweb_naapp.hooks.owner_act import Refused
 from tests.runtime.approvals.support import SCOPE
@@ -25,7 +27,8 @@ async def world(test_db_factory, registry) -> Restorable:
     built = await _world(test_db_factory, registry)
     # The owner's verifier consumes nonces in the app's database and defers
     # them to the app's restore ledger.
-    built.pw.owner = await team_owner(registry, reductions=built.reductions, nonces=built.db)
+    owner = replace(built.pw.owner, reductions=built.reductions, nonces=built.db)
+    built.pw.owner = owner.for_acts(owner.verifier.acts)
     return built
 
 

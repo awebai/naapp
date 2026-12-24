@@ -196,6 +196,7 @@ async def confirmation_journey(journey, tmp_path):  # noqa: F811
 
     console = OwnerConsole(
         db=w.db,
+        reductions=NO_RESTORE_LEDGER,
         member=fixture_member_admission(w),
         passkeys=w.passkeys,
         directory=w.directory,

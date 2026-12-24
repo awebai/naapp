@@ -9,6 +9,7 @@ import httpx
 import pytest
 from aweb_naapp.console import apply_console_migrations
 from aweb_naapp.idempotency import apply_idempotency_migrations
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.roles import unassign
 from aweb_naapp.runtime.installation import InstallationRefused
 from fastapi import FastAPI
@@ -118,6 +119,7 @@ async def human_client(world, service, audit):
 
     console = OwnerConsole(
         db=world.db,
+        reductions=NO_RESTORE_LEDGER,
         member=fixture_member_admission(world),
         passkeys=world.passkeys,
         directory=world.directory,

@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 
 import httpx
 from aweb_naapp.console import apply_console_migrations
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.runtime.approvals import ApprovalState
 from aweb_naapp_testing.owner_acts import INSTALLATION_ID
 from aweb_naapp_testing.webauthn import SoftAuthenticator
@@ -39,6 +40,7 @@ async def client(w, audit, *, registrations=None):
 
     console = OwnerConsole(
         db=w.db,
+        reductions=NO_RESTORE_LEDGER,
         member=fixture_member_admission(w),
         passkeys=w.passkeys,
         directory=w.directory,

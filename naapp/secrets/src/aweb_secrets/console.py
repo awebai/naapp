@@ -34,6 +34,7 @@ from aweb_naapp.console import exact_body as _body  # noqa: F401
 from aweb_naapp.console import require_json as _require_json  # noqa: F401
 from aweb_naapp.console import text_field as _text  # noqa: F401
 from aweb_naapp.console.handoff_authority import PreparedSessionTarget
+from aweb_naapp.restore_ledger import Reductions
 from aweb_naapp.runtime.installation import (
     AdmittedInstallation,
     InstallationFence,
@@ -98,6 +99,7 @@ class OwnerConsole:
         limiter: LoginLimiter | None = None,
         key_bound: Callable[[Request], Awaitable[ConsoleSession]] | None = None,
         prepare_key_bound: KeyBoundPreparation | None = None,
+        reductions: Reductions,
     ) -> None:
         self.db = db
         self.passkeys = passkeys
@@ -114,6 +116,7 @@ class OwnerConsole:
             member=member,
             installations=FencedInstallations(fence, team_of=self.team_of_scope),
             key_bound=key_bound,
+            reductions=reductions,
         )
         self.limiter = limiter or LoginLimiter(
             db,

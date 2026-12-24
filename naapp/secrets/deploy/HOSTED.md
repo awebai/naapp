@@ -84,7 +84,7 @@ Environment values, exactly as `render.yaml` lists them. Set nothing else.
 | `SECRETS_APP_ID` | `secrets` | fixed |
 | `SECRETS_PUBLIC_ORIGIN` | `https://secrets.aweb.ai` | fixed |
 | `SECRETS_CONSOLE_ORIGIN` | `https://secrets-console.aweb.ai` | fixed |
-| `SECRETS_AWID_REGISTRY_URL` | `https://api.awid.ai` | fixed |
+| `SECRETS_AWID_REGISTRY_URL` | `https://api.awid.ai`, **to be confirmed**: the registry this service reads (`api.awid.ai` or `api.awdid.org`) is not settled. Do not deploy before this page names it. | fixed once confirmed |
 | `SECRETS_MAX_BACKUP_AGE_SECONDS` | Seconds, a positive integer | the operator's backup policy ([section 3](#3-databases)) |
 | `SECRETS_EMAIL_SMTP_HOST` | The transactional SMTP host | the operator's mail provider |
 | `SECRETS_EMAIL_SMTP_PORT` | `587` | fixed (STARTTLS) |
@@ -118,7 +118,7 @@ Each is a Render **secret file** of this service, mounted at
 | --- | --- | --- |
 | `secrets-custody-ledger-database-url` | The ledger instance's whole internal connection URL, password included | copied from the ledger instance |
 | `secrets-database-url` | The content instance's whole internal connection URL | copied from the content instance |
-| `secrets-awid-service-token` | The hosted AWID service credential, at least 32 bytes | issued by the operator of `api.awid.ai`, as for the hosted Tasks, Folio and Library |
+| `secrets-awid-service-token` | The hosted AWID service credential, at least 32 bytes | issued by the operator of `api.awid.ai`, as for the hosted Tasks, Folio and Library. **To be confirmed** with the registry above, including whether a service credential is needed there. |
 | `secrets-hook-event` | Key (format below): signs hook events | operator, new |
 | `secrets-hook-delivery` | Key: signs hook deliveries | operator, new |
 | `secrets-grant-read` | Key: reads each team's installation grant | operator, new |
@@ -247,3 +247,6 @@ undo a migration.
 - **Restore drills**: the restore rule above is the app's; no hosted restore has
   been exercised.
 - **More than one instance**: the descriptor runs one.
+- **Another registry.** The service reads one AWID registry. An organisation
+  whose namespace selects its own registry cannot use this hosted deployment;
+  it runs the app itself.

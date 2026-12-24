@@ -36,6 +36,7 @@ services:
         value: /etc/secrets/logs-database-url
       - key: LOGS_PURGE_LEDGER_DATABASE_URL_FILE
         value: /etc/secrets/logs-purge-ledger-database-url
+      # To be confirmed: api.awid.ai or api.awdid.org (deploy/HOSTED.md).
       - key: LOGS_AWID_REGISTRY_URL
         value: https://api.awid.ai
       - key: LOGS_AWID_SERVICE_TOKEN_FILE

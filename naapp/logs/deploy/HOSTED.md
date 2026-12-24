@@ -84,7 +84,7 @@ Environment values, exactly as `render.yaml` lists them. Set nothing else.
 | `LOGS_APP_ID` | `logs` | fixed |
 | `LOGS_PUBLIC_ORIGIN` | `https://logs.aweb.ai` | fixed |
 | `LOGS_CONSOLE_ORIGIN` | `https://logs-console.aweb.ai` | fixed |
-| `LOGS_AWID_REGISTRY_URL` | `https://api.awid.ai` | fixed |
+| `LOGS_AWID_REGISTRY_URL` | `https://api.awid.ai`, **to be confirmed**: the registry this service reads (`api.awid.ai` or `api.awdid.org`) is not settled. Do not deploy before this page names it. | fixed once confirmed |
 | `LOGS_EMAIL_SMTP_HOST` | The transactional SMTP host | the operator's mail provider |
 | `LOGS_EMAIL_SMTP_PORT` | `587` | fixed (STARTTLS) |
 | `LOGS_EMAIL_TLS` | `starttls` | fixed |
@@ -114,7 +114,7 @@ Each is a Render **secret file** of this service, mounted at
 | --- | --- | --- |
 | `logs-purge-ledger-database-url` | The ledger instance's whole internal connection URL, password included | copied from the ledger instance |
 | `logs-database-url` | The content instance's whole internal connection URL | copied from the content instance |
-| `logs-awid-service-token` | The hosted AWID service credential, at least 32 bytes | issued by the operator of `api.awid.ai`, as for the hosted Tasks, Folio and Library |
+| `logs-awid-service-token` | The hosted AWID service credential, at least 32 bytes | issued by the operator of `api.awid.ai`, as for the hosted Tasks, Folio and Library. **To be confirmed** with the registry above, including whether a service credential is needed there. |
 | `logs-chain` | Key (format below): signs every receipt and checkpoint | operator, new |
 | `logs-resolve` | Key: resolves hook registrations | operator, new |
 | `logs-grants` | Key: reads each team's installation grant | operator, new |
@@ -213,3 +213,6 @@ undo a migration.
 - **Restore drills**: the restore rule above is the app's; no hosted restore has
   been exercised.
 - **More than one instance**: the descriptor runs one.
+- **Another registry.** The service reads one AWID registry. An organisation
+  whose namespace selects its own registry cannot use this hosted deployment;
+  it runs the app itself.

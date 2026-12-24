@@ -41,12 +41,14 @@ from aweb_naapp.hooks.strictjson import (
 __all__ = [
     "APP_ACTS",
     "CORE_ACTS",
+    "CORE_SET_ACTS",
     "HUMAN_ROLE_ACTS",
     "HumanCredential",
     "LOGS_ACTS",
     "PREFIX",
     "Refused",
     "VerifiedOwnerAct",
+    "hook_binding_set_subject",
     "hook_binding_subject",
     "owner_act_signing_bytes",
 ]
@@ -57,6 +59,9 @@ CLOCK_SKEW = timedelta(seconds=60)
 
 # Each verifier accepts only its own closed vocabulary.
 CORE_ACTS = ("hook-binding.activate", "hook-binding.revoke")
+# The coordination server's set acts. A server that serves
+# hook-binding.activate-set accepts them beside CORE_ACTS.
+CORE_SET_ACTS = ("hook-binding.activate-set",)
 APP_ACTS = ("app-role.designate", "app-role.revoke", "app-credential.recover")
 # They bind an owner-designated role to a team's human member and that
 # member's credential. An app accepts them once it serves them on the
@@ -154,6 +159,7 @@ class _Field:
     pattern: re.Pattern[str] | None = None
     integer: tuple[int, int] | None = None
     is_list: bool = False
+    nonempty: bool = False
     enum: tuple[str, ...] | None = None
 
     def accepts(self, value: Any) -> bool:
@@ -162,6 +168,8 @@ class _Field:
             return isinstance(value, int) and not isinstance(value, bool) and low <= value <= high
         if self.is_list:
             if not isinstance(value, list) or len(value) > _MAX_ITEMS:
+                return False
+            if self.nonempty and not value:
                 return False
             if not all(isinstance(item, str) and self._matches(item) for item in value):
                 return False
@@ -183,6 +191,10 @@ def _string(pattern: re.Pattern[str]) -> _Field:
 
 def _list(pattern: re.Pattern[str]) -> _Field:
     return _Field(pattern=pattern, is_list=True)
+
+
+def _nonempty_list(pattern: re.Pattern[str]) -> _Field:
+    return _Field(pattern=pattern, is_list=True, nonempty=True)
 
 
 def _enum(*values: str) -> _Field:
@@ -242,6 +254,18 @@ _BINDING = _Subject(
         ("kind", "production", ("reads",)),
     ),
 )
+# A set of hook bindings, committed to without carrying them: the
+# installations they belong to, their count, and the SHA-256 of the canonical
+# JSON array of their full hook-binding subjects (hook_binding_set_subject).
+_MAX_SET_BINDINGS = 256
+_BINDING_SET = _Subject(
+    fields={
+        "installation_ids": _nonempty_list(_UUID),
+        "binding_count": _integer(1, _MAX_SET_BINDINGS),
+        "bindings_sha256": _string(_SHA256),
+    },
+    required=("installation_ids", "binding_count", "bindings_sha256"),
+)
 # A holder who does not exist yet: the app mints the subject, and the act
 # commits to the enrolment contact by its SHA-256, without carrying it.
 _ENROLMENT = _Subject(
@@ -272,6 +296,7 @@ _HUMAN_REVOCATION = _Subject(
 _SUBJECTS: dict[str, _Subject] = {
     "hook-binding.activate": _BINDING,
     "hook-binding.revoke": _BINDING,
+    "hook-binding.activate-set": _BINDING_SET,
     "app-role.designate": _ENROLMENT,
     "app-role.revoke": _REVOCATION,
     "app-credential.recover": _ENROLMENT,
@@ -423,6 +448,38 @@ def hook_binding_subject(
             raise TypeError(f"{name} must be a list of strings, not a string")
         subject[name] = sorted(set(values))
     return subject
+
+
+def hook_binding_set_subject(bindings: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """The subject of a ``hook-binding.activate-set`` act for ``bindings``.
+
+    Each binding is its full ``hook-binding.*`` subject, exactly as a
+    ``hook-binding.activate`` names it (``hook_binding_subject`` builds one),
+    in ascending ``binding_id`` order with no repeat. A signer builds the
+    subject from the bindings it shows the owner, and a verifier from its own
+    stored rows, so any binding changed, added or gone gives another subject.
+    A set out of order, with a repeat, or with a binding a single activation
+    would refuse is refused here, with the verifier's codes, before signing.
+    """
+    if not 1 <= len(bindings) <= _MAX_SET_BINDINGS:
+        raise Refused("invalid_value", f"a binding set holds 1 to {_MAX_SET_BINDINGS} bindings")
+    items: list[dict[str, Any]] = []
+    for binding in bindings:
+        parsed = parse_canonical_object(canonical(dict(binding)))
+        _check_subject(_BINDING, parsed)
+        if items and parsed["binding_id"] <= items[-1]["binding_id"]:
+            raise Refused(
+                "invalid_value", "bindings must be in ascending binding_id order, with no repeat"
+            )
+        items.append(parsed)
+    installations = sorted({item["installation_id"] for item in items})
+    if len(installations) > _MAX_ITEMS:
+        raise Refused("invalid_value", f"a binding set spans at most {_MAX_ITEMS} installations")
+    return {
+        "installation_ids": installations,
+        "binding_count": len(items),
+        "bindings_sha256": hashlib.sha256(canonical(items)).hexdigest(),
+    }
 
 
 def _check_owner_act(

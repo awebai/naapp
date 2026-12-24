@@ -127,10 +127,9 @@ image-smoke-secrets:
 image-smoke-logs:
 	bash scripts/image-smoke.sh logs
 
-# Library's developer targets work from a naapp clone: compile, then the dev
-# server started by make run answers /live.
-# A developer's `make run` serves /live from a fresh clone: no .env, the
-# environment supplying only a database and throwaway key files.
+# Library's and Folio's developer targets work from a fresh naapp clone:
+# compile, then the dev server started by `make run` answers /live with no
+# .env, the environment supplying only a database and throwaway key files.
 check-library-dev:
 	$(MAKE) -C naapp/library compile
 	python3 scripts/dev_server_check.py library

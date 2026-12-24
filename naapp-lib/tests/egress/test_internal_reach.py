@@ -21,6 +21,7 @@ NETWORK = ip_network("10.20.0.0/16")
         ("https://coord.example", "coord.example"),
         ("https://coord.example:8443", "coord.example:8443"),
         ("https://10.20.0.5:8443", "10.20.0.5:8443"),
+        ("https://[2001:db8::2]", "[2001:db8::2]"),
     ],
 )
 def test_an_exact_origin_names_its_canonical_authority(origin: str, authority: str) -> None:
@@ -32,6 +33,7 @@ def test_an_exact_origin_names_its_canonical_authority(origin: str, authority: s
     [
         "https://Coord.Example",  # not the canonical spelling
         "https://coord.example:443",  # the default port spelled out
+        "https://[2001:db8:0:0::2]",  # an equivalent IPv6 spelling
         "https://coord.example/",  # a path
         "https://coord.example/prefix",
         "https://*.coord.example",  # a pattern

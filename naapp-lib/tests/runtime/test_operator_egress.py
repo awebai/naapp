@@ -77,6 +77,7 @@ def test_an_incomplete_operator_network_refuses_to_start(settings: dict) -> None
         "http://127.0.0.1:8000",
         "https://aweb.example/api",
         "https://*.example",
+        "https://[2001:db8:0:0::2]",
     ],
 )
 @pytest.mark.parametrize("field", ["hook_internal_origins", "team_server_internal_origins"])

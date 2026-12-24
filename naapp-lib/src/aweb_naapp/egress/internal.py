@@ -30,15 +30,26 @@ from aweb_naapp.egress.urls import Destination, canonical_url, parse_destination
 DENIED_ADDRESS = "destination_address_denied"
 
 
-def origin_authority(origin: str) -> str | None:
-    """The canonical https authority of an exact origin, or None when
-    ``origin`` is not one: a path, a pattern or a non-canonical spelling never
-    matches anything."""
+def require_canonical_https_origin(origin: str, *, normalize: bool = False) -> str:
+    """Require AWID and the egress guard to agree on an exact HTTPS origin.
+
+    Operator settings may normalize the input as AWID does before checking
+    that the resulting spelling is also canonical for the egress guard.
+    """
     try:
-        if canonical_server_origin(origin) != origin:
-            return None
-        return canonical_url(origin).authority
+        canonical = canonical_server_origin(origin)
+        if (normalize or canonical == origin) and canonical == f"https://{canonical_url(canonical).authority}":
+            return canonical
     except (ValueError, EgressRefused):
+        pass
+    raise ValueError("origin must be in canonical HTTPS form")
+
+
+def origin_authority(origin: str) -> str | None:
+    """The canonical HTTPS authority of an exact origin, or None."""
+    try:
+        return require_canonical_https_origin(origin).removeprefix("https://")
+    except ValueError:
         return None
 
 

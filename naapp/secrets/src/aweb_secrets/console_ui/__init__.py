@@ -54,7 +54,7 @@ _HEADING = (
 )
 _NAVIGATION = (
     '<nav aria-label="Console"><a href="/secrets/new">Create a secret</a>'
-    '<a href="/grants/new">Grant access to a role</a>'
+    '<a href="/grants/new">Grant access</a>'
     '<a href="/approvals">Review approvals</a>'
     '<a href="/activity">View activity</a></nav>'
     '<p id="notice" role="status" aria-live="polite"></p>'

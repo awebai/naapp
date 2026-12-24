@@ -217,6 +217,7 @@ def configuration(tmp_path):
         email_from="noreply@example.com",
         custody_ledger_database_url="postgresql://localhost/secrets_ledger",
         max_backup_age_seconds=30 * 86400,
+        awid_registry_url="https://registry.example.test",
     )
 
 

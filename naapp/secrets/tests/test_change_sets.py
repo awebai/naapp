@@ -21,6 +21,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import aweb_naapp.runtime.db
 import pytest
 from aweb_naapp.console import apply_console_migrations
 from aweb_naapp.egress import InternalDestinations
@@ -217,6 +218,13 @@ class World:
 
 
 async def migrate_change_set_world(db: AsyncDatabaseManager) -> None:
+    # As NaappDatabase.connect does in production: the shared naapp tables
+    # (observed teams and agents) first, under their own module name.
+    await AsyncMigrationManager(
+        db,
+        migrations_path=str(Path(aweb_naapp.runtime.db.__file__).parent / "migrations"),
+        module_name="aweb_naapp",
+    ).apply_pending_migrations()
     await db.execute(
         "CREATE TABLE {{tables.audit_outbox}} (id SERIAL PRIMARY KEY, kind TEXT, details TEXT)"
     )

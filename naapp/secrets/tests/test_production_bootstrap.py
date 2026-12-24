@@ -7,7 +7,7 @@ import asyncio
 import base64
 import json
 import secrets
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
@@ -501,15 +501,29 @@ class ProductionRequest:
     runner_signing_key: SigningKey
     runner_encryption_key: X25519PrivateKey
     credential: str
+    contact: str
 
 
 async def approval_request(root, kind, *, backend_item=None, job_body=None):
-    """Seed confirmed metadata, then mint through the actual signed root tool.
+    """A request that waits for its owner's approval, and the link mailed for it."""
+    *_, smtp, _, _ = root
+    reply, request = await submitted_request(
+        root, kind, backend_item=backend_item, job_body=job_body
+    )
+    assert reply.status_code == 202 and reply.json()["state"] == "awaiting_approval", reply.text
+    url = delivered_url(smtp.received, contact=request.contact, path="/approvals")
+    assert urlsplit(url).path == "/approvals"
+    [token] = parse_qs(urlsplit(url).fragment)["token"]
+    return replace(request, token=token)
+
+
+async def submitted_request(root, kind, *, backend_item=None, job_body=None):
+    """Seed confirmed metadata, then submit through the actual signed root tool.
 
     Configuration is fixture state; B1, admission, B2 association/audit and TLS
     mail delivery all run in the production composition, without a second B2.
     """
-    service, client, configured, member, installed, smtp, _, _ = root
+    service, client, configured, member, installed, *_ = root
     installation_id = installed["installation_id"]
     holder = await enrolled_owner(root)
     body, device = holder.body, holder.device
@@ -646,12 +660,8 @@ async def approval_request(root, kind, *, backend_item=None, job_body=None):
         headers=member.headers(aud=origin, method="POST", path=path, body=raw)
         | {"Content-Type": "application/json"},
     )
-    assert reply.status_code == 202 and reply.json()["state"] == "awaiting_approval", reply.text
-    url = delivered_url(smtp.received, contact=body["contact"], path="/approvals")
-    assert urlsplit(url).path == "/approvals"
-    [token] = parse_qs(urlsplit(url).fragment)["token"]
-    return ProductionRequest(
-        token,
+    return reply, ProductionRequest(
+        None,
         device,
         path,
         raw,
@@ -661,6 +671,7 @@ async def approval_request(root, kind, *, backend_item=None, job_body=None):
         runner_signing_key,
         runner_encryption_key,
         credential,
+        body["contact"],
     )
 
 

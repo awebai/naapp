@@ -90,10 +90,6 @@ Environment values, exactly as `render.yaml` lists them. Set nothing else.
 | `SECRETS_CONSOLE_ORIGIN` | `https://secrets-console.aweb.ai` | fixed |
 | `SECRETS_AWID_REGISTRY_URL` | `https://api.awdid.org` | fixed: the registry the new product's teams are registered at |
 | `SECRETS_MAX_BACKUP_AGE_SECONDS` | Seconds, a positive integer | the operator's backup policy ([section 3](#3-databases)) |
-| `SECRETS_EMAIL_SMTP_HOST` | The transactional SMTP host | the operator's mail provider |
-| `SECRETS_EMAIL_SMTP_PORT` | `587` | fixed (STARTTLS) |
-| `SECRETS_EMAIL_TLS` | `starttls` | fixed |
-| `SECRETS_EMAIL_FROM` | The sender address, plain | an address the mail provider sends for |
 | `SECRETS_EGRESS_DENIED_NETWORKS` | `[]` | fixed: private, loopback, link-local and metadata ranges are always refused |
 | `SECRETS_DATABASE_URL_FILE` | `/etc/secrets/secrets-database-url` | fixed path |
 | `SECRETS_CUSTODY_LEDGER_DATABASE_URL_FILE` | `/etc/secrets/secrets-custody-ledger-database-url` | fixed path |
@@ -103,8 +99,6 @@ Environment values, exactly as `render.yaml` lists them. Set nothing else.
 | `SECRETS_RESPONSE_KEY_FILE` | `/etc/secrets/secrets-response-seal-key` | fixed path |
 | `SECRETS_RUNNER_SERVICE_KEY_FILE` | `/etc/secrets/secrets-runner-service-key` | fixed path |
 | `SECRETS_CUSTODY_KEY_FILE` | `/etc/secrets/secrets-custody-key` | fixed path |
-| `SECRETS_EMAIL_USERNAME_FILE` | `/etc/secrets/secrets-smtp-username` | fixed path |
-| `SECRETS_EMAIL_PASSWORD_FILE` | `/etc/secrets/secrets-smtp-password` | fixed path |
 
 Never set a credential as an environment value: no `SECRETS_DATABASE_URL`, no
 `SECRETS_EMAIL_PASSWORD`. Setting both a setting and its `_FILE` refuses
@@ -116,6 +110,36 @@ holds no registry credential (below). Leave unset
 **No registry credential.** Every registry read the service makes is public
 (a team's key act, a certificate's status, an identity's current key, a team
 server's signed record), private teams included, so it holds no token.
+
+### Mail
+
+The descriptor sets no mail, and the service runs without it. Its health
+label then reads `mail: not_configured` on `/live`, `/ready` and `/health`.
+Every act that owes mail is refused, naming "mail not configured", before
+anything is recorded:
+- a use or change that waits for an approver's mailed link;
+- an approver's enrolment link, or one reissued;
+- a contact change;
+- a credential replacement that owes a recovery notice.
+
+A single owner works without mail: designating them, storing credentials,
+granting, uses that need no approval, and confirming their own console draft in
+place.
+
+**Without mail, an owner's lost passkey cannot be recovered until mail is configured. Configure mail before you depend on the installation.** The recovery notice is how the real owner hears that someone replaced
+their credential, so recovery waits for mail. Removing mail from a deployment
+that has had it blocks recovery the same way.
+
+To add mail, set all of these together. Half-set mail refuses startup.
+
+| Setting | Value |
+| --- | --- |
+| `SECRETS_EMAIL_SMTP_HOST` | The transactional SMTP host |
+| `SECRETS_EMAIL_SMTP_PORT` | `587` (STARTTLS) |
+| `SECRETS_EMAIL_TLS` | `starttls` |
+| `SECRETS_EMAIL_FROM` | The sender address, plain: one the mail provider sends for |
+| `SECRETS_EMAIL_USERNAME_FILE` | `/etc/secrets/secrets-smtp-username`, the SMTP login |
+| `SECRETS_EMAIL_PASSWORD_FILE` | `/etc/secrets/secrets-smtp-password`, the SMTP password |
 
 ### Member verification today, and at the cutover
 
@@ -155,8 +179,6 @@ Each is a Render **secret file** of this service, mounted at
 | `secrets-params-seal-key` | Key: seals stored parameters | operator, new |
 | `secrets-response-seal-key` | Key: seals stored responses | operator, new |
 | `secrets-runner-service-key` | Key: the service's runner signing key | operator, new |
-| `secrets-smtp-username` | The SMTP login | the mail provider |
-| `secrets-smtp-password` | The SMTP password | the mail provider |
 | `secrets-custody-key` | The custody key: every stored value is encrypted under it | `key_init`, last (below) |
 
 **Database URLs.** Read each instance's internal connection URL from Render's
@@ -311,9 +333,6 @@ undo a migration.
 - **Restore drills**: the restore rule above is the app's; no hosted restore has
   been exercised.
 - **More than one instance**: the descriptor runs one.
-- **Starting without mail settings.** This release does not start without
-  them. A later release lets it start with mail unset and refuses only the acts
-  that need mail.
 - **Another registry.** The service reads one AWID registry. An organisation
   whose namespace selects its own registry cannot use this hosted deployment;
   it runs the app itself.

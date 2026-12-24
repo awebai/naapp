@@ -67,12 +67,15 @@ class ServiceSettings(SecretsSettings):
     secret_params_key_file: Path
     response_key_file: Path
     runner_service_key_file: Path
-    email_smtp_host: str
+    # Mail is optional: with none of host, username, password file and sender
+    # set, Secrets runs without mail and refuses, by name, every act that
+    # owes some (aweb-aekf). Half-set mail still refuses at start.
+    email_smtp_host: str | None = None
     email_smtp_port: int = Field(default=587, gt=0, le=65535)
     email_tls: Literal["starttls", "implicit"] = "starttls"
-    email_username: str
-    email_password_file: Path
-    email_from: str
+    email_username: str | None = None
+    email_password_file: Path | None = None
+    email_from: str | None = None
     email_ca_file: Path | None = None
     egress_ca_file: Path | None = None
     broker_max_dispatch_seconds: int = Field(default=30, gt=0)

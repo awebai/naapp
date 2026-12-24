@@ -94,7 +94,7 @@ case "$app" in
     content=$(url_of "${databases[0]}")
     ledger=$(url_of "${databases[1]}")
     if [ "$app" = secrets ]; then
-      operator='{"SECRETS_MAX_BACKUP_AGE_SECONDS": "2592000", "SECRETS_EMAIL_SMTP_HOST": "smtp.image-smoke.test", "SECRETS_EMAIL_FROM": "secrets@image-smoke.test"}'
+      operator='{"SECRETS_MAX_BACKUP_AGE_SECONDS": "2592000"}'
       ledger_file=secrets-custody-ledger-database-url
     else
       operator='{"LOGS_EMAIL_SMTP_HOST": "smtp.image-smoke.test", "LOGS_EMAIL_FROM": "logs@image-smoke.test"}'

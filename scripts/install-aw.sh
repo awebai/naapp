@@ -31,17 +31,7 @@ case "$(uname -s)/$(uname -m)" in
     ;;
 esac
 
-archive=aw_${version}_${platform}.tar.gz
-work=$(mktemp -d)
-trap 'rm -rf "${work:?}"' EXIT
-
-curl -fsSL --retry 3 -o "$work/$archive" \
-  "https://github.com/awebai/aw/releases/download/v$version/$archive"
-actual=$(openssl dgst -sha256 -r "$work/$archive" | cut -d ' ' -f 1)
-if [ "$actual" != "$sha256" ]; then
-  echo "$archive has sha256 $actual, expected $sha256" >&2
-  exit 1
-fi
-tar -xzf "$work/$archive" -C "$work" aw
-mkdir -p "$destination"
-install -m 0755 "$work/aw" "$destination/aw"
+. "$(dirname "$0")/release_asset.sh"
+install_release_asset \
+  "https://github.com/awebai/aw/releases/download/v$version/aw_${version}_${platform}.tar.gz" \
+  "$sha256" aw "$destination"

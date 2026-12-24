@@ -20,6 +20,7 @@ from aweb_naapp_testing.network import Certificates, make_certificates
 
 TEAM_SERVER_HOST = "aweb.svc.test"
 # The opt-in network to the public internet (ComposeLane.prepare public_egress).
+# Names are limited by the lane DNS; addresses are not limited.
 EGRESS_NETWORK = "public_egress"
 _PUBLIC_NAME = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}")
 TEAM_SERVER_ORIGIN = f"https://{TEAM_SERVER_HOST}"
@@ -205,10 +206,13 @@ class ComposeLane:
         """Write the zone, Caddy TLS and Compose network before starting Docker.
 
         The lane is sealed: its network is internal. ``public_egress`` opts one
-        journey out, for exactly the public names it lists. Then a second,
+        journey out, for the public names it lists. Then a second,
         non-internal network joins only ``egress_service`` and the lane DNS,
-        and the DNS forwards only those names outside; every other public name
-        is refused, as before."""
+        and the DNS forwards only those names, and their subdomains, outside;
+        every other public name is refused, as before.
+
+        The limit is DNS, not a firewall: on that network ``egress_service``
+        can open a connection to any public address given as an IP literal."""
         names = tuple(public_egress)
         if bool(names) != (egress_service is not None):
             raise ValueError("public_egress and egress_service go together")

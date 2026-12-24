@@ -844,19 +844,31 @@ def founder_holding_roles(lane: ComposeLane) -> dict:
     return {"founding": founding, "installer": installer, "scopes": scopes}
 
 
-def resolves(lane: ComposeLane, service: str, name: str) -> bool:
-    """Whether ``name`` resolves inside the lane's ``service``."""
-    result = lane.compose("exec", "-T", service, "/app/.venv/bin/python", "-c",
-                          "import socket, sys; socket.getaddrinfo(sys.argv[1], 443)", name)
-    return result.returncode == 0
+def probed(lane: ComposeLane, service: str, script: str, target: str) -> str:
+    """The one word ``script`` prints inside the lane's ``service``; the
+    probe itself must succeed, so a broken probe is never read as a refusal."""
+    result = lane.compose("exec", "-T", service, "/app/.venv/bin/python", "-c", script, target)
+    assert result.returncode == 0, result.stdout + result.stderr
+    return result.stdout.strip()
 
 
-def reaches(lane: ComposeLane, service: str, address: str) -> bool:
-    """Whether the lane's ``service`` opens a TCP connection to ``address`` on 443."""
-    result = lane.compose("exec", "-T", service, "/app/.venv/bin/python", "-c",
-                          "import socket, sys; socket.create_connection((sys.argv[1], 443), timeout=5).close()",
-                          address)
-    return result.returncode == 0
+def resolution(lane: ComposeLane, service: str, name: str) -> str:
+    """"resolved" or "unresolved": ``name`` inside the lane's ``service``."""
+    return probed(lane, service, (
+        "import socket, sys\n"
+        "try:\n    socket.getaddrinfo(sys.argv[1], 443); print('resolved')\n"
+        "except socket.gaierror:\n    print('unresolved')\n"
+    ), name)
+
+
+def connection(lane: ComposeLane, service: str, address: str) -> str:
+    """"connected" or "refused": a TCP connection from the lane's
+    ``service`` to ``address`` on 443."""
+    return probed(lane, service, (
+        "import socket, sys\n"
+        "try:\n    socket.create_connection((sys.argv[1], 443), timeout=5).close(); print('connected')\n"
+        "except OSError:\n    print('refused')\n"
+    ), address)
 
 
 def test_the_founder_installs_the_apps_and_holds_their_roles_with_aweb(lane: ComposeLane) -> None:
@@ -867,8 +879,8 @@ def test_the_founder_installs_the_apps_and_holds_their_roles_with_aweb(lane: Com
     for console, scope in roles["scopes"].items():
         signed = chromium(lane, roles["founding"]["machine"], console, scope, "signin", home="founder")
         assert signed == {"state": "signed-in"}, (console, signed)
-    assert not resolves(lane, "secrets", ECHO)
-    assert not reaches(lane, "secrets", socket.gethostbyname(ECHO))
+    assert resolution(lane, "secrets", ECHO) == "unresolved"
+    assert connection(lane, "secrets", socket.gethostbyname(ECHO)) == "refused"
 
 
 def wake_echo() -> None:
@@ -899,8 +911,8 @@ def test_a_team_agent_uses_the_owners_credential_and_the_reader_sees_it(lane: Co
     roles = founder_holding_roles(lane)
     machine, installer = roles["founding"]["machine"], roles["installer"]
     # The opt-in: Secrets resolves the echo's exact name and nothing else.
-    assert resolves(lane, "secrets", ECHO)
-    assert not resolves(lane, "secrets", ECHO.split(".", 1)[1])
+    assert resolution(lane, "secrets", ECHO) == "resolved"
+    assert resolution(lane, "secrets", ECHO.split(".", 1)[1]) == "unresolved"
 
     value = secrets.token_urlsafe(24)
     lane.redact(value)

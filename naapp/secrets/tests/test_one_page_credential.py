@@ -1,0 +1,160 @@
+"""Adding a credential on one page, confirmed once (aweb-aejy, head C).
+
+Design-credentials-in-one-organisation.md s.8.2: "name and kind; where the
+value lives; where it may be used; who (the whole team, or named permanent
+agents picked from the team); approval; review the frozen change and confirm
+with the passkey on the same page", composing one change set.
+
+Each test runs the production root: the owner's console session, B2 in-place
+approval, team-auth against the AWID registry and admission on PostgreSQL. A
+per-use approval keeps an admitted request at ``awaiting_approval``, so nothing
+leaves the process.
+"""
+
+import secrets
+
+from tests.test_production_bootstrap import enrolled_owner
+from tests.test_production_bootstrap import root as root
+from tests.test_team_grants import _agent, _post
+
+HOST = "api.billing.example"
+
+
+def _page(**changes) -> dict:
+    """The one page's body: the credential, its value, where and who."""
+    return {
+        "secret": {
+            "v": 1,
+            "secret_id": "sec_" + secrets.token_urlsafe(9),
+            "ref": "billing-api",
+            "description": "Billing API key",
+            "kind": "bearer",
+            "kind_params": {},
+            "sensitivity": "standard",
+            "approve_only": False,
+            "backend": "native",
+        },
+        "value": {"value": secrets.token_hex(16)},
+        "binding": None,
+        "who": "team",
+        "agents": [],
+        "role": None,
+        "access": "requests",
+        "destinations": [{"url": f"https://{HOST}/v2/**", "methods": ["POST"]}],
+        "operation_id": None,
+        "method": None,
+        "url": None,
+        "projection": None,
+        "max_bytes": None,
+        "side_effect": None,
+        "approval": "per_use",
+        "capacity": 30,
+        "window_s": 3600,
+        "reason": "Billing for the team's agents",
+        **changes,
+    }
+
+
+def _drafts(root) -> str:
+    _, _, configured, _, installed, *_ = root
+    return configured.console_origin + f"/installations/{installed['installation_id']}/credentials/drafts"
+
+
+async def _counts(root) -> dict[str, int]:
+    service, *_ = root
+    db = service.runtime.db()
+    return {
+        table: await db.fetch_value(f"SELECT count(*) FROM {table}")
+        for table in ("change_sets", "secrets", "grants", "sealed_versions")
+    }
+
+
+async def test_one_change_set_confirmed_in_place_lets_the_team_use_the_credential(root):
+    _, client, configured, _, installed, *_ = root
+    owner = await enrolled_owner(root)
+    headers = {"X-CSRF-Token": owner.csrf_token}
+    body = _page()
+    before = await _counts(root)
+
+    drafted = await client.post(_drafts(root), json=body, headers=headers)
+
+    assert drafted.status_code == 201, drafted.text
+    after = await _counts(root)
+    assert after["change_sets"] == before["change_sets"] + 1
+    assert after["secrets"] == before["secrets"] and after["grants"] == before["grants"]
+    assert body["value"]["value"] not in drafted.text
+    path = (
+        configured.console_origin
+        + f"/installations/{installed['installation_id']}/change-sets/"
+        + drafted.json()["change_id"]
+    )
+    frozen = await client.get(path, headers=headers)
+    kinds = sorted(item["kind"] for item in frozen.json()["change"]["changes"])
+    assert kinds == ["destination", "grant", "policy", "secret", "secret_value"]
+    assert frozen.json()["in_place"] is True
+
+    options = await client.post(path + "/approval-options", json={}, headers=headers)
+    approved = await client.post(
+        path + "/approve", json={"assertion": owner.device.get(options.json())}, headers=headers
+    )
+    confirmed = await client.post(path + "/confirm", json={}, headers=headers)
+    assert (options.status_code, approved.status_code, confirmed.status_code) == (200, 200, 200)
+
+    agent = await _agent(root, "ephemeral-billing")
+    reply = await _post(
+        root,
+        agent,
+        "/v1/secrets/billing-api/requests",
+        {
+            "request_id": secrets.token_hex(16),
+            "method": "POST",
+            "url": f"https://{HOST}/v2/charge",
+            "data": "hello",
+        },
+    )
+    assert reply.status_code == 202, reply.text
+    assert reply.json()["state"] == "awaiting_approval"
+
+
+async def test_a_refused_page_names_the_field_and_leaves_nothing_behind(root):
+    _, client, *_ = root
+    owner = await enrolled_owner(root)
+    before = await _counts(root)
+    typed = "https://user:hunter2@" + HOST + "/v2/**"
+
+    refused = await client.post(
+        _drafts(root),
+        json=_page(destinations=[{"url": typed, "methods": ["POST"]}]),
+        headers={"X-CSRF-Token": owner.csrf_token},
+    )
+
+    assert refused.status_code == 400
+    assert refused.json()["detail"]["field"] == "destinations"
+    assert "hunter2" not in refused.text
+    assert await _counts(root) == before
+
+
+async def test_a_sensitive_credential_is_refused_open_requests_before_its_value_is_sealed(root):
+    _, client, *_ = root
+    owner = await enrolled_owner(root)
+    before = await _counts(root)
+    body = _page()
+    body["secret"]["sensitivity"] = "sensitive"
+
+    refused = await client.post(
+        _drafts(root), json=body, headers={"X-CSRF-Token": owner.csrf_token}
+    )
+
+    assert refused.status_code == 400
+    assert refused.json()["detail"]["field"] == "access"
+    assert await _counts(root) == before
+
+
+async def test_the_page_needs_the_owners_session(root):
+    _, client, *_ = root
+    before = await _counts(root)
+
+    refused = await client.post(_drafts(root), json=_page())
+
+    assert refused.status_code in (401, 403)
+    assert await _counts(root) == before

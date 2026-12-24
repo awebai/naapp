@@ -7,7 +7,7 @@
 #
 # The archive is the published release asset, checked against the sha256 its
 # release manifest records, so a changed asset fails instead of installing.
-# The lane builds its server and registry from the same commit.
+# The lane builds its server from the same commit.
 set -euo pipefail
 
 version=0.1.8

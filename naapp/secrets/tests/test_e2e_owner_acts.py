@@ -644,8 +644,8 @@ def aweb_answer(machine: str, cwd: str, *args: str) -> dict:
 
 def test_a_founder_creates_an_own_domain_organisation_with_aweb(lane: ComposeLane) -> None:
     """The first step on the new stack: with the released aweb, a founder
-    creates the organisation of their own domain on the lane's registry, built
-    from the commit that release was built from."""
+    creates the organisation of their own domain on the lane's registry, with
+    the lane's server built from the commit that release was built from."""
     released = os.environ.get("NAAPP_AWEB_BINARY")
     assert released, "set NAAPP_AWEB_BINARY to the pinned Linux aweb release"
     founder = lane.machine("founder", aweb_binary=Path(released))

@@ -8,7 +8,9 @@ draft in place, with nothing mailed. Each test runs the production root.
 
 import pytest
 
+from tests.test_change_sets import SECRET, designate_approver
 from tests.test_console_own_draft import _draft, _state
+from tests.test_owner_delivery import PATH, delivery, effects
 from tests.test_production_bootstrap import enrolled_owner
 from tests.test_production_bootstrap import root as root
 
@@ -20,9 +22,10 @@ NO_MAIL = {
         "email_from": None,
     }
 }
-pytestmark = pytest.mark.parametrize("root", [NO_MAIL], indirect=True)
+without_mail = pytest.mark.parametrize("root", [NO_MAIL], indirect=True)
 
 
+@without_mail
 async def test_secrets_starts_without_mail_and_reports_it(root):
     _, client, configured, *_ = root
 
@@ -32,6 +35,7 @@ async def test_secrets_starts_without_mail_and_reports_it(root):
         assert live.json()["labels"]["mail"] == "not_configured"
 
 
+@without_mail
 async def test_a_single_owner_stores_a_credential_and_confirms_in_place_without_mail(root):
     _, client, _, _, _, smtp, *_ = root
     owner = await enrolled_owner(root)
@@ -48,4 +52,60 @@ async def test_a_single_owner_stores_a_credential_and_confirms_in_place_without_
 
     assert confirmed.status_code == 200, confirmed.text
     assert await _state(root) == "applied"
+    assert smtp.received == []
+
+
+@pytest.mark.parametrize("root", [{**NO_MAIL, "manifest_version": 3}], indirect=True)
+async def test_an_owner_cannot_recover_a_lost_credential_until_mail_is_set(root, registry):
+    service, client, settings, member, installed, smtp, *_ = root
+    # Designation carries the owner role's notice contact: accepted, stored, not sent.
+    first, _, _ = await delivery(root, registry)
+    designated = await client.post(settings.console_origin + PATH, json=first)
+    assert designated.status_code == 200, designated.text
+    before = await effects(service, installed["installation_id"], member.team_id)
+
+    replacement, _, _ = await delivery(root, registry, act="human-credential.replace")
+    refused = await client.post(settings.console_origin + PATH, json=replacement)
+
+    assert refused.status_code == 409, refused.text
+    assert refused.json()["detail"] == "mail_not_configured"
+    assert "configure" in refused.json()["remedy"].lower()
+    assert await effects(service, installed["installation_id"], member.team_id) == before
+    assert smtp.received == []
+
+
+@without_mail
+async def test_designating_an_approver_is_refused_by_name_without_mail(root):
+    _, client, configured, _, installed, smtp, *_ = root
+    owner = await enrolled_owner(root)
+    headers = {"X-CSRF-Token": owner.csrf_token}
+    changes = configured.console_origin + (
+        f"/installations/{installed['installation_id']}/change-sets"
+    )
+    drafted = await client.post(
+        changes,
+        headers=headers,
+        json={
+            "changes": [
+                {"kind": "secret", "op": "create", "ref": SECRET["ref"], "after": SECRET},
+                designate_approver("finance", "finance@example.com", [SECRET["secret_id"]]),
+            ],
+            "sealed": [],
+            "reason": "Add the finance approver",
+        },
+    )
+    assert drafted.status_code == 201, drafted.text
+    path = changes + "/" + drafted.json()["change_id"]
+    options = await client.post(path + "/approval-options", json={}, headers=headers)
+    approved = await client.post(
+        path + "/approve", json={"assertion": owner.device.get(options.json())}, headers=headers
+    )
+    assert approved.status_code == 200, approved.text
+
+    # The designation owes the approver an enrolment link.
+    confirmed = await client.post(path + "/confirm", json={}, headers=headers)
+
+    assert confirmed.status_code == 409, confirmed.text
+    assert confirmed.json()["detail"] == "mail_not_configured"
+    assert await _state(root) != "applied"
     assert smtp.received == []

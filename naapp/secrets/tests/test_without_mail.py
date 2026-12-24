@@ -8,10 +8,12 @@ draft in place, with nothing mailed. Each test runs the production root.
 
 import pytest
 
+from aweb_secrets.change_policy import require_four_eyes
+from tests.human_owner import apply_holder, fixture_principal
 from tests.test_change_sets import SECRET, designate_approver
 from tests.test_console_own_draft import _draft, _state
 from tests.test_owner_delivery import PATH, delivery, effects
-from tests.test_production_bootstrap import enrolled_owner, submitted_request
+from tests.test_production_bootstrap import enrolled_owner, native_value_entry, submitted_request
 from tests.test_production_bootstrap import root as root
 
 NO_MAIL = {
@@ -123,4 +125,39 @@ async def test_a_request_that_waits_for_a_mailed_approval_is_refused_by_name(roo
     assert reply.json()["state"] == "refused"
     assert reply.json()["code"] == "mail_not_configured"
     assert await db.fetch_value("SELECT count(*) FROM approvals") == 0
+    assert smtp.received == []
+
+
+@without_mail
+async def test_a_value_draft_that_would_mail_is_refused_before_custody_reads_the_value(root):
+    service, client, configured, member, installed, smtp, *_ = root
+    owner = await enrolled_owner(root)
+    # A second owner, designated with a contact: accepted without mail.
+    await apply_holder(
+        client.owner_fixture,
+        "human-role.designate",
+        fixture_principal(member.team_id, "bob"),
+        "bob@example.com",
+    )
+    db = service.runtime.db()
+    # With four eyes required, the drafter's change goes to the other owner by mail.
+    async with db.transaction() as tx:
+        await require_four_eyes(
+            tx,
+            installation_id=installed["installation_id"],
+            team_id=member.team_id,
+            directory=client.owner_fixture.console.directory,
+        )
+    path = f"/installations/{installed['installation_id']}/native-values"
+    # The value's shape is refused just before custody seals it, so the mail
+    # refusal must come before both.
+    entry = {**native_value_entry("unused"), "value": {"not_a_field": "x"}}
+
+    refused = await client.post(
+        configured.console_origin + path, json=entry, headers={"X-CSRF-Token": owner.csrf_token}
+    )
+
+    assert (refused.status_code, refused.json()) == (409, {"detail": "mail_not_configured"})
+    assert await db.fetch_value("SELECT count(*) FROM sealed_versions") == 0
+    assert await db.fetch_value("SELECT count(*) FROM change_sets") == 0
     assert smtp.received == []

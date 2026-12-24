@@ -20,6 +20,7 @@ from pathlib import Path
 ECHO = Path(__file__).resolve().parent / "echo.py"
 TOKEN = "test-bearer-0f3a9c"  # a test value, as the echo's header requires
 LIMIT = 65536
+TIMEOUT_S = 1
 
 
 def _free_port() -> int:
@@ -35,7 +36,11 @@ class Echo(unittest.TestCase):
         cls.output = cls.enterClassContext(tempfile.TemporaryFile())
         cls.process = subprocess.Popen(
             [sys.executable, "-I", str(ECHO)],
-            env={"PORT": str(cls.port), "PATH": os.environ.get("PATH", "")},
+            env={
+                "PORT": str(cls.port),
+                "PATH": os.environ.get("PATH", ""),
+                "ECHO_TIMEOUT_S": str(TIMEOUT_S),
+            },
             stdout=cls.output,
             stderr=subprocess.STDOUT,
         )
@@ -88,10 +93,39 @@ class Echo(unittest.TestCase):
         self.assertEqual(
             answer["credentials"],
             {
-                "authorization": hashlib.sha256(f"Bearer {TOKEN}".encode()).hexdigest(),
-                "x-api-key": hashlib.sha256(b"test-key-77").hexdigest(),
+                "authorization": [
+                    hashlib.sha256(f"Bearer {TOKEN}".encode()).hexdigest()
+                ],
+                "x-api-key": [hashlib.sha256(b"test-key-77").hexdigest()],
             },
         )
+
+    def test_every_occurrence_of_a_repeated_header_is_reported(self) -> None:
+        # A broker that added its Authorization beside the agent's shows two.
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        try:
+            connection.putrequest("GET", "/")
+            connection.putheader("Authorization", "Bearer test-agent-1")
+            connection.putheader("Authorization", f"Bearer {TOKEN}")
+            connection.endheaders()
+            answer = json.loads(connection.getresponse().read())
+        finally:
+            connection.close()
+
+        self.assertEqual(
+            answer["credentials"]["authorization"],
+            [
+                hashlib.sha256(b"Bearer test-agent-1").hexdigest(),
+                hashlib.sha256(f"Bearer {TOKEN}".encode()).hexdigest(),
+            ],
+        )
+
+    def test_an_idle_connection_is_closed_after_the_timeout(self) -> None:
+        with socket.create_connection(("127.0.0.1", self.port)) as idle:
+            idle.settimeout(TIMEOUT_S + 10)
+            started = time.monotonic()
+            self.assertEqual(idle.recv(1), b"")  # the server closed it
+            self.assertLess(time.monotonic() - started, TIMEOUT_S + 10)
 
     def test_any_method_on_any_path_answers(self) -> None:
         for method in ("GET", "PUT", "PATCH", "DELETE"):

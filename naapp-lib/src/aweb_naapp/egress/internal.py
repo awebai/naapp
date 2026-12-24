@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from ipaddress import IPv4Network, IPv6Network
 from typing import Any
 
-from awid.log import canonical_server_origin
+from awid.log import canonical_server_origin, require_canonical_server_origin
 
 from aweb_naapp.egress.refused import EgressRefused
 from aweb_naapp.egress.send import Egress, Response
@@ -30,19 +30,23 @@ from aweb_naapp.egress.urls import Destination, canonical_url, parse_destination
 DENIED_ADDRESS = "destination_address_denied"
 
 
-def require_canonical_https_origin(origin: str, *, normalize: bool = False) -> str:
-    """Require AWID and the egress guard to agree on an exact HTTPS origin.
-
-    Operator settings may normalize the input as AWID does before checking
-    that the resulting spelling is also canonical for the egress guard.
-    """
+def _egress_agrees(canonical: str) -> str:
     try:
-        canonical = canonical_server_origin(origin)
-        if (normalize or canonical == origin) and canonical == f"https://{canonical_url(canonical).authority}":
+        if canonical == f"https://{canonical_url(canonical).authority}":
             return canonical
-    except (ValueError, EgressRefused):
-        pass
+    except EgressRefused as exc:
+        raise ValueError("origin must be in canonical HTTPS form") from exc
     raise ValueError("origin must be in canonical HTTPS form")
+
+
+def canonical_https_origin(origin: str) -> str:
+    """Normalize an operator origin whose AWID and egress spellings agree."""
+    return _egress_agrees(canonical_server_origin(origin))
+
+
+def require_canonical_https_origin(origin: str) -> str:
+    """Require an exact HTTPS origin in both AWID and egress spelling."""
+    return _egress_agrees(require_canonical_server_origin(origin))
 
 
 def origin_authority(origin: str) -> str | None:

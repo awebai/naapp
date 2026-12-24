@@ -35,7 +35,7 @@ from aweb_naapp.egress import (
     InternalDestinations,
 )
 from aweb_naapp.egress.addresses import check_internal_cidr
-from aweb_naapp.egress.internal import InternalReach, require_canonical_https_origin
+from aweb_naapp.egress.internal import InternalReach, canonical_https_origin
 from aweb_naapp.egress.send import Resolver
 from aweb_naapp.egress.urls import canonical_url
 
@@ -71,7 +71,7 @@ def _exact_https_origins(value: object, name: str) -> frozenset[str]:
         if not isinstance(origin, str):
             raise ValueError(f"{name} must list exact HTTPS origins")
         try:
-            origins.add(require_canonical_https_origin(origin, normalize=True))
+            origins.add(canonical_https_origin(origin))
         except ValueError:
             raise ValueError(f"{name} must list exact HTTPS origins") from None
     return frozenset(origins)

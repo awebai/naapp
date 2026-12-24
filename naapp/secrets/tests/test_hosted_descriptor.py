@@ -22,8 +22,6 @@ _SERVICE = RenderService.load(_SECRETS_ROOT / "render.yaml")
 # What the operator supplies for each sync: false setting, in shape only.
 _OPERATOR = {
     "SECRETS_MAX_BACKUP_AGE_SECONDS": "2592000",
-    "SECRETS_EMAIL_SMTP_HOST": "smtp.example.test",
-    "SECRETS_EMAIL_FROM": "secrets@example.test",
 }
 # The two databases the service connects to only once it serves.
 _DATABASES = {
@@ -52,6 +50,8 @@ def test_the_image_entry_point_starts_from_the_descriptors_settings(descriptor_e
     assert service.runtime.settings.public_origin == "https://secrets.aweb.ai"
     assert service.runtime.settings.console_origin == "https://secrets-console.aweb.ai"
     assert service.runtime.settings.custody_key_file is not None
+    # The descriptor sets no mail: the service runs without it (aweb-aekf).
+    assert service.runtime.settings.email_smtp_host is None
 
 
 def test_the_image_entry_point_refuses_to_start_without_a_registry(

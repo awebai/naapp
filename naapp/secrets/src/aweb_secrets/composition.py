@@ -676,17 +676,17 @@ def create_service(
     response_key = ResponseKey.from_file(settings.response_key_file)
     runner_key = read_signing_key_file(settings.runner_service_key_file)
     run_dispatch = partial(RunDispatch, service_key=runner_key)
-    email = {
+    given = {
         "EMAIL_SMTP_HOST": settings.email_smtp_host,
         "EMAIL_SMTP_PORT": str(settings.email_smtp_port),
         "EMAIL_TLS": settings.email_tls,
         "EMAIL_USERNAME": settings.email_username,
-        "EMAIL_PASSWORD_FILE": str(settings.email_password_file),
+        "EMAIL_PASSWORD_FILE": settings.email_password_file,
         "EMAIL_FROM": settings.email_from,
+        "EMAIL_CA_FILE": settings.email_ca_file,
     }
-    if settings.email_ca_file is not None:
-        email["EMAIL_CA_FILE"] = str(settings.email_ca_file)
-    mailer = Mailer(EmailSettings.from_env("", environ=email))
+    email = {name: str(value) for name, value in given.items() if value is not None}
+    mailer = Mailer(EmailSettings.from_env_if_set("", environ=email))
     active: _Services | None = None
 
     def current() -> _Services:
@@ -776,7 +776,7 @@ def create_service(
         settings,
         policy=tool_policy,
         kms=kms,
-        health_labels={"custody_mode": custody_mode},
+        health_labels={"custody_mode": custody_mode, "mail": mailer.state},
         awid_transport=awid_transport,
         awid_domain_verifier=awid_domain_verifier,
         egress=egress if egress is not None else OperatorEgress.from_settings(settings),

@@ -5,6 +5,12 @@ are their parameters (a link token, a proof token, a notice). Every place in the
 apps and the shared library that builds a value carrying one of them for later
 delivery must call ``require_mail`` before it, in the same function. A new act
 that owes mail fails here until it has that check.
+
+What it proves is line order only: some ``require_mail`` call comes earlier in
+the function. It does not prove that the check is on every path to the
+construction (a conditional check passes), and it does not see a token carried
+in a tuple or through ``dataclasses.replace``. A missed check is still caught
+at delivery, which raises MailNotConfigured rather than recording a failure.
 """
 
 from __future__ import annotations

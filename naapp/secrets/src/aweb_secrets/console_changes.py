@@ -19,7 +19,6 @@ import logging
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
-from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, Protocol
 
@@ -221,46 +220,32 @@ class ConsoleChanges:
                 hold=not isinstance(current, KeyBoundConsoleSession),
             ):
                 raise HTTPException(401, "console_session_required")
-            change_id, pending = await self._record_draft(
-                tx, current, admitted, items=body["changes"], sealed=sealed, reason=body["reason"],
+            change = await self._change(
+                tx, current, admitted, items=body["changes"], reason=body["reason"],
                 require_unused_broker_secret=require_unused_broker_secret,
             )
-        await self.deliver_to_others(pending, current)
+            change_id, pending = await self._record_draft(
+                tx, current, admitted, change, sealed=sealed
+            )
+        # Its mint left out the console drafter's own link (in_place).
+        await self.approvals.deliver(pending)
         return {
             "change_id": change_id,
             "approval_id": pending.approval.approval_id,
             "state": "pending",
         }
 
-    async def deliver_to_others(self, pending: PendingApproval, current: ConsoleSession) -> None:
-        """Mail each candidate's link except the drafter's own when they drafted
-        in the console: they confirm it there, in place (design s.8.2). A draft
-        sent through ``aw`` (a key-bound handoff session) has no page open, so its
-        link still goes by mail, as do other owners' links on a four-eyes draft."""
-        if isinstance(current, KeyBoundConsoleSession):
-            await self.approvals.deliver(pending)
-            return
-        await self.approvals.deliver(
-            replace(
-                pending,
-                deliveries=tuple(
-                    d for d in pending.deliveries if d.approver.subject != current.subject
-                ),
-            )
-        )
-
-    async def _record_draft(
+    async def _change(
         self,
         tx: TransactionManager,
         current: ConsoleSession,
         admitted: AdmittedInstallation,
         *,
         items: list[dict[str, Any]],
-        sealed: Sequence[SealContext],
         reason: str,
         require_unused_broker_secret: str | None = None,
-    ) -> tuple[str, PendingApproval]:
-        """Record a draft under the caller's held owner and session authority."""
+    ) -> dict[str, Any]:
+        """The draft the caller writes: its ``changes`` is ``items`` itself."""
         issued = datetime.now(UTC).replace(microsecond=0)
         change_id = "chg_" + uuid.uuid4().hex
         change = {
@@ -281,13 +266,25 @@ class ConsoleChanges:
         }
         if require_unused_broker_secret is not None:
             change["require_unused_broker_secret"] = require_unused_broker_secret
+        return change
+
+    async def _record_draft(
+        self,
+        tx: TransactionManager,
+        current: ConsoleSession,
+        admitted: AdmittedInstallation,
+        change: dict[str, Any],
+        *,
+        sealed: Sequence[SealContext],
+    ) -> tuple[str, PendingApproval]:
+        """Record a draft under the caller's held owner and session authority."""
         pending = await self.changes.draft(
             tx, change, sealed=sealed, confirm_in_aw=isinstance(current, KeyBoundConsoleSession)
         )
         await self.console.fence.check(tx, admitted)
         await self._effect_session_current(tx, current)
         self._unexpired(current)
-        return change_id, pending
+        return change["change_id"], pending
 
     async def read(
         self, current: ConsoleSession, installation_id: str, change_id: str

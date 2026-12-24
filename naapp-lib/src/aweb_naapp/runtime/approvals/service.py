@@ -359,6 +359,28 @@ class Approvals:
             return pending
         return await self.deliver(pending)
 
+    async def require_mail_for(
+        self,
+        *,
+        request: Mapping[str, Any],
+        policy_ref: str,
+        requested_by: str,
+        in_place: str | None = None,
+        tx: TransactionManager | None = None,
+    ) -> None:
+        """Refuse now, as `mint` would refuse later, when the approval would mail
+        a link and mail is not configured. For an act that does work outside the
+        database (custody, an outside call) before it mints. The same
+        candidates, chosen the same way, decide."""
+        if self._delivery.configured:
+            return
+        policy = await self._policies.current(policy_ref, tx=tx)
+        if policy is None:
+            return  # mint refuses it, under its own name
+        approvers = await self._eligible(policy, request, requested_by, tx=tx)
+        if any(approver.subject != in_place for approver in approvers):
+            require_mail(self._delivery)
+
     async def deliver(self, pending: PendingApproval) -> RequesterView:
         """Send each candidate their link, once the approval has committed, and
         record how the delivery went: delivered if any candidate's link was.

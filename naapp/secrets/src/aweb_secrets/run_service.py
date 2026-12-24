@@ -805,10 +805,8 @@ class RunDispatch:
             await self._approvals.revoke_many(
                 [a.approval_id for a in approvals], revoked_by="secrets", reason=code, tx=tx
             )
-        await self._tombstones.dispatch_closed(
-            tx, original.dispatch_id, _CLOSING[code], from_state=State.AWAITING_APPROVAL
-        )
-        await self._machine(original).close(tx, original.dispatch_id, _CLOSING[code])
+        moved = await self._machine(original).close(tx, original.dispatch_id, _CLOSING[code])
+        await self._tombstones.dispatch_closed(tx, moved)
 
     async def _close_unclaimed(
         self, tx: TransactionManager, original: OriginalRun, reason: str
@@ -827,12 +825,10 @@ class RunDispatch:
         await self._approvals.revoke_many(
             [a.approval_id for a in approvals], revoked_by="secrets", reason=reason, tx=tx
         )
-        await self._tombstones.dispatch_closed(
-            tx, original.dispatch_id, State.CANCELLED, from_state=State.ADMITTED
-        )
-        await self._machine(original, cancellation_reason=reason).close(
+        moved = await self._machine(original, cancellation_reason=reason).close(
             tx, original.dispatch_id, State.CANCELLED
         )
+        await self._tombstones.dispatch_closed(tx, moved)
         return True
 
     async def _runner_grant(self, parsed: ParsedRequest) -> Grant:
@@ -1255,10 +1251,8 @@ class RunDispatch:
                 reason=cause,
                 tx=tx,
             )
-            await self._tombstones.dispatch_closed(
-                tx, original.dispatch_id, State.REFUSED, from_state=State(state)
-            )
-            await self._machine(original, refusal_code=cause).refuse(tx, original.dispatch_id)
+            moved = await self._machine(original, refusal_code=cause).refuse(tx, original.dispatch_id)
+            await self._tombstones.dispatch_closed(tx, moved)
             await self._consume(tx, submission, grant)
             await self._fence.check(tx, scope)
         raise RunnerRefused("runner_unavailable")
@@ -1651,10 +1645,8 @@ class RunDispatch:
         if await self._record(
             tx, original, State.NOT_SENT, ToolReply(200, receipt), None, approvals
         ):
-            await self._tombstones.dispatch_closed(
-                tx, original.dispatch_id, State.REFUSED, from_state=State.NOT_SENT
-            )
-            await self._machine(original, refusal_code=code).refuse(tx, original.dispatch_id)
+            moved = await self._machine(original, refusal_code=code).refuse(tx, original.dispatch_id)
+            await self._tombstones.dispatch_closed(tx, moved)
         await tx.execute(
             "UPDATE {{tables.run_deliveries}} SET report_sha256=$2 WHERE dispatch_id=$1",
             original.dispatch_id,
@@ -1820,12 +1812,10 @@ class RunDispatch:
                     reason="runner_deregistered",
                     tx=tx,
                 )
-                await self._tombstones.dispatch_closed(
-                    tx, original.dispatch_id, State.CANCELLED, from_state=current["state"]
-                )
-                await self._machine(original, cancellation_reason="runner_deregistered").close(
+                moved = await self._machine(original, cancellation_reason="runner_deregistered").close(
                     tx, original.dispatch_id, State.CANCELLED
                 )
+                await self._tombstones.dispatch_closed(tx, moved)
             elif current["state"] == State.DISPATCHING:
                 await self._record(
                     tx,

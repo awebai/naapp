@@ -125,7 +125,10 @@ release that carries aweb-aekd and, for members whose identity and team are
 at different registries, aweb-adyx.23.2; set `AWEB_MEMBER_STANDING=true` and
 `AWEB_STANDING_KEY_PINS` (a JSON object mapping `https://api.awdid.org` to the
 registry's standing signing key, a `did:key`, obtained from the registry's
-operator out of band, never from the registry's own answer); and read the
+operator out of band, never from the registry's own answer; its key must be
+exactly `https://api.awdid.org`, because the service does not refuse a missing
+or mismatched pin, it then trusts the registry's own key, so check the value
+against this page before setting `AWEB_MEMBER_STANDING`); and read the
 service's start log for the standing clock line, which must say `trusted`. A
 managed platform may not let a container read the kernel's clock state; on
 Render this is not yet known.

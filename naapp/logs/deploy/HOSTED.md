@@ -209,8 +209,16 @@ docker image inspect 'ghcr.io/awebai/logs@sha256:<digest>' \
 
 The revision must be the record's commit.
 
-**The first deployment** runs `logs-v0.2.0` (with `secrets-v0.2.0` from the
-same commit), by the digest in its release record.
+**The first deployment** runs `logs-v0.2.0`, with `secrets-v0.2.0` from the same
+commit (naapp `8137682bfa02146d0340f4b44962625db4699eb9`, the `PROD_COMMIT`):
+
+| Image | Digest (`PROD_IMAGE_DIGEST`) |
+| --- | --- |
+| `ghcr.io/awebai/logs` | `sha256:250c51806827a32b3cc5808ea13785bba185e40fb10a8314190abcd13a9182dc` |
+| `ghcr.io/awebai/secrets` | `sha256:8503b2e3d5c906da0a6ed121de7b1573232c6f5f696580e560a72a5ca47e7215` |
+
+Both are public multi-platform indexes (linux/amd64 and linux/arm64); check
+the revision label as above before deploying.
 
 **Upgrade** to a later tag: Logs first, then Secrets, each with
 `make prod-deploy APPLY=1 CONFIRM_SERVICE_ID=<srv id>` and `PROD_IMAGE_DIGEST`,

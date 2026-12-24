@@ -39,7 +39,6 @@ async def disable(context, tx, secret_id=SECRET_ID):
     return await containment.disable_secret_tree(
         tx,
         context.approvals,
-        context.world.custody,
         installation_id=INSTALLATION_ID,
         team_id=TEAM,
         secret_id=secret_id,
@@ -139,7 +138,6 @@ async def test_replacement_voids_old_version_approvals_and_disables_children_onl
         affected = await containment.replace_value_consequences(
             tx,
             uses.approvals,
-            uses.world.custody,
             installation_id=INSTALLATION_ID,
             team_id=TEAM,
             secret_id=SECRET_ID,
@@ -164,7 +162,6 @@ async def test_kill_switch_is_installation_scoped_and_survives_authority_refresh
         affected = await containment.disable_installation(
             tx,
             uses.approvals,
-            uses.world.custody,
             installation_id=INSTALLATION_ID,
             team_id=TEAM,
             revoked_by="owner", tombstones=Tombstones.recording_nothing(),
@@ -189,7 +186,6 @@ async def test_kill_switch_refuses_new_admission_and_replay(uses):  # noqa: F811
         await containment.disable_installation(
             tx,
             uses.approvals,
-            uses.world.custody,
             installation_id=INSTALLATION_ID,
             team_id=TEAM,
             revoked_by="owner", tombstones=Tombstones.recording_nothing(),

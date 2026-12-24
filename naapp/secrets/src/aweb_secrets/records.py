@@ -11,6 +11,8 @@ from __future__ import annotations
 import json
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
+from uuid import UUID
 
 from aweb_naapp.egress import InternalDestinations
 from pgdbm.core import TransactionManager
@@ -21,13 +23,16 @@ from aweb_secrets.authority_integrity import (
     AuthorityRecords,
     invalidate_authority,
 )
+from aweb_secrets.custody.store import disable_custody
 from aweb_secrets.destination import DestinationRecord
 from aweb_secrets.grant import GrantRecord, GrantTemplate
 from aweb_secrets.operation import OperationTemplate
 from aweb_secrets.policy import Policy
 from aweb_secrets.revisions import bump_config_revision
 from aweb_secrets.secret import SecretRecord
-from aweb_secrets.tombstones import Tombstones
+
+if TYPE_CHECKING:
+    from aweb_secrets.tombstones import Tombstones
 
 
 class RecordMissing(LookupError):
@@ -164,20 +169,44 @@ async def disable_secret(
     *,
     tombstones: Tombstones,
 ) -> None:
-    """Disable a secret and withdraw its active-state evidence under the
-    caller's lock, in a transaction of ``tombstones``, which records the
-    enabled period the disable ended."""
+    """Disable a secret under the caller's lock, in a transaction of
+    ``tombstones``, which records the enabled period the disable ended."""
+    ended = await end_secret_period(tx, installation_id, team_id, secret_id)
+    if ended is not None:
+        await tombstones.secret_disabled(tx, installation_id, team_id, secret_id, ended)
+
+
+async def end_secret_period(
+    tx: TransactionManager,
+    installation_id: str,
+    team_id: str,
+    secret_id: str,
+    *,
+    enabled_id: UUID | None = None,
+) -> UUID | None:
+    """What disabling a secret is, for the act and for its restore reducer
+    alike: its state, its active-state evidence withdrawn, its pins discarded
+    and its custody marked disabled. Returns the id of the enabled period it
+    ended, None when the secret was already disabled.
+
+    With ``enabled_id``, the restore reducer's call, a secret that is not
+    enabled in that period is left untouched."""
     ended = await tx.fetch_value(
         "UPDATE {{tables.secrets}} SET state='disabled', updated_at=NOW()"
         " WHERE installation_id=$1 AND team_id=$2 AND secret_id=$3 AND state<>'disabled'"
-        " RETURNING enabled_id",
+        " AND ($4::uuid IS NULL OR enabled_id=$4) RETURNING enabled_id",
         installation_id,
         team_id,
         secret_id,
+        enabled_id,
     )
-    if ended is not None:
-        await tombstones.secret_disabled(tx, installation_id, team_id, secret_id, ended)
+    if ended is None and enabled_id is not None:
+        return None
     await invalidate_authority(tx, installation_id, team_id, "secret_state", (secret_id,))
+    await disable_custody(
+        tx, installation_id=installation_id, team_id=team_id, secret_id=secret_id
+    )
+    return ended
 
 
 async def create_policy(

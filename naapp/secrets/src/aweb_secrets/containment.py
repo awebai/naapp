@@ -36,7 +36,7 @@ from pgdbm.core import TransactionManager
 
 from aweb_secrets import derived_lineage, records, run_pin_store, use_approvals
 from aweb_secrets.console import KeyBoundPreparation
-from aweb_secrets.containment_state import ContainmentRefused
+from aweb_secrets.containment_state import ContainmentRefused, end_installation_period
 from aweb_secrets.containment_state import require_enabled as require_enabled
 from aweb_secrets.custody import Custody, SealContext
 from aweb_secrets.grant import is_secrets_role
@@ -96,7 +96,6 @@ async def _lock_tree(
 
 async def _disable(
     tx: TransactionManager,
-    custody: Custody,
     tombstones: Tombstones,
     *,
     installation_id: str,
@@ -107,18 +106,11 @@ async def _disable(
         await records.disable_secret(
             tx, installation_id, team_id, secret_id, tombstones=tombstones
         )
-        await custody.disable(
-            tx,
-            installation_id=installation_id,
-            team_id=team_id,
-            secret_id=secret_id,
-        )
 
 
 async def disable_secret_tree(
     tx: TransactionManager,
     approvals: Approvals,
-    custody: Custody,
     *,
     tombstones: Tombstones,
     installation_id: str,
@@ -141,7 +133,6 @@ async def disable_secret_tree(
     )
     await _disable(
         tx,
-        custody,
         tombstones,
         installation_id=installation_id,
         team_id=team_id,
@@ -154,7 +145,6 @@ async def disable_secret_tree(
 async def replace_value_consequences(
     tx: TransactionManager,
     approvals: Approvals,
-    custody: Custody,
     *,
     tombstones: Tombstones,
     installation_id: str,
@@ -188,7 +178,6 @@ async def replace_value_consequences(
         )
     await _disable(
         tx,
-        custody,
         tombstones,
         installation_id=installation_id,
         team_id=team_id,
@@ -200,7 +189,6 @@ async def replace_value_consequences(
 async def disable_installation(
     tx: TransactionManager,
     approvals: Approvals,
-    custody: Custody,
     *,
     tombstones: Tombstones,
     installation_id: str,
@@ -225,24 +213,8 @@ async def disable_installation(
         reason="installation_disabled",
     )
     await run_pin_store.prepare_installation(tx, installation_id=installation_id, team_id=team_id)
-    await run_pin_store.discard_installation(tx, installation_id=installation_id, team_id=team_id)
-    # The caller holds the fence, so this row is read and written by one act
-    # at a time. A row is made at the first disable, with the id migration 012
-    # derives for the installation's first enabled period.
-    current = await tx.fetch_one(
-        "SELECT disabled_at, enabled_id FROM {{tables.containment_installations}}"
-        " WHERE installation_id=$1 AND team_id=$2 FOR UPDATE",
-        installation_id,
-        team_id,
-    )
-    ended = await tx.fetch_value(
-        "INSERT INTO {{tables.containment_installations}} (installation_id, team_id, disabled_at)"
-        " VALUES ($1,$2,NOW()) ON CONFLICT (installation_id, team_id)"
-        " DO UPDATE SET disabled_at=EXCLUDED.disabled_at RETURNING enabled_id",
-        installation_id,
-        team_id,
-    )
-    if current is None or current["disabled_at"] is None:
+    ended = await end_installation_period(tx, installation_id, team_id)
+    if ended is not None:
         await tombstones.installation_disabled(tx, installation_id, team_id, ended)
     await bump_config_revision(tx, installation_id, team_id=team_id)
     return ids
@@ -604,16 +576,11 @@ class Containment:
         elif action == "disable-secret":
             assert target is not None
             ids = await disable_secret_tree(
-                tx,
-                self.approvals,
-                self.custody,
-                tombstones=self.tombstones,
-                secret_id=target,
-                **kwargs,
+                tx, self.approvals, tombstones=self.tombstones, secret_id=target, **kwargs
             )
         elif action == "disable-installation":
             ids = await disable_installation(
-                tx, self.approvals, self.custody, tombstones=self.tombstones, **kwargs
+                tx, self.approvals, tombstones=self.tombstones, **kwargs
             )
         elif action == "revoke-grant":
             from aweb_secrets.derived_containment import revoke_grant_tree
@@ -631,7 +598,6 @@ class Containment:
             ids = await revoke_grant_tree(
                 tx,
                 self.approvals,
-                self.custody,
                 self.tombstones,
                 grant_id=target,
                 **kwargs,
@@ -734,7 +700,6 @@ class Containment:
         return await replace_value_consequences(
             tx,
             self.approvals,
-            self.custody,
             tombstones=self.tombstones,
             installation_id=new.installation_id,
             team_id=new.team_id,
@@ -762,7 +727,6 @@ class Containment:
         return await replace_value_consequences(
             tx,
             self.approvals,
-            self.custody,
             tombstones=self.tombstones,
             installation_id=installation_id,
             team_id=team_id,

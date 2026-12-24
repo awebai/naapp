@@ -69,7 +69,6 @@ async def test_value_narrowing_disposes_pins_before_any_report_and_withholds(use
             await disable_installation(
                 tx,
                 context.arguments["approvals"],
-                custody,
                 installation_id=scope.installation_id,
                 team_id=TEAM,
                 revoked_by="owner-fixture", tombstones=Tombstones.recording_nothing(),

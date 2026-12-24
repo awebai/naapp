@@ -53,7 +53,6 @@ async def test_revoking_a_source_grant_atomically_contains_only_its_descendants(
         return await revoke_grant_tree(
             tx,
             uses.approvals,
-            uses.world.custody,
             uses.world.tombstones,
             installation_id=INSTALLATION_ID,
             team_id=team,

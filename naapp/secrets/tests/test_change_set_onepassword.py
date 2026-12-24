@@ -392,7 +392,6 @@ async def test_token_rotation_preserves_a_dependency_disabled_marker(world):
         await disable_secret_tree(
             tx,
             w.approvals,
-            w.custody,
             installation_id=INSTALLATION_ID,
             team_id=TEAM,
             secret_id=record.secret_id,
@@ -458,7 +457,6 @@ async def test_rotated_disabled_root_recovers_only_through_confirmed_reenable_an
         await disable_secret_tree(
             tx,
             w.approvals,
-            w.custody,
             installation_id=INSTALLATION_ID,
             team_id=TEAM,
             secret_id=record.secret_id,

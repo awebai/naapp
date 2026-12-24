@@ -15,7 +15,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from aweb_naapp.hooks.strictjson import Refused as EncodingRefused
@@ -26,7 +26,9 @@ from pgdbm import AsyncDatabaseManager, AsyncMigrationManager, TransactionManage
 
 from aweb_secrets.policy import IDENTIFIER
 from aweb_secrets.runner_protocol import RUNNER_ID, RunnerRefused, canonical
-from aweb_secrets.tombstones import Tombstones
+
+if TYPE_CHECKING:
+    from aweb_secrets.tombstones import Tombstones
 
 FIELDS = frozenset({"v", "runner_id", "label", "allowed_jobs"})
 
@@ -236,16 +238,39 @@ async def deregister_runner(
     path in this same transaction. No audit availability gates containment.
     """
     ended = await _registration(tx, runner_id, installation_id)
-    row = await tx.fetch_value(
-        "UPDATE {{tables.runners}} SET deregistered_at=$3, signing_key=NULL, "
-        "encryption_key=NULL, code_hash=NULL, code_expires_at=NULL "
-        "WHERE runner_id=$1 AND installation_id=$2 AND deregistered_at IS NULL RETURNING runner_id",
-        runner_id,
-        installation_id,
-        now,
-    )
-    if row is not None and ended is not None:
+    changed = await end_registration(tx, runner_id, now=now, installation_id=installation_id)
+    if changed and ended is not None:
         await tombstones.runner_registration_ended(tx, runner_id, ended)
+    return changed
+
+
+async def end_registration(
+    tx: TransactionManager,
+    runner_id: str,
+    *,
+    now: datetime,
+    installation_id: str | None = None,
+    registration_id: UUID | None = None,
+) -> bool:
+    """What deregistering a runner writes, for the act and for its restore
+    reducer alike: no keys, no unused code, and deregistered, so an old code
+    registers nothing. Whether a row changed.
+
+    The act names the runner of ``installation_id``, not yet deregistered. The
+    restore reducer names ``registration_id``, and touches only a runner still
+    holding that registration's keys."""
+    row = await tx.fetch_value(
+        "UPDATE {{tables.runners}} SET deregistered_at=COALESCE(deregistered_at, $2), "
+        "signing_key=NULL, encryption_key=NULL, code_hash=NULL, code_expires_at=NULL "
+        "WHERE runner_id=$1 AND ("
+        "($3::text IS NOT NULL AND installation_id=$3 AND deregistered_at IS NULL) OR "
+        "($4::uuid IS NOT NULL AND registration_id=$4 AND signing_key IS NOT NULL)"
+        ") RETURNING runner_id",
+        runner_id,
+        now,
+        installation_id,
+        registration_id,
+    )
     return row is not None
 
 

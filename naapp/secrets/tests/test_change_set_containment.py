@@ -167,7 +167,6 @@ async def test_confirmed_reenable_enables_only_selected_display_ref(uses):
         await disable_secret_tree(
             tx,
             w.approvals,
-            w.custody,
             installation_id=INSTALLATION_ID,
             team_id=TEAM,
             secret_id=root.secret_id,
@@ -275,7 +274,6 @@ async def test_actual_child_reenable_does_not_lock_child_during_ref_discovery(us
         await disable_secret_tree(
             tx,
             w.approvals,
-            w.custody,
             installation_id=INSTALLATION_ID,
             team_id=TEAM,
             secret_id=descendant.secret_id,
@@ -384,7 +382,6 @@ async def test_installation_reenable_uses_confirmed_path_and_keeps_secret_flags(
         await disable_secret_tree(
             tx,
             w.approvals,
-            w.custody,
             installation_id=INSTALLATION_ID,
             team_id=TEAM,
             secret_id=descendant.secret_id,
@@ -393,7 +390,6 @@ async def test_installation_reenable_uses_confirmed_path_and_keeps_secret_flags(
         await disable_installation(
             tx,
             w.approvals,
-            w.custody,
             installation_id=INSTALLATION_ID,
             team_id=TEAM,
             revoked_by="owner", tombstones=Tombstones.recording_nothing(),

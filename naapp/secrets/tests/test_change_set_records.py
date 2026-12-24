@@ -285,7 +285,6 @@ async def test_narrowing_withdraws_previously_published_authority(published_auth
             await revoke_grant_tree(
                 tx,
                 world.approvals,
-                world.custody,
                 world.tombstones,
                 installation_id=INSTALLATION_ID,
                 team_id=TEAM,
@@ -296,7 +295,6 @@ async def test_narrowing_withdraws_previously_published_authority(published_auth
             await disable_secret_tree(
                 tx,
                 world.approvals,
-                world.custody,
                 installation_id=INSTALLATION_ID,
                 team_id=TEAM,
                 secret_id=SECRET_ID,
@@ -316,7 +314,6 @@ async def test_secret_reenable_publishes_new_active_state(published_authority):
         await disable_secret_tree(
             tx,
             world.approvals,
-            world.custody,
             installation_id=INSTALLATION_ID,
             team_id=TEAM,
             secret_id=SECRET_ID,

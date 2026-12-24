@@ -351,6 +351,29 @@ class StagedOnePasswordReference:
         return json.loads(self._binding_json)
 
 
+async def disable_custody(
+    tx: TransactionManager, *, installation_id: str, team_id: str, secret_id: str
+) -> None:
+    """Refuse every open and ingest of the secret: its pins are discarded and
+    its custody is marked disabled. It needs no key provider, so the restore
+    reducer of a disable runs it as the act does."""
+    await run_pin_store.discard_secret(
+        tx,
+        installation_id=installation_id,
+        team_id=team_id,
+        secret_id=secret_id,
+        backend_credential=secret_id == BACKEND_CREDENTIAL_ID,
+    )
+    await tx.execute(
+        "UPDATE {{tables.custody_secrets}} SET disabled_at = NOW()"
+        " WHERE installation_id = $1 AND team_id = $2 AND secret_id = $3"
+        " AND disabled_at IS NULL",
+        installation_id,
+        team_id,
+        secret_id,
+    )
+
+
 class Custody:
     """The native envelope-encrypted store of one deployment."""
 
@@ -751,20 +774,8 @@ class Custody:
         self, tx: TransactionManager, *, installation_id: str, team_id: str, secret_id: str
     ) -> None:
         """Refuse every open/ingest; caller prepares affected S3/pins before effects."""
-        await run_pin_store.discard_secret(
-            tx,
-            installation_id=installation_id,
-            team_id=team_id,
-            secret_id=secret_id,
-            backend_credential=secret_id == BACKEND_CREDENTIAL_ID,
-        )
-        await tx.execute(
-            "UPDATE {{tables.custody_secrets}} SET disabled_at = NOW()"
-            " WHERE installation_id = $1 AND team_id = $2 AND secret_id = $3"
-            " AND disabled_at IS NULL",
-            installation_id,
-            team_id,
-            secret_id,
+        await disable_custody(
+            tx, installation_id=installation_id, team_id=team_id, secret_id=secret_id
         )
 
     async def enable(

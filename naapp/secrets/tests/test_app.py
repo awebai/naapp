@@ -23,6 +23,7 @@ from aweb_naapp.runtime.clock import seconds_to_ns
 from aweb_naapp.runtime.health import CheckResult, HealthCheck
 from aweb_naapp.runtime.team_auth import Principal
 from aweb_naapp_testing import Member, attested
+from aweb_naapp_testing.human_members import human_namespace
 from awid.did import did_from_public_key
 from awid_service.testing import REGISTRY_URL
 from fastapi import Request
@@ -138,7 +139,13 @@ def _settings(database_url: str, directory: Path) -> SecretsSettings:
 
 @asynccontextmanager
 async def running(
-    registry, database_url: str, *, grants: InstalledTeams, kms_ok: bool = True, tool_routers=()
+    registry,
+    database_url: str,
+    *,
+    grants: InstalledTeams,
+    kms_ok: bool = True,
+    tool_routers=(),
+    awid_domain_verifier=None,
 ) -> AsyncIterator[Running]:
     with TemporaryDirectory() as directory:
         settings = _settings(database_url, Path(directory))
@@ -148,6 +155,7 @@ async def running(
             policy=allow_all,
             kms=kms_check(kms_ok),
             awid_transport=registry.transport,
+            awid_domain_verifier=awid_domain_verifier,
             tool_routers=tool_routers,
         )
         async with service.api_app.router.lifespan_context(service.api_app):
@@ -464,6 +472,26 @@ async def test_a_verified_dashboard_member_reaches_every_declared_tool(
             response = await app.api.request(**signed)
             assert response.status_code == 501
             assert response.json()["detail"]["code"] == "not_implemented"
+
+
+async def test_a_person_reaches_every_declared_tool(registry, database_url) -> None:
+    """Person model N1: a person's call is a team request signed with the
+    person's key, whoever holds that key. Secrets admits it to every tool as
+    it admits an agent's."""
+    ana = Member(team_id="people:example.com", alias="ana", certificate_id="cert-ana")
+    await registry.add_team(ana.team_id, ana.team_did_key)
+    async with human_namespace(registry, "example.com") as namespace:
+        await namespace.register(ana, name="ana")
+        async with running(
+            registry,
+            database_url,
+            grants=InstalledTeams({ana.team_id: ALL_SCOPES}),
+            awid_domain_verifier=namespace.authority,
+        ) as app:
+            for tool in TOOLS:
+                response = await app.api.request(**_signed(ana, tool))
+                assert response.status_code == 501, (tool["name"], response.text)
+                assert response.json()["detail"]["code"] == "not_implemented"
 
 
 def test_the_template_declares_only_signed_tools_and_the_two_hook_productions() -> None:

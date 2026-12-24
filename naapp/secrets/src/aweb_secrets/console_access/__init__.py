@@ -432,7 +432,7 @@ def _conditions(conditions: Conditions | None) -> str:
                 "Rate limit",
                 "; ".join(
                     f"{r['capacity']} per {r['window_s']} s"
-                    f" ({'per agent' if r['per'] == 'principal_secret' else 'all agents'})"
+                    f" ({'per member' if r['per'] == 'principal_secret' else 'all members'})"
                     for r in conditions.rate
                 ),
             )
@@ -458,7 +458,7 @@ def _remove_member(view: AccessView, agent: AgentAccess, role: str) -> str:
         f' data-role="{escape(role, quote=True)}"'
         f' data-principal-did="{escape(agent.principal_did, quote=True)}"'
         f' data-installation-id="{escape(view.installation_id, quote=True)}">'
-        f"Remove this agent from the role {escape(role)}</button>"
+        f"Remove this member from the role {escape(role)}</button>"
     )
 
 
@@ -470,7 +470,7 @@ def _grant(view: AccessView, agent: AgentAccess, grant: GrantAccess, *, removabl
         origin = "Granted to the whole team"
         revoke_label = "Revoke this grant for the whole team"
     elif grant.via_role is None:
-        origin = "Granted directly to this agent"
+        origin = "Granted directly to this member"
         revoke_label = "Revoke this grant"
     else:
         origin = f"Through the role <code>{escape(grant.via_role)}</code>"
@@ -502,10 +502,10 @@ def _grant(view: AccessView, agent: AgentAccess, grant: GrantAccess, *, removabl
 def _render(view: AccessView, *, live_names: bool = False) -> str:
     if view.secret_ref is None:
         heading = "<h1>Access</h1>"
-        intro = "Which agents can use your team’s secrets, and on what terms."
+        intro = "Who can use your team’s secrets, and on what terms."
     else:
         heading = f"<h1>Access to <code>{escape(view.secret_ref)}</code></h1>"
-        intro = 'Which agents can use this secret. <a href="/access">All access</a>'
+        intro = 'Who can use this secret. <a href="/access">All access</a>'
     parts = [
         heading,
         f"<p>{intro}</p>",
@@ -519,7 +519,7 @@ def _render(view: AccessView, *, live_names: bool = False) -> str:
             ' view was loading. <a href="">Refresh this view</a> to check again.</p>'
         )
     if not view.agents:
-        parts.append('<p id="access-empty">No agent can use these secrets.</p>')
+        parts.append('<p id="access-empty">No one can use these secrets.</p>')
     for agent in view.agents:
         # One removal per owner-defined role ends every grant the agent holds through it.
         # The owner role is left to the owner designation and retirement ceremonies.
@@ -534,8 +534,9 @@ def _render(view: AccessView, *, live_names: bool = False) -> str:
             holder = f'class="access-team" data-team-id="{escape(agent.principal_did, quote=True)}"'
             heading = (
                 "<h2>The whole team</h2>"
-                '<p class="access-note">Any agent of this team can use these, ephemeral'
-                " agents included, from every machine a member runs agents on.</p>"
+                '<p class="access-note">Any member of this team can use these, people'
+                " and agents, agents started for a single task included, from every"
+                " machine a member runs agents on.</p>"
             )
         else:
             label = principal_html(

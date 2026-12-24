@@ -2,7 +2,7 @@
 
 aweb is the authority for most of docs/vectors. naapp keeps byte-identical
 copies, and naapp-lib/tests/vectors/aweb-vector-pin.json records, for the
-awid-service rev pinned in naapp-lib/pyproject.toml, the SHA-256 of each
+AWID release source pinned in the Compose lane, the SHA-256 of each
 aweb-class file at that rev. The offline test (naapp-lib/tests/
 test_aweb_vector_pin.py) checks naapp's copies against those digests and
 the fixture's rev against the pin. This script is the one link the test
@@ -26,20 +26,19 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PYPROJECT = ROOT / "naapp-lib" / "pyproject.toml"
+LANE = ROOT / "naapp-lib/testing/src/aweb_naapp_testing/lane.compose.yaml"
 FIXTURE = ROOT / "naapp-lib" / "tests" / "vectors" / "aweb-vector-pin.json"
 AWEB = "https://github.com/awebai/aweb.git"
 _PIN = re.compile(
-    r'^awid-service = \{ git = "https://github\.com/awebai/aweb", rev = "([0-9a-f]{40})"',
-    re.M,
+    r'https://github\.com/awebai/aweb\.git#([0-9a-f]{40})", dockerfile: awid/Dockerfile\.release'
 )
 
 
-def pinned_rev(pyproject: Path = PYPROJECT) -> str:
-    """The awid-service rev in naapp-lib/pyproject.toml: the single source."""
-    found = _PIN.findall(pyproject.read_text())
+def pinned_rev(lane: Path = LANE) -> str:
+    """The immutable AWID release source in the shared Compose lane."""
+    found = _PIN.findall(lane.read_text())
     if len(found) != 1:
-        raise SystemExit(f"expected one awid-service git pin in {pyproject}, found {len(found)}")
+        raise SystemExit(f"expected one AWID release source in {lane}, found {len(found)}")
     return found[0]
 
 

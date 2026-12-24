@@ -4,6 +4,7 @@ answer to one request (an app's owner-act delivery)."""
 import base64
 import hashlib
 import json
+import shlex
 from pathlib import Path
 
 import pytest
@@ -241,7 +242,11 @@ def test_the_witness_does_not_depend_on_an_app_log_the_shipped_image_disables():
     # covers only health routes. The witness reads the front's log instead.
     dockerfile = (Path(__file__).resolve().parents[1] / "Dockerfile").read_text()
     command = next(line for line in dockerfile.splitlines() if line.startswith("CMD "))
-    assert '"--no-access-log"' in command
+    argv = json.loads(command.removeprefix("CMD "))
+    if argv[:2] == ["sh", "-c"]:
+        # The shell form, there to expand the platform's PORT.
+        argv = shlex.split(argv[2])
+    assert "--no-access-log" in argv
     assert AnswerWitness("unused", CONSOLE_HOST, "POST", OWNER_ACT, "secrets:8770", lambda: None).answers("") == []
 
 

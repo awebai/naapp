@@ -7,6 +7,7 @@ import httpx
 import pytest
 from aweb_naapp_testing import REGISTRY_URL, SERVICE_TOKEN, Member
 from awid.did import stable_id_from_did_key
+from awid.registry import RegistryClient
 from fastapi import FastAPI, Request
 
 from aweb_naapp.console import ClientIdentity, LoginLimiter
@@ -33,9 +34,12 @@ async def signed_start(handoff_db, registry, request):
         service_token=SERVICE_TOKEN,
         transport=registry.transport,
     )
+    identity = RegistryClient(REGISTRY_URL, transport=registry.transport)
 
     async def principal(request: Request):
-        return await authenticate_request(request, public_origin=API, team_cache=cache)
+        return await authenticate_request(
+            request, public_origin=API, team_cache=cache, identity_registry=identity
+        )
 
     api = FastAPI()
     api.include_router(

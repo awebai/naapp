@@ -11,6 +11,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from aweb_naapp_testing import Member, did_key, envelope_headers, utc_timestamp
+from awid.registry import RegistryClient
 from awid.signing import canonical_json_bytes, sign_message
 from nacl.signing import SigningKey
 
@@ -376,8 +377,14 @@ async def test_non_ascii_request_target_is_a_client_error(registry, member, raw_
         return {"type": "http.request", "body": b""}
 
     cache = AWIDTeamCache(registry_url=REGISTRY_URL, ttl_seconds=60, transport=registry.transport)
+    identity = RegistryClient(REGISTRY_URL, transport=registry.transport)
     with pytest.raises(HTTPException) as caught:
-        await authenticate_request(Request(scope, receive), public_origin=ORIGIN, team_cache=cache)
+        await authenticate_request(
+            Request(scope, receive),
+            public_origin=ORIGIN,
+            team_cache=cache,
+            identity_registry=identity,
+        )
     assert (caught.value.status_code, caught.value.detail["code"]) == (
         400,
         "request_target_not_ascii",
@@ -417,9 +424,14 @@ async def test_a_body_over_the_bound_is_refused_before_its_signature_is_checked(
         return {"type": "http.request", "body": b" " * 1024, "more_body": sent < 64}
 
     cache = AWIDTeamCache(registry_url=REGISTRY_URL, ttl_seconds=60, transport=registry.transport)
+    identity = RegistryClient(REGISTRY_URL, transport=registry.transport)
     with pytest.raises(HTTPException) as caught:
         await authenticate_request(
-            Request(scope, receive), public_origin=ORIGIN, team_cache=cache, max_body_bytes=4096
+            Request(scope, receive),
+            public_origin=ORIGIN,
+            team_cache=cache,
+            identity_registry=identity,
+            max_body_bytes=4096,
         )
     assert (caught.value.status_code, caught.value.detail["code"]) == (413, "request_too_large")
     assert sent == expected_reads
@@ -457,11 +469,22 @@ async def test_a_signed_body_above_16_mib_can_use_the_app_bound(registry, member
 
     request = Request(scope, receive)
     cache = AWIDTeamCache(registry_url=REGISTRY_URL, ttl_seconds=60, transport=registry.transport)
+    identity = RegistryClient(REGISTRY_URL, transport=registry.transport)
     principal = await authenticate_request(
         request,
         public_origin=settings.public_origin,
         team_cache=cache,
+        identity_registry=identity,
         max_body_bytes=settings.team_auth_max_request_bytes,
     )
     assert principal.did_key == member.did_key
     assert await request.body() == body
+
+
+def test_a_caller_must_name_the_identity_registry() -> None:
+    # Without one, every enrolled member's call would read as a registry
+    # outage; a direct caller that forgets it fails here, at its call site.
+    from aweb_naapp.runtime.team_auth import authenticate_request
+
+    with pytest.raises(TypeError, match="identity_registry"):
+        authenticate_request(None, public_origin=ORIGIN, team_cache=None)

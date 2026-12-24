@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 import httpx
 import pytest
 from aweb_naapp_testing import Member
+from awid.registry import RegistryClient
 from awid_service.testing import REGISTRY_URL
 from fastapi import FastAPI, HTTPException, Request
 
@@ -249,11 +250,14 @@ async def test_raw_dot_segments_are_refused_before_matching(registry, member, pa
     grants = InstalledGrants({TEAM_ID: fresh("fixture:read", "fixture:write")})
     tools = DeclaredTools.from_manifest(load_manifest(canonical_bytes(MANIFEST)))
     cache = AWIDTeamCache(registry_url=REGISTRY_URL, ttl_seconds=60, transport=registry.transport)
+    identity = RegistryClient(REGISTRY_URL, transport=registry.transport)
     app = FastAPI()
 
     @app.get("/{route:path}")
     async def anything(route: str, request: Request):
-        principal = await authenticate_request(request, public_origin=ORIGIN, team_cache=cache)
+        principal = await authenticate_request(
+            request, public_origin=ORIGIN, team_cache=cache, identity_registry=identity
+        )
         await authorize_request(
             request, principal=principal, caller="agent", tools=tools, grants=grants, policy=Policy()
         )
@@ -282,11 +286,14 @@ async def test_encoded_slash_cannot_reach_a_second_declared_route(registry, memb
     )
     grants = InstalledGrants({TEAM_ID: fresh("things:read")})
     cache = AWIDTeamCache(registry_url=REGISTRY_URL, ttl_seconds=60, transport=registry.transport)
+    identity = RegistryClient(REGISTRY_URL, transport=registry.transport)
     app = FastAPI()
     ran: list[str] = []
 
     async def admit(request: Request) -> str:
-        principal = await authenticate_request(request, public_origin=ORIGIN, team_cache=cache)
+        principal = await authenticate_request(
+            request, public_origin=ORIGIN, team_cache=cache, identity_registry=identity
+        )
         authorization = await authorize_request(request, principal=principal, caller="agent", tools=tools,
                                                 grants=grants,
                                                 policy=Policy())

@@ -11,16 +11,16 @@
       "/manifests/v2.json": "3eb6ebd43fa12bb34c503813ec1f460d0d1dcc9017bc911a8f2f7c636eac4b86"
     },
     "logs": {
-      "/.well-known/aweb-app-versions.json": "5cceafd2c9af2747270ca76cf962794b16811535f9eca5082c17fa4c05673513",
-      "/aweb-app.json": "0d82572d5a0799d84317ca92773748b703aff9593ba09a2d9cc040e5bd8fd8ee",
-      "/manifests/v2.json": "8d99779ad84176d80891bf58b30a17a42d6b4ac53aa635850d979e7df0b758d0",
-      "/manifests/v3.json": "0d82572d5a0799d84317ca92773748b703aff9593ba09a2d9cc040e5bd8fd8ee"
+      "/.well-known/aweb-app-versions.json": "b7924c005a602f7664c156641fbf3ceb1a0b6ea4f072134846a7a70807321eb4",
+      "/aweb-app.json": "8a35c22797d15bd607bd9d2dd66d611a1a7d91f22a7b264f1c1bd3c953e011b9",
+      "/manifests/v2.json": "50fe831ebeaeec5d945f443f985bd127bd573767f26792c04f3b8feb55590e0b",
+      "/manifests/v3.json": "8a35c22797d15bd607bd9d2dd66d611a1a7d91f22a7b264f1c1bd3c953e011b9"
     },
     "secrets": {
-      "/.well-known/aweb-app-versions.json": "c91a9790f0a433fceb71a89833d6dab5b7cbee0d01aae80af4fe1fb9a9385c96",
-      "/aweb-app.json": "1341e602a83d843690b545996454dd3253490d527129322beebb6b679a3ab6e0",
-      "/manifests/v2.json": "08012eb90f3888b70f955ce4411869ca58fba31eaf1799db29eb02c55a6522e4",
-      "/manifests/v3.json": "1341e602a83d843690b545996454dd3253490d527129322beebb6b679a3ab6e0"
+      "/.well-known/aweb-app-versions.json": "543401882d5e802fba589dc4eb4b9589c62b0464ffbc41136311152c07e3c96f",
+      "/aweb-app.json": "d7fd69f9cd6c973ee7a0b624721d55160024dd6705ad8145a7a6d8f0a8e1d028",
+      "/manifests/v2.json": "29a6470c1c1e413660b8d5971530b4f9ac9bfae389474c86fccf24a44477465f",
+      "/manifests/v3.json": "d7fd69f9cd6c973ee7a0b624721d55160024dd6705ad8145a7a6d8f0a8e1d028"
     },
     "tasks": {
       "/.well-known/aweb-app-versions.json": "69137c084dd78da0a7767176a35c36953bed5693d14ffc7fe0cde3ff22f768c1",
@@ -28,5 +28,5 @@
       "/manifests/v2.json": "0bd99212bd34abce1d317867ddc22999d35c27a9c169fafe119590ac6788d125"
     }
   },
-  "recorded_from": "folio: aweb d8ee9ed31ad275da7cab3a3cade0006e06587f02, in its own aweb environment; library: naapp, after its manifest declared the grant-read key (every installation re-pins); logs: naapp 2726d99c7, after its v3 manifest gained the session action; secrets: naapp, after its cancel tool also withdraws a run no runner has claimed (every installation re-pins); tasks: naapp, after its app.version became 0.1.1 (every installation re-pins)"
+  "recorded_from": "folio: aweb d8ee9ed31ad275da7cab3a3cade0006e06587f02, in its own aweb environment; library: naapp, after its manifest declared the grant-read key (every installation re-pins); logs: naapp, after its app.version became 0.2.0 (every installation re-pins); secrets: naapp, after its app.version became 0.2.0 (every installation re-pins); tasks: naapp, after its app.version became 0.1.1 (every installation re-pins)"
 }

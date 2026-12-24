@@ -189,3 +189,69 @@ async def test_an_own_draft_barred_by_four_eyes_says_it_cannot_be_confirmed(root
     assert frozen["own_draft_unconfirmable"] is True
     assert options.status_code >= 400
     assert await _counts(root) == before
+
+
+async def test_a_1password_credential_added_on_the_page_is_used_by_a_team_agent(root, monkeypatch):
+    from onepassword import Client
+
+    from tests.custody.test_onepassword import ITEM, VAULT
+    from tests.test_console_reference_forms import Picker
+    from tests.test_onepassword_picker import _connected
+
+    _, client, configured, _, installed, *_ = root
+    owner = await enrolled_owner(root)
+    headers = {"X-CSRF-Token": owner.csrf_token}
+    await _connected(root)
+    version = await root[0].runtime.db().fetch_value(
+        "SELECT active_version FROM onepassword_credentials WHERE installation_id=$1",
+        installed["installation_id"],
+    )
+
+    async def picker(*, auth, integration_name, integration_version):
+        return Picker()
+
+    monkeypatch.setattr(Client, "authenticate", picker)
+    body = _page()
+    body["secret"].update(ref="payments-api", backend="onepassword")
+    body["value"] = None
+    origin = configured.console_origin + f"/installations/{installed['installation_id']}"
+    staged = await client.post(
+        origin + "/onepassword/references",
+        json={
+            "secret": body["secret"],
+            "reference": {"vault_id": VAULT, "item_id": ITEM, "fields": {"value": "value-id"}},
+            "credential_version": version,
+        },
+        headers=headers,
+    )
+    assert staged.status_code == 201, staged.text
+    body["binding"] = staged.json()
+
+    drafted = await client.post(_drafts(root), json=body, headers=headers)
+
+    assert drafted.status_code == 201, drafted.text
+    path = origin + "/change-sets/" + drafted.json()["change_id"]
+    kinds = sorted(
+        item["kind"] for item in (await client.get(path, headers=headers)).json()["change"]["changes"]
+    )
+    assert kinds == ["destination", "grant", "onepassword_binding", "policy", "secret"]
+    options = await client.post(path + "/approval-options", json={}, headers=headers)
+    await client.post(
+        path + "/approve", json={"assertion": owner.device.get(options.json())}, headers=headers
+    )
+    assert (await client.post(path + "/confirm", json={}, headers=headers)).status_code == 200
+
+    agent = await _agent(root, "ephemeral-payments")
+    reply = await _post(
+        root,
+        agent,
+        "/v1/secrets/payments-api/requests",
+        {
+            "request_id": secrets.token_hex(16),
+            "method": "POST",
+            "url": f"https://{HOST}/v2/charge",
+            "data": "hello",
+        },
+    )
+    assert reply.status_code == 202, reply.text
+    assert reply.json()["state"] == "awaiting_approval"

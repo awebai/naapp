@@ -316,8 +316,23 @@ def _picked(agent: SeenAgent, team_id: str) -> str:
     )
 
 
-def _form(installation_id: str, team_id: str, agents: list[SeenAgent]) -> str:
-    action = "/installations/" + installation_id + "/grants/drafts"
+def _role_fields() -> str:
+    return (
+        _radio("who", "role", "A Secrets role")
+        + _input(
+            "role",
+            "Role",
+            required=False,
+            extra='pattern="secrets\\.role\\.[a-z0-9][a-z0-9_-]*" '
+            'placeholder="secrets.role.deployers" autocomplete="off"',
+        )
+        + "<p>Every member of the role receives this grant. Role membership is managed separately.</p>"
+    )
+
+
+def who_fields(team_id: str, agents: list[SeenAgent], *, roles: bool) -> str:
+    """Who may use it: the whole team (the default), named permanent agents, and,
+    on the grant form only, a Secrets role."""
     seen = (
         '<ul class="agents" aria-label="Agents seen by this installation">'
         + "".join(_picked(agent, team_id) for agent in agents)
@@ -326,15 +341,7 @@ def _form(installation_id: str, team_id: str, agents: list[SeenAgent]) -> str:
         else "<p>No permanent agent of this team has used Secrets yet.</p>"
     )
     return (
-        "<h1>Grant access to a credential</h1>"
-        '<p><a href="/grants/graph-mailbox/new">Grant access to a Microsoft 365 mailbox</a></p>'
-        "<p>Choose an existing credential, who may use it and where. "
-        "Access stays unchanged until you review the draft and confirm with your passkey.</p>"
-        f'<form id="role-grant" class="form" method="post" action="{escape(action, quote=True)}" '
-        f'data-installation="{escape(installation_id, quote=True)}">'
-        '<fieldset class="card"><legend>Credential</legend>'
-        + _input("secret_ref", "Secret name", extra='maxlength="64" autocomplete="off"')
-        + '</fieldset><fieldset class="card"><legend>Who may use it</legend>'
+        '<fieldset class="card"><legend>Who may use it</legend>'
         + _radio("who", "team", "The whole team", checked=True)
         + f"<p>Any agent of {escape(team_id)} with a current certificate, "
         "including agents started for a single task. It can be used from every machine "
@@ -350,16 +357,15 @@ def _form(installation_id: str, team_id: str, agents: list[SeenAgent]) -> str:
         "</textarea></p>"
         + '<p id="grant-agent-entered-help">An entered id names an agent this installation '
         "has not seen yet; check it before you confirm.</p>"
-        + _radio("who", "role", "A Secrets role")
-        + _input(
-            "role",
-            "Role",
-            required=False,
-            extra='pattern="secrets\\.role\\.[a-z0-9][a-z0-9_-]*" '
-            'placeholder="secrets.role.deployers" autocomplete="off"',
-        )
-        + "<p>Every member of the role receives this grant. Role membership is managed separately.</p>"
-        '</fieldset><fieldset class="card"><legend>Where it may be used</legend>'
+        + (_role_fields() if roles else "")
+        + "</fieldset>"
+    )
+
+
+def where_fields() -> str:
+    """Where it may be used: hosts and paths (the default), or one exact operation."""
+    return (
+        '<fieldset class="card"><legend>Where it may be used</legend>'
         + _radio("access", "requests", "Any request to these hosts and paths", checked=True)
         + '<p><label for="grant-destinations">Hosts and paths, one per line</label><br>'
         '<textarea id="grant-destinations" name="destinations" cols="24" rows="3" '
@@ -410,7 +416,13 @@ def _form(installation_id: str, team_id: str, agents: list[SeenAgent]) -> str:
         '<select id="grant-side-effect" name="side_effect">'
         '<option value="none">None</option><option value="reversible">Reversible change</option>'
         '<option value="irreversible">Irreversible change</option></select></p>'
-        "<p>Requests are not automatically repeated after an uncertain outcome.</p></fieldset>"
+        + "<p>Requests are not automatically repeated after an uncertain outcome.</p></fieldset>"
+    )
+
+
+def policy_fields() -> str:
+    """Whether a person approves each use, and the use rate."""
+    return (
         '<fieldset class="card"><legend>Use policy</legend>'
         '<p><label for="grant-approval">Approval</label><br><select id="grant-approval" name="approval">'
         '<option value="none">No additional approval</option>'
@@ -420,7 +432,26 @@ def _form(installation_id: str, team_id: str, agents: list[SeenAgent]) -> str:
         + "<p>For the whole team, this bounds all its agents’ uses together; "
         "otherwise each agent’s own.</p>"
         + _input("window_s", "Rate window in seconds", kind="number", extra='min="1" value="3600"')
-        + '</fieldset><p><label for="grant-reason">Reason for this change (optional)</label><br>'
+        + "</fieldset>"
+    )
+
+
+def _form(installation_id: str, team_id: str, agents: list[SeenAgent]) -> str:
+    action = "/installations/" + installation_id + "/grants/drafts"
+    return (
+        "<h1>Grant access to a credential</h1>"
+        '<p><a href="/grants/graph-mailbox/new">Grant access to a Microsoft 365 mailbox</a></p>'
+        "<p>Choose an existing credential, who may use it and where. "
+        "Access stays unchanged until you review the draft and confirm with your passkey.</p>"
+        f'<form id="role-grant" class="form" method="post" action="{escape(action, quote=True)}" '
+        f'data-installation="{escape(installation_id, quote=True)}">'
+        '<fieldset class="card"><legend>Credential</legend>'
+        + _input("secret_ref", "Secret name", extra='maxlength="64" autocomplete="off"')
+        + "</fieldset>"
+        + who_fields(team_id, agents, roles=True)
+        + where_fields()
+        + policy_fields()
+        + '<p><label for="grant-reason">Reason for this change (optional)</label><br>'
         '<textarea id="grant-reason" name="reason" cols="24" rows="2" maxlength="512"></textarea></p>'
         '<button class="btn primary" type="submit">Save a draft for review</button></form>'
         '<p id="form-status" role="status" aria-live="polite"></p>'

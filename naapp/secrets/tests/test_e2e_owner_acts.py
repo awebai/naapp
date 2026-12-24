@@ -25,15 +25,19 @@ the lane up, and the team key is then moved to the controller's machine.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
 import secrets
 import shlex
 import shutil
+import socket
 import stat
 import subprocess
 import time
+import urllib.error
+import urllib.request
 from collections.abc import Callable, Iterator
 from functools import partial
 from pathlib import Path
@@ -57,6 +61,8 @@ from aweb_naapp_testing.compose_lane import (
 from aweb_naapp_testing.lane_registry import found_registered_team
 from customer_acceptance import (
     UPSTREAM,
+    audit_events,
+    audit_watermark,
     chromium,
     chromium_credential,
     confirm_native_bearer,
@@ -88,6 +94,11 @@ pytestmark = pytest.mark.e2e
 APP_DIR = Path(__file__).resolve().parents[1]
 REPO = APP_DIR.parents[1]
 DOMAIN = "h.test"
+# The public test destination the browser journey's credential goes to
+# (ops/egress-echo): it answers with digests of the credentials it receives.
+# Test values only. Render may take a minute to wake it.
+ECHO = "egress-echo.onrender.com"
+ECHO_WAKE_SECONDS = 180
 # The team an aweb founding makes, which the apps serve.
 TEAM = "admin"
 # The lane's own app id: only the hosted origin may serve the hosted id "secrets".
@@ -288,6 +299,9 @@ def lane(tmp_path_factory: pytest.TempPathFactory, request: pytest.FixtureReques
         profiles=("logs", "browser", "chromium", "customer"),
         subnet=LANE_SUBNET,
     )
+    # A journey that reaches a public destination opts into egress for
+    # exactly its names, on Secrets alone; every other lane stays sealed.
+    egress = request.node.get_closest_marker("public_egress")
     tls = lane.prepare(
         domain=DOMAIN,
         upstreams=UPSTREAMS,
@@ -295,6 +309,8 @@ def lane(tmp_path_factory: pytest.TempPathFactory, request: pytest.FixtureReques
         controller_did="did:key:z6MkpendingpendingpendingpendingpendingpendingP",
         extra_tls_hosts=("mail.svc.test",),
         extra_front_aliases=("signer.svc.test", "human.svc.test"),
+        public_egress=egress.args if egress else (),
+        egress_service="secrets" if egress else None,
     )
     shutil.copyfile(tls.cert_file, runtime / "tls" / "smtp.pem").chmod(0o644)
     shutil.copyfile(tls.key_file, runtime / "tls" / "smtp-key.pem").chmod(0o644)
@@ -762,11 +778,12 @@ def designate_with_aweb(founding: dict, installer: str, app_id: str, role: str, 
                    "--founder-home", founding["home"], "--yes", timeout=300)
 
 
-def test_the_founder_installs_the_apps_and_holds_their_roles_with_aweb(lane: ComposeLane) -> None:
+def founder_holding_roles(lane: ComposeLane) -> dict:
     """The organisation's founder, with the released aweb alone: the team's
     agent installs Secrets and Logs, the founder activates their audit
     bindings, registers their own console passkeys in Chromium and holds
-    secrets.owner and logs.reader, then signs in to both consoles with them."""
+    secrets.owner and logs.reader. Returns the founding, the agent's home and
+    the founder's holding scope on each console."""
     founding = found_with_aweb(lane, "--service", AWEB)
     machine, founder = founding["machine"], founding["created"]["founder_id"]
     folder = lane.runtime / "founder"
@@ -820,9 +837,103 @@ def test_the_founder_installs_the_apps_and_holds_their_roles_with_aweb(lane: Com
     designated = designate_with_aweb(founding, installer, LOGS_APP_ID, READER_ROLE, logs_export)
     assert designated.returncode == 0, designated.stdout + designated.stderr
     assert fingerprint in designated.stderr, designated.stderr
+    scopes = {
+        console: holding_scope(installations[app_id]["installation_id"], TEAM_ID, role, founder)
+        for app_id, console, role in ((APP_ID, CONSOLE, ROLE), (LOGS_APP_ID, LOGS_CONSOLE, READER_ROLE))
+    }
+    return {"founding": founding, "installer": installer, "scopes": scopes}
 
-    # The passkeys Chromium keeps sign the founder in to both consoles.
-    for app_id, console, role in ((APP_ID, CONSOLE, ROLE), (LOGS_APP_ID, LOGS_CONSOLE, READER_ROLE)):
-        scope = holding_scope(installations[app_id]["installation_id"], TEAM_ID, role, founder)
-        signed = chromium(lane, machine, console, scope, "signin", home="founder")
-        assert signed == {"state": "signed-in"}, (app_id, signed)
+
+def resolves(lane: ComposeLane, service: str, name: str) -> bool:
+    """Whether ``name`` resolves inside the lane's ``service``."""
+    result = lane.compose("exec", "-T", service, "/app/.venv/bin/python", "-c",
+                          "import socket, sys; socket.getaddrinfo(sys.argv[1], 443)", name)
+    return result.returncode == 0
+
+
+def reaches(lane: ComposeLane, service: str, address: str) -> bool:
+    """Whether the lane's ``service`` opens a TCP connection to ``address`` on 443."""
+    result = lane.compose("exec", "-T", service, "/app/.venv/bin/python", "-c",
+                          "import socket, sys; socket.create_connection((sys.argv[1], 443), timeout=5).close()",
+                          address)
+    return result.returncode == 0
+
+
+def test_the_founder_installs_the_apps_and_holds_their_roles_with_aweb(lane: ComposeLane) -> None:
+    """The founder holds both roles with aweb alone, and the passkeys
+    Chromium keeps sign them in to both consoles. The lane opted into no
+    egress: Secrets can neither resolve the public echo nor reach it."""
+    roles = founder_holding_roles(lane)
+    for console, scope in roles["scopes"].items():
+        signed = chromium(lane, roles["founding"]["machine"], console, scope, "signin", home="founder")
+        assert signed == {"state": "signed-in"}, (console, signed)
+    assert not resolves(lane, "secrets", ECHO)
+    assert not reaches(lane, "secrets", socket.gethostbyname(ECHO))
+
+
+def wake_echo() -> None:
+    """The public echo, woken from the runner: GET until it answers 200,
+    within a limit. A down echo fails here, loudly, before the journey."""
+    deadline = time.monotonic() + ECHO_WAKE_SECONDS
+    while True:
+        try:
+            with urllib.request.urlopen(f"https://{ECHO}/", timeout=30) as answer:
+                if answer.status == 200:
+                    return
+        except (urllib.error.URLError, TimeoutError) as error:
+            failure = repr(error)
+        else:
+            failure = f"HTTP {answer.status}"
+        assert time.monotonic() < deadline, f"the public echo https://{ECHO}/ is down: {failure}"
+        time.sleep(2)
+
+
+@pytest.mark.public_egress(ECHO)
+def test_a_team_agent_uses_the_owners_credential_and_the_reader_sees_it(lane: ComposeLane) -> None:
+    """The browser journey, end to end on the released aweb: the owner adds a
+    credential on the one page in its five counted steps; the team's agent
+    uses it with aweb secrets request; the echo receives exactly the
+    Authorization Secrets injects; and the reader reads the use in the Logs
+    console in Chromium. Test values only."""
+    wake_echo()
+    roles = founder_holding_roles(lane)
+    machine, installer = roles["founding"]["machine"], roles["installer"]
+    # The opt-in: Secrets resolves the echo's exact name and nothing else.
+    assert resolves(lane, "secrets", ECHO)
+    assert not resolves(lane, "secrets", ECHO.split(".", 1)[1])
+
+    value = secrets.token_urlsafe(24)
+    lane.redact(value)
+    ref = f"echo-{secrets.token_hex(4)}"
+    path = f"/aehy/{secrets.token_hex(8)}"
+    destination = f"https://{ECHO}{path}"
+    added = chromium(lane, machine, CONSOLE, roles["scopes"][CONSOLE], "add-credential", home="founder",
+                     ref=ref, value=value, destination=destination)
+    assert added == {"state": "applied", "steps": 5}, added
+
+    before = audit_watermark(lane)
+    request_id = secrets.token_hex(16)
+    use = lane.runtime / "founder" / "use.json"
+    use.write_text(json.dumps({"method": "GET", "url": destination}))
+    use.chmod(0o644)
+    used = _docker("exec", "-w", roles["founding"]["cwd"], machine, "aweb", "--identity-home", installer,
+                   "secrets", "request", "--secret", ref, "--request_id", request_id,
+                   "--body-file", f"{machine_dir('founder')}/use.json", timeout=300)
+    assert value not in used.stdout + used.stderr
+    assert used.returncode == 0, used.stdout + used.stderr
+    reply = json.loads(used.stdout)
+    assert (reply["state"], reply["request_id"], reply["result"]["status"]) == ("completed", request_id, 200), reply
+    body = reply["result"]["body"]
+    echoed = json.loads(body) if isinstance(body, str) else body
+    assert (echoed["method"], echoed["path"]) == ("GET", path), echoed
+    injected = hashlib.sha256(f"Bearer {value}".encode()).hexdigest()
+    assert echoed["credentials"]["authorization"] == [injected], echoed
+
+    source = audit_events(lane, before)
+    audit = chromium(lane, machine, LOGS_CONSOLE, roles["scopes"][LOGS_CONSOLE], "read-audit", home="founder",
+                     event_ids=list(source))
+    assert value not in json.dumps(audit)
+    assert {event_id: event["hook"] for event_id, event in audit.items()} == source
+    uses = [event["payload"] for event in audit.values()
+            if event["hook"] == "post-secret-use-hook" and event["payload"].get("use_ref") == reply["request_ref"]]
+    assert [event["action"] for event in uses] == ["admitted", "dispatching", "completed"], uses

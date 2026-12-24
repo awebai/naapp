@@ -1621,7 +1621,8 @@ class BrokerRequests:
         if current.state is State.AWAITING_APPROVAL:
             await self._close_waiting(tx, use.dispatch_id, code, view)
         elif current.state in {State.RECEIVED, State.ADMITTED, State.NOT_SENT}:
-            await self._machine(view, refusal_code=code).refuse(tx, use.dispatch_id)
+            moved = await self._machine(view, refusal_code=code).refuse(tx, use.dispatch_id)
+            await self._tombstones.dispatch_closed(tx, moved)
         else:
             return await self._receipt(tx, use.admission, use.dispatch_id)
         return ToolReply(
@@ -1654,7 +1655,5 @@ class BrokerRequests:
                 [approval.approval_id], revoked_by="secrets", reason=code, tx=tx
             )
             state = State.CANCELLED
-        await self._tombstones.dispatch_closed(
-            tx, dispatch_id, state, from_state=State.AWAITING_APPROVAL
-        )
-        await self._machine(view).close(tx, dispatch_id, state)
+        moved = await self._machine(view).close(tx, dispatch_id, state)
+        await self._tombstones.dispatch_closed(tx, moved)

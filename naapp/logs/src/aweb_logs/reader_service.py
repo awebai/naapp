@@ -30,6 +30,7 @@ from aweb_naapp.console.human_role_authority import HumanRoleHandoffAuthority
 from aweb_naapp.hooks.owner_act import APP_ACTS, HUMAN_ROLE_ACTS, LOGS_ACTS
 from aweb_naapp.hooks.owner_act_nonces import OwnerActVerifier, apply_owner_act_migrations
 from aweb_naapp.hooks.producer import RegistrationView
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.roles import apply_roles_migrations, is_holding_scope
 from aweb_naapp.runtime.app import NaappRuntime
 from aweb_naapp.runtime.authorization import Authorization
@@ -270,6 +271,8 @@ async def reader_service(
         limiter=OwnerActLimiter(
             client_identity=client_identity, limit=12, window=timedelta(minutes=1)
         ),
+        # Logs keeps no restore ledger (aweb-acyp).
+        reductions=NO_RESTORE_LEDGER,
     )
     sessions, handoffs = reader_sessions(
         db=db,

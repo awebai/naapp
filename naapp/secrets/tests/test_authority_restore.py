@@ -38,6 +38,18 @@ from tests.test_use_approvals import uses as _uses
 uses = _uses
 
 
+async def _next_start(db, ledger_db, configured):
+    """The restore ledger as the production root's next start registers it:
+    composition.reductions, then the approvals store _compose builds on it."""
+    from aweb_naapp.runtime.approvals import PgApprovalStore
+
+    from aweb_secrets.composition import reductions
+
+    restore_ledger, _, _, approvals = reductions(db, ledger_db, configured)
+    PgApprovalStore(db, reductions=approvals)
+    return restore_ledger
+
+
 @pytest.fixture
 async def world(
     change_set_databases, test_db_factory, tmp_path, passkey_origin
@@ -133,7 +145,6 @@ async def test_a_restore_never_reopens_an_applied_change_set(world):
 async def test_a_restore_never_reopens_a_cancelled_request(root, production_ledger, kind, restored_to):
     """Through the production root: the member's cancel of a request awaiting
     approval stays a cancel after a restore."""
-    from aweb_secrets.composition import reductions
     from tests.test_composition import _manager
     from tests.test_production_bootstrap import approval_request
     from tests.test_production_cancel import cancel
@@ -151,8 +162,7 @@ async def test_a_restore_never_reopens_a_cancelled_request(root, production_ledg
     assert await db.fetch_value("SELECT state FROM {{tables.dispatches}}") == restored_to
     async with _manager(production_ledger, configured.db_schema) as ledger_db:
         # The next start's reapply, with the production root's registrations.
-        restore_ledger, _, _ = reductions(db, ledger_db, configured)
-        await restore_ledger.reapply()
+        await (await _next_start(db, ledger_db, configured)).reapply()
 
     assert await db.fetch_value("SELECT state FROM {{tables.dispatches}}") == "cancelled"
 
@@ -218,7 +228,6 @@ async def test_a_restore_to_an_earlier_state_never_revives_a_withdrawn_run(
     """A backup holds each row in an earlier state, never a later one. A run
     withdrawn from admitted comes back received, or still admitted; either
     way the withdrawal is reduced again. naapp-review 5b-1 F1, for #157."""
-    from aweb_secrets.composition import reductions
     from tests.test_composition import _manager
     from tests.test_production_cancel import cancel
     from tests.test_production_dispatch import admitted_run
@@ -234,8 +243,7 @@ async def test_a_restore_to_an_earlier_state_never_revives_a_withdrawn_run(
     taken["dispatches"] = [{**row, "state": restored_to} for row in taken["dispatches"]]
     await restore(db, taken)
     async with _manager(production_ledger, configured.db_schema) as ledger_db:
-        restore_ledger, _, _ = reductions(db, ledger_db, configured)
-        await restore_ledger.reapply()
+        await (await _next_start(db, ledger_db, configured)).reapply()
 
     assert await db.fetch_value("SELECT state FROM {{tables.dispatches}}") == "cancelled"
 
@@ -247,6 +255,29 @@ def test_a_dispatch_closing_applies_from_its_state_or_any_earlier_one():
     assert restorable("admitted") == {"received", "awaiting_approval", "admitted"}
     # not_sent can go back to dispatching: dispatching may follow it, so it is not a guard.
     assert restorable("not_sent") == {"received", "awaiting_approval", "admitted", "not_sent"}
+
+
+async def test_the_production_roots_approvals_record_to_the_restore_ledger(root, production_ledger):
+    """The composed approvals store records to the real ledger, never the
+    named no-ledger value: a request's approval revoked by the member's
+    cancel stays revoked after a restore taken while it was pending."""
+    from tests.test_composition import _manager
+    from tests.test_production_bootstrap import approval_request
+    from tests.test_production_cancel import cancel
+
+    service, _, configured, *_ = root
+    db = service.runtime.db()
+    pending = await approval_request(root, "use")
+    taken = await backup(db, "approval_candidates", "approvals", "approval_links")
+    cancelled = await cancel(root, json.loads(pending.raw)["request_id"])
+    assert cancelled.status_code == 200, cancelled.text
+
+    await restore(db, taken)
+    assert await db.fetch_value("SELECT state FROM {{tables.approvals}}") == "pending"
+    async with _manager(production_ledger, configured.db_schema) as ledger_db:
+        await (await _next_start(db, ledger_db, configured)).reapply()
+
+    assert await db.fetch_value("SELECT state FROM {{tables.approvals}}") == "revoked"
 
 
 class Refused(Exception):
@@ -309,3 +340,51 @@ async def test_a_run_withdrawal_rolled_back_leaves_the_run_admitted(uses):
     await uses.world.restore.reapply()  # the next start
 
     assert await db.fetch_value("SELECT state FROM {{tables.dispatches}}") == "admitted"
+
+
+async def test_a_run_refused_at_its_claim_is_never_released_after_a_restore(uses):
+    """secrets 22119d07: a run with no approvals refused when its claim fails
+    (here its audit target is unavailable) is backed up admitted. Restored
+    and reapplied, a later claim, with the failure gone, releases nothing."""
+    from aweb_secrets.runner_protocol import RunnerRefused
+    from tests.test_run_dispatch_service import setup as run_setup
+
+    context = await run_setup(uses)
+    admitted = await context.service.submit(job=context.job.job_id, submission=context.submission)
+    assert admitted.status == 202 and admitted.body["state"] == "admitted"
+    db = uses.world.db
+    taken = await backup(db, "dispatches")
+    context.available[0] = False
+    with pytest.raises(RunnerRefused):
+        await context.service.claim(context.signed("/runner/v1/claim"))
+    assert await db.fetch_value("SELECT state FROM {{tables.dispatches}}") == "refused"
+
+    await restore(db, taken)
+    assert await db.fetch_value("SELECT state FROM {{tables.dispatches}}") == "admitted"
+    await uses.world.restore.reapply()  # the next start
+    context.available[0] = True
+
+    claim = await context.service.claim(context.signed("/runner/v1/claim"))
+    assert claim.status == 204 and claim.body is None
+    assert await db.fetch_value("SELECT state FROM {{tables.dispatches}}") == "refused"
+
+
+async def test_a_dispatch_closing_refuses_a_pair_the_machine_cannot_make():
+    """dispatch_closed takes the machine's transition and refuses one no
+    edge of TRANSITIONS makes (naapp-review note on #167)."""
+    from uuid import uuid4
+
+    from aweb_naapp.dispatch import State, Transition
+
+    from aweb_secrets.tombstones import Tombstones
+
+    impossible = Transition(
+        dispatch_id=uuid4(),
+        subject="s",
+        action="a",
+        from_state=State.RECEIVED,
+        to_state=State.CANCELLED,
+        occurred_at=datetime.now(UTC),
+    )
+    with pytest.raises(ValueError):
+        await Tombstones.recording_nothing().dispatch_closed(None, impossible)

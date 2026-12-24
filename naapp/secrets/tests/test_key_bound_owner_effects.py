@@ -5,6 +5,7 @@ from functools import partial
 
 import pytest
 from aweb_naapp.idempotency import apply_idempotency_migrations
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.roles import PrincipalKey, assign, has_role
 from aweb_naapp.runtime.approvals import Approvals, PgApprovalStore
 from fastapi import HTTPException
@@ -67,7 +68,7 @@ async def containment_service(journey, tmp_path, *, prepared=True):
     key_file.write_text(secrets.token_bytes(32).hex())
     key_file.chmod(0o600)
     approvals = Approvals(
-        store=PgApprovalStore(w.db),
+        store=PgApprovalStore(w.db, reductions=NO_RESTORE_LEDGER),
         policies=ChangeSetPolicies(w.db, w.directory),
         approvers=w.directory,
         delivery=Inbox(),

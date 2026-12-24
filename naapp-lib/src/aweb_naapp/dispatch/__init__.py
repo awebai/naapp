@@ -303,17 +303,21 @@ class Dispatches:
             raise LookupError(f"no dispatch {dispatch_id}")
         return dispatch
 
-    async def refuse(self, tx: TransactionManager, dispatch_id: UUID) -> Dispatch:
-        return await self._move(tx, dispatch_id, State.REFUSED)
+    async def refuse(self, tx: TransactionManager, dispatch_id: UUID) -> Transition:
+        """Refuse a dispatch that was never sent. The transition's
+        ``from_state`` is the state the row held under its lock."""
+        return (await self._moved(tx, dispatch_id, State.REFUSED))[1]
 
     async def await_approval(self, tx: TransactionManager, dispatch_id: UUID) -> Dispatch:
         return await self._move(tx, dispatch_id, State.AWAITING_APPROVAL)
 
-    async def close(self, tx: TransactionManager, dispatch_id: UUID, state: State) -> Dispatch:
-        """End a dispatch that was never sent: denied, expired or cancelled."""
+    async def close(self, tx: TransactionManager, dispatch_id: UUID, state: State) -> Transition:
+        """End a dispatch that was never sent: denied, expired or cancelled.
+        The transition's ``from_state`` is the state the row held under its
+        lock."""
         if state not in CLOSING_STATES:
             raise ValueError(f"{state} does not close a dispatch")
-        return await self._move(tx, dispatch_id, state)
+        return (await self._moved(tx, dispatch_id, state))[1]
 
     async def admit(self, tx: TransactionManager, dispatch_id: UUID, *, fence: Fence) -> Dispatch:
         """Admit the intent, unless its subject and action await reconciliation
@@ -560,7 +564,12 @@ class Dispatches:
             raise DispatchInFlight(f"{current.subject} has {current.action} in flight")
 
     async def _move(self, tx: TransactionManager, dispatch_id: UUID, state: State) -> Dispatch:
-        return await self._write(tx, await self._lock(tx, dispatch_id), state)
+        return (await self._moved(tx, dispatch_id, state))[0]
+
+    async def _moved(
+        self, tx: TransactionManager, dispatch_id: UUID, state: State
+    ) -> tuple[Dispatch, Transition]:
+        return await self._written(tx, await self._lock(tx, dispatch_id), state)
 
     async def _lock(self, tx: TransactionManager, dispatch_id: UUID) -> Dispatch:
         row = await tx.fetch_one(
@@ -573,6 +582,11 @@ class Dispatches:
     async def _write(
         self, tx: TransactionManager, current: Dispatch, state: State, changes: str = "", *args: Any
     ) -> Dispatch:
+        return (await self._written(tx, current, state, changes, *args))[0]
+
+    async def _written(
+        self, tx: TransactionManager, current: Dispatch, state: State, changes: str = "", *args: Any
+    ) -> tuple[Dispatch, Transition]:
         _check(current, state)
         assignments = ", ".join(
             filter(None, ["state = $2", "updated_at = clock_timestamp()", changes])
@@ -590,8 +604,8 @@ class Dispatches:
         if row is None:
             raise LookupError("the dispatch row was not returned")
         dispatch = _dispatch(row)
-        await self._notify(tx, dispatch, current.state, row["occurred_at"])
-        return dispatch
+        transition = await self._notify(tx, dispatch, current.state, row["occurred_at"])
+        return dispatch, transition
 
     async def _notify(
         self,
@@ -599,18 +613,17 @@ class Dispatches:
         dispatch: Dispatch,
         from_state: State | None,
         occurred_at: datetime,
-    ) -> None:
-        await self._on_transition(
-            tx,
-            Transition(
-                dispatch_id=dispatch.dispatch_id,
-                subject=dispatch.subject,
-                action=dispatch.action,
-                from_state=from_state,
-                to_state=dispatch.state,
-                occurred_at=occurred_at,
-            ),
+    ) -> Transition:
+        transition = Transition(
+            dispatch_id=dispatch.dispatch_id,
+            subject=dispatch.subject,
+            action=dispatch.action,
+            from_state=from_state,
+            to_state=dispatch.state,
+            occurred_at=occurred_at,
         )
+        await self._on_transition(tx, transition)
+        return transition
 
 
 async def _checked(fence: Fence, tx: TransactionManager, current: Dispatch) -> None:

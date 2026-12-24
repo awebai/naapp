@@ -30,7 +30,7 @@ from aweb_naapp.hooks.owner_act import HUMAN_ROLE_ACTS
 from aweb_naapp.hooks.owner_act_nonces import OwnerActVerifier, apply_owner_act_migrations
 from aweb_naapp.key_file import read_key_file
 from aweb_naapp.nonces import apply_nonce_migrations
-from aweb_naapp.restore_ledger import RestoreLedger
+from aweb_naapp.restore_ledger import Reductions, RestoreLedger
 from aweb_naapp.roles import is_holding_scope
 from aweb_naapp.runtime.app import NaappRuntime
 from aweb_naapp.runtime.approvals import (
@@ -216,7 +216,7 @@ class _Services:
 
 def reductions(
     content: AsyncDatabaseManager, ledger: AsyncDatabaseManager, settings: ServiceSettings
-) -> tuple[RestoreLedger, CustodyLedger, Tombstones]:
+) -> tuple[RestoreLedger, CustodyLedger, Tombstones, Reductions]:
     """The restore ledger with every reduction Secrets records registered: what
     a start reapplies before it serves."""
     restore = RestoreLedger(content, ledger, name="custody ledger")
@@ -225,6 +225,7 @@ def reductions(
         restore,
         CustodyLedger(restore, max_backup_age=age),
         Tombstones(restore, max_backup_age=age),
+        Reductions(restore, max_backup_age=age),
     )
 
 
@@ -239,13 +240,14 @@ async def _compose(
     previous: KeyProvider | None,
     custody_ledger: CustodyLedger,
     tombstones: Tombstones,
+    approval_reductions: Reductions,
 ) -> _Services:
     db = runtime.db()
     fence = runtime.installation_fence()
     # Configure the shared fence; never create another G1 source or fence.
     fence.on_retire = partial(retire_team, app_id=settings.app_id)
     registrations = runtime.hook_registrations()
-    store = PgApprovalStore(db)
+    store = PgApprovalStore(db, reductions=approval_reductions)
     await store.migrate()
     for migrate in (
         apply_owner_act_migrations,
@@ -372,6 +374,7 @@ async def _compose(
             limit=12,
             window=timedelta(minutes=1),
         ),
+        reductions=approval_reductions,
     )
 
     # These callbacks close the construction cycle without replacing the
@@ -708,11 +711,13 @@ def create_service(
         )
         await ledger_db.connect()
         try:
-            restore, custody_ledger, tombstones = reductions(runtime.db(), ledger_db, settings)
+            restore, custody_ledger, tombstones, approval_reductions = reductions(
+                runtime.db(), ledger_db, settings
+            )
             await restore.migrate()
             active = await _compose(
                 runtime, settings, provider, mailer, committer, response_key, run_dispatch,
-                previous, custody_ledger, tombstones,
+                previous, custody_ledger, tombstones, approval_reductions,
             )
             # Before anything is served: a restored content database holds no
             # value destroyed, and reissues no version allocated, after its backup.

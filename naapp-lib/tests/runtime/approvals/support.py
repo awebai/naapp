@@ -13,11 +13,13 @@ import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 from nacl.exceptions import BadSignatureError
 from nacl.signing import SigningKey, VerifyKey
 from pgdbm.core import TransactionManager
 
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER, Reductions
 from aweb_naapp.runtime.approvals import (
     ActionPolicy,
     Approval,
@@ -267,10 +269,11 @@ class World:
     session: KeyAuthenticator
     approver_key: SigningKey
     approver_session_key: SigningKey
+    restore: Any = None
 
 
-async def build_world(db) -> World:
-    store = PgApprovalStore(db)
+async def build_world(db, *, reductions: Reductions = NO_RESTORE_LEDGER) -> World:
+    store = PgApprovalStore(db, reductions=reductions)
     await store.migrate()
     audit = AuditOutbox(db)
     await audit.create()

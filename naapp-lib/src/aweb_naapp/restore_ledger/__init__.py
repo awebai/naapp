@@ -19,7 +19,7 @@ import json
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -284,11 +284,15 @@ class RestoreLedger:
             )
 
     async def seen(self, tx: TransactionManager, seq: int) -> None:
-        """Mark ``seq`` applied, in the content transaction that applied it."""
-        await tx.execute(
-            "INSERT INTO {{tables.restore_high_water}} (singleton, seq) VALUES (TRUE, $1)"
-            " ON CONFLICT (singleton) DO UPDATE"
-            " SET seq = greatest({{tables.restore_high_water}}.seq, EXCLUDED.seq)",
+        """Mark ``seq`` applied, in the content transaction that applied it,
+        in this ledger's content schema whatever schema ``tx`` renders: a
+        component may hand its own manager's view of the connection."""
+        await tx.connection.execute(
+            self.content.prepare_query(
+                "INSERT INTO {{tables.restore_high_water}} (singleton, seq) VALUES (TRUE, $1)"
+                " ON CONFLICT (singleton) DO UPDATE"
+                " SET seq = greatest({{tables.restore_high_water}}.seq, EXCLUDED.seq)"
+            ),
             seq,
         )
 
@@ -396,3 +400,143 @@ class RestoreLedger:
 
 def _json(value: Any) -> Mapping[str, Any]:
     return json.loads(value) if isinstance(value, str) else dict(value)
+
+
+def restorable(transitions: Mapping[str, frozenset[str]], from_state: str) -> frozenset[str]:
+    """The states a restored row may hold when an act moved it from
+    ``from_state``: that state, or one that can precede it and cannot follow
+    it in ``transitions``. A restore puts a row back to an earlier state,
+    never a later one; live, a row never returns to a predecessor, so a guard
+    on this set matches only ``from_state`` until a restore. States that can
+    follow it are excluded, so a reduction whose transaction failed never
+    lands on a later live attempt."""
+
+    def reachable(state: str) -> frozenset[str]:
+        seen: set[str] = set()
+        frontier = set(transitions.get(state, ()))
+        while frontier:
+            seen |= frontier
+            frontier = {after for s in frontier for after in transitions.get(s, ())} - seen
+        return frozenset(seen)
+
+    states = set(transitions) | {s for after in transitions.values() for s in after}
+    after = reachable(from_state)
+    return frozenset(
+        {from_state} | {s for s in states if from_state in reachable(s) and s not in after}
+    )
+
+
+class Reductions:
+    """One app's restore ledger, as its components defer reductions to it.
+
+    A component takes one as a required argument and registers its kinds. An
+    act that reduces authority opens :meth:`transaction` and its components
+    defer in it, or in a savepoint of it: a reduction reaches the ledger only
+    if its act's body completes, and a kind's unconfirmed reducer says what an
+    entry whose commit was never confirmed does. :data:`NO_RESTORE_LEDGER` is
+    the named value for an app that keeps no restore ledger: it records
+    nothing."""
+
+    def __init__(self, restore: RestoreLedger, *, max_backup_age: timedelta) -> None:
+        if max_backup_age <= timedelta(0):
+            raise ValueError("max_backup_age must be positive")
+        self.restore, self._age = restore, max_backup_age
+        self._registered: dict[str, tuple[str, str]] = {}
+        self._managers: dict[tuple[str, str], AsyncDatabaseManager] = {}
+
+    def bind(self, component: str, manager: AsyncDatabaseManager) -> None:
+        """Make ``manager`` the one that renders ``component``'s reductions
+        recorded from its schema. It must be on this ledger's content
+        database."""
+        _require_content(self.content, manager)
+        self._managers[(component, manager.schema or "public")] = manager
+
+    @asynccontextmanager
+    async def transaction(self, db: AsyncDatabaseManager) -> AsyncIterator[TransactionManager]:
+        """A top-level content transaction (:meth:`RestoreLedger.transaction`)
+        rendered by ``db``, a manager on the content database: an act whose
+        components defer reductions runs in one."""
+        _require_content(self.content, db)
+        async with self.restore.transaction() as tx:
+            yield TransactionManager(tx.connection, db)
+
+    def manager(self, component: str, schema: str) -> AsyncDatabaseManager:
+        """The manager that renders ``component``'s reductions recorded from
+        ``schema``. None bound for it refuses: reapply cannot reduce a schema
+        no component of this start serves."""
+        try:
+            return self._managers[(component, schema)]
+        except KeyError:
+            raise RestoreRefused(
+                f"no {component} store in schema {schema} to reduce its recorded entries"
+            ) from None
+
+    @property
+    def content(self) -> AsyncDatabaseManager:
+        return self.restore.content
+
+    def register(self, kind: str, reduce: Reducer, *, unconfirmed: Reducer) -> None:
+        """Register ``kind`` once. A second component instance registering the
+        same module-level functions for it is the same registration."""
+        names = (_name(reduce), _name(unconfirmed))
+        if kind in self._registered:
+            if self._registered[kind] != names:
+                raise ValueError(f"{kind} is already registered with other reducers")
+            return
+        self.restore.reducer(kind, reduce, unconfirmed=unconfirmed)
+        self._registered[kind] = names
+
+    async def defer(
+        self, tx: TransactionManager, kind: str, key: Mapping[str, Any], record: Mapping[str, Any]
+    ) -> None:
+        """Stage a reduction in ``tx``, a :meth:`transaction` or a savepoint of
+        one; the record carries the from-state the act verified under lock."""
+        await self.restore.defer(tx, kind, key, record, recoverable_until=self._horizon())
+
+    def _horizon(self) -> datetime:
+        return datetime.now(UTC) + self._age
+
+
+class _RecordsNothing(Reductions):
+    def __init__(self) -> None:
+        self._registered = {}
+        self._managers = {}
+
+    def bind(self, component: str, manager: AsyncDatabaseManager) -> None:
+        return None
+
+    @asynccontextmanager
+    async def transaction(self, db: AsyncDatabaseManager) -> AsyncIterator[TransactionManager]:
+        async with db.transaction() as tx:
+            yield tx
+
+    @property
+    def content(self) -> AsyncDatabaseManager:
+        raise AttributeError("NO_RESTORE_LEDGER has no content database")
+
+    def register(self, kind: str, reduce: Reducer, *, unconfirmed: Reducer) -> None:
+        return None
+
+    async def defer(self, tx, kind, key, record) -> None:  # type: ignore[no-untyped-def]
+        return None
+
+
+#: For an app that keeps no restore ledger: its components record nothing.
+NO_RESTORE_LEDGER: Reductions = _RecordsNothing()
+
+
+def _require_content(content: AsyncDatabaseManager, db: AsyncDatabaseManager) -> None:
+    if _dsn(content) != _dsn(db):
+        raise ValueError("the restore ledger must reduce this component's content database")
+
+
+def _dsn(db: AsyncDatabaseManager) -> str | None:
+    return db.config.get_dsn() if db.config is not None else None
+
+
+def _name(function: Any) -> str:
+    """A reducer's identity, in memory only: its module-level function. A
+    component binds its manager per schema with :meth:`Reductions.bind`, and its
+    reducers find the one for each entry's recorded schema."""
+    inner = getattr(function, "func", function)
+    return f"{inner.__module__}.{inner.__qualname__}"

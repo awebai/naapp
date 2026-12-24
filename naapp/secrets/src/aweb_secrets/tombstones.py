@@ -33,7 +33,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
-from aweb_naapp.dispatch import TRANSITIONS, State
+from aweb_naapp.dispatch import TRANSITIONS, State, Transition
 from aweb_naapp.restore_ledger import RestoreLedger
 from pgdbm import AsyncDatabaseManager
 from pgdbm.core import TransactionManager
@@ -45,9 +45,9 @@ DISPATCH_CLOSED = "secrets-dispatch-closed"
 
 # The states a change set is withdrawn into, and a never-sent dispatch closes into.
 CHANGE_SET_CLOSINGS = frozenset({"cancelled", "expired"})
-DISPATCH_CLOSINGS = frozenset({"approval_denied", "approval_expired", "cancelled"})
+DISPATCH_CLOSINGS = frozenset({"approval_denied", "approval_expired", "cancelled", "refused"})
 # The states a dispatch closing moves a row from: never sent.
-DISPATCH_OPEN = frozenset({"awaiting_approval", "admitted", "not_sent"})
+DISPATCH_OPEN = frozenset({"received", "awaiting_approval", "admitted", "not_sent"})
 
 
 def _reachable(state: State) -> frozenset[State]:
@@ -145,19 +145,22 @@ class Tombstones:
             tx, CHANGE_SET_APPLIED, {"change_id": change_id}, {"state": "applied", "from_state": from_state}
         )
 
-    async def dispatch_closed(
-        self, tx: TransactionManager, dispatch_id: UUID, state: str, *, from_state: str
-    ) -> None:
-        """A never-sent dispatch closed from ``from_state``. A closing that then
-        loses its transition (a concurrent admission won) rolls back with its
-        savepoint, and its entry with it."""
-        if state not in DISPATCH_CLOSINGS or from_state not in DISPATCH_OPEN:
-            raise ValueError(f"a dispatch is not closed from {from_state} to {state}")
+    async def dispatch_closed(self, tx: TransactionManager, moved: Transition) -> None:
+        """A never-sent dispatch closed by ``moved``, the machine's transition:
+        its ``from_state`` is the state the row held under the move's lock,
+        never one read before it. Deferred after the move in its transaction;
+        a move that loses (a concurrent admission won) raises first."""
+        if (
+            moved.to_state not in DISPATCH_CLOSINGS
+            or moved.from_state not in DISPATCH_OPEN
+            or moved.to_state not in TRANSITIONS.get(moved.from_state, ())
+        ):
+            raise ValueError(f"a dispatch is not closed from {moved.from_state} to {moved.to_state}")
         await self._defer(
             tx,
             DISPATCH_CLOSED,
-            {"dispatch_id": str(dispatch_id)},
-            {"state": state, "from_state": from_state},
+            {"dispatch_id": str(moved.dispatch_id)},
+            {"state": moved.to_state.value, "from_state": moved.from_state.value},
         )
 
     async def _defer(

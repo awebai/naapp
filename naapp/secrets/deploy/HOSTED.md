@@ -12,12 +12,6 @@ production manifest the `prod-*` targets operate is
 the settings the app starts from. Where this page and `render.yaml` disagree,
 `render.yaml` is right; report the difference.
 
-> **Do not deploy yet.** The release to deploy is **the first release that
-> carries aweb-aekd**. Members are verified by standing (`AWEB_MEMBER_STANDING`),
-> which needs a qualified clock. Up to and including `secrets-v0.2.0` the image
-> has none, so it refuses every member request with `503 standing_unavailable`.
-> Everything else on this page holds for that release.
-
 ## 1. What runs
 
 One Render **web service**, image-backed:
@@ -91,8 +85,6 @@ Environment values, exactly as `render.yaml` lists them. Set nothing else.
 | `SECRETS_PUBLIC_ORIGIN` | `https://secrets.aweb.ai` | fixed |
 | `SECRETS_CONSOLE_ORIGIN` | `https://secrets-console.aweb.ai` | fixed |
 | `SECRETS_AWID_REGISTRY_URL` | `https://api.awdid.org` | fixed: the registry the new product's teams are registered at |
-| `AWEB_MEMBER_STANDING` | `true` | fixed: members are verified by standing |
-| `AWEB_STANDING_KEY_PINS` | JSON mapping `https://api.awdid.org` to the registry's standing signing key, a `did:key` | from the registry's operator, out of band; never from the registry's own answer |
 | `SECRETS_MAX_BACKUP_AGE_SECONDS` | Seconds, a positive integer | the operator's backup policy ([section 3](#3-databases)) |
 | `SECRETS_EMAIL_SMTP_HOST` | The transactional SMTP host | the operator's mail provider |
 | `SECRETS_EMAIL_SMTP_PORT` | `587` | fixed (STARTTLS) |
@@ -115,19 +107,28 @@ Never set a credential as an environment value: no `SECRETS_DATABASE_URL`, no
 startup. Leave unset `SECRETS_AWID_SERVICE_TOKEN` and its `_FILE`: the service
 holds no registry credential (below). Leave unset
 `SECRETS_CLIENT_ADDRESS_HEADER`, every `SECRETS_HOOK_*` and
-`SECRETS_INTERNAL_DESTINATIONS` ([section 9](#9-not-supported-yet)).
+`SECRETS_INTERNAL_DESTINATIONS` ([section 10](#10-not-supported-yet)).
 
-**No registry credential.** Every registry read the service makes is public:
-a team's key act, a certificate's status, an identity's current key, the
-registry's standing signing key and revocation feed, and a team server's
-signed record. A member's standing comes signed in the member's own request
-and is checked against the pinned key and that feed, so private teams need
-no credential either.
+**No registry credential.** Every registry read the service makes is public
+(a team's key act, a certificate's status, an identity's current key, a team
+server's signed record), private teams included, so it holds no token.
 
-**Member standing needs a trusted clock.** Before the service ever runs with
-`AWEB_MEMBER_STANDING` set, read its start log for the standing clock line: it
-must say `trusted`. A managed platform may not let a container read the
-kernel's clock state, and whether Render does is not yet known.
+### Member verification today, and at the cutover
+
+Today the service runs in the fleet's current mode, the certificate path: it
+checks each presented certificate's status at the registry, cached for at
+most 60 seconds, and refuses when it cannot. `AWEB_MEMBER_STANDING` and
+`AWEB_STANDING_KEY_PINS` stay unset.
+
+The fleet cuts over to member standing together. Before that day: deploy the
+release that carries aweb-aekd and, for members whose identity and team are
+at different registries, aweb-adyx.23.2; set `AWEB_MEMBER_STANDING=true` and
+`AWEB_STANDING_KEY_PINS` (a JSON object mapping `https://api.awdid.org` to the
+registry's standing signing key, a `did:key`, obtained from the registry's
+operator out of band, never from the registry's own answer); and read the
+service's start log for the standing clock line, which must say `trusted`. A
+managed platform may not let a container read the kernel's clock state; on
+Render this is not yet known.
 
 ## 5. Secret files
 
@@ -239,9 +240,8 @@ docker image inspect 'ghcr.io/awebai/secrets@sha256:<digest>' \
 
 The revision must be the record's commit.
 
-**The first deployment** runs the first release that carries aweb-aekd (and
-the logs release from the same commit): earlier images cannot verify members
-by standing (see the top of this page). Its digest is the release record's.
+**The first deployment** runs `secrets-v0.2.0` (with `logs-v0.2.0` from the
+same commit), by the digest in its release record.
 
 **Upgrade** to a later tag: Logs first, then Secrets, each with
 `make prod-deploy APPLY=1 CONFIRM_SERVICE_ID=<srv id>` and `PROD_IMAGE_DIGEST`,
@@ -252,7 +252,15 @@ the new commit serves, and the migrations run on start. A released migration
 never changes. `make prod-rollback` re-points to an earlier image; it does not
 undo a migration.
 
-## 9. Not supported yet
+## 9. Troubleshooting
+
+- **Members get 503 and the log shows 429 on certificate status reads.** Each
+  distinct certificate costs one anonymous status read a minute, and the
+  registry limits anonymous reads to 60 a minute per public IP. A refused read
+  refuses the member with 503, never a wrong admission. The remedy is a rate
+  allowance from the registry's operator, never a shared registry token.
+
+## 10. Not supported yet
 
 - **KMS custody.** Required before any customer value ([section 6](#6-custody-what-this-first-deployment-is)).
 - **Custody-key rotation** has no qualified procedure: never replace or

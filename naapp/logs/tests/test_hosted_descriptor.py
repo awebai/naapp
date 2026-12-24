@@ -23,7 +23,6 @@ _MANIFEST = _LOGS_ROOT / "ops" / "render-production.json"
 _SERVICE = RenderService.load(_LOGS_ROOT / "render.yaml")
 # What the operator supplies for each sync: false setting, in shape only.
 _OPERATOR = {
-    "AWEB_STANDING_KEY_PINS": '{"https://api.awdid.org": "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK"}',
     "LOGS_EMAIL_SMTP_HOST": "smtp.example.test",
     "LOGS_EMAIL_FROM": "logs@example.test",
 }

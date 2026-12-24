@@ -40,12 +40,6 @@ services:
       # credential (deploy/HOSTED.md, section 4).
       - key: LOGS_AWID_REGISTRY_URL
         value: https://api.awdid.org
-      # Members are verified by their registry standing statement, against the
-      # registry's standing key pinned here (the operator supplies the pin).
-      - key: AWEB_MEMBER_STANDING
-        value: "true"
-      - key: AWEB_STANDING_KEY_PINS
-        sync: false
       - key: LOGS_APP_KEY_FILES
         value: '{"logs-chain": "/etc/secrets/logs-chain", "logs-resolve": "/etc/secrets/logs-resolve", "logs-grants": "/etc/secrets/logs-grants", "logs-governance": "/etc/secrets/logs-governance"}'
       - key: LOGS_EMAIL_SMTP_HOST

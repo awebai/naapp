@@ -94,10 +94,10 @@ case "$app" in
     content=$(url_of "${databases[0]}")
     ledger=$(url_of "${databases[1]}")
     if [ "$app" = secrets ]; then
-      operator='{"AWEB_STANDING_KEY_PINS": "{\"https://api.awdid.org\": \"did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK\"}", "SECRETS_MAX_BACKUP_AGE_SECONDS": "2592000", "SECRETS_EMAIL_SMTP_HOST": "smtp.image-smoke.test", "SECRETS_EMAIL_FROM": "secrets@image-smoke.test"}'
+      operator='{"SECRETS_MAX_BACKUP_AGE_SECONDS": "2592000", "SECRETS_EMAIL_SMTP_HOST": "smtp.image-smoke.test", "SECRETS_EMAIL_FROM": "secrets@image-smoke.test"}'
       ledger_file=secrets-custody-ledger-database-url
     else
-      operator='{"AWEB_STANDING_KEY_PINS": "{\"https://api.awdid.org\": \"did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK\"}", "LOGS_EMAIL_SMTP_HOST": "smtp.image-smoke.test", "LOGS_EMAIL_FROM": "logs@image-smoke.test"}'
+      operator='{"LOGS_EMAIL_SMTP_HOST": "smtp.image-smoke.test", "LOGS_EMAIL_FROM": "logs@image-smoke.test"}'
       ledger_file=logs-purge-ledger-database-url
     fi
     files=$(python3 -c 'import json, sys; print(json.dumps({sys.argv[1] + "-database-url": sys.argv[2], sys.argv[3]: sys.argv[4]}))' \

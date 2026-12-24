@@ -21,7 +21,6 @@ _MANIFEST = _SECRETS_ROOT / "ops" / "render-production.json"
 _SERVICE = RenderService.load(_SECRETS_ROOT / "render.yaml")
 # What the operator supplies for each sync: false setting, in shape only.
 _OPERATOR = {
-    "AWEB_STANDING_KEY_PINS": '{"https://api.awdid.org": "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK"}',
     "SECRETS_MAX_BACKUP_AGE_SECONDS": "2592000",
     "SECRETS_EMAIL_SMTP_HOST": "smtp.example.test",
     "SECRETS_EMAIL_FROM": "secrets@example.test",

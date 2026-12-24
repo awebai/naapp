@@ -223,8 +223,10 @@ class ConsoleValues:
             )
         if version is None:
             raise HTTPException(status_code=409, detail="onepassword_not_connected")
-        # The authorization transaction has ended before KMS or SDK I/O.
-        credential = await self._custody.backend_credential_preview.open(
+        # The authorization transaction has ended before KMS or SDK I/O. The
+        # opener requires this version still active at the open: a token
+        # retired by a rotation since the read is refused, never used.
+        credential = await self._custody.backend_credential_opener.open(
             SealContext(installation_id, admitted.team_id, BACKEND_CREDENTIAL_ID, version)
         )
         return await OnePasswordSDK().choices(

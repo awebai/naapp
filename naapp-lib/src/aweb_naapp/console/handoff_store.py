@@ -130,8 +130,15 @@ async def require_team_server_return(
     """A custodial return's origin must equal, byte for byte, the origin of the
     server_url in the team's aweb.team-server/1 record, which the directory
     reads from the registry and verifies against the team's current key. An
-    absent or unverifiable record refuses the URI; an unreachable registry is
-    unavailable. Nothing is taken from the request but the URI it checks."""
+    absent or unverifiable record refuses the URI; a registry that cannot be
+    reached or answers with a server error is unavailable. Nothing is taken
+    from the request but the URI it checks.
+
+    The directory reuses a verified record for up to 60 seconds, so "the
+    record the registry currently publishes" holds within that bound: a team
+    that moves its server_url may have a start accepted at its previous,
+    team-signed origin for up to a minute, the bound every use of the
+    directory accepts."""
     try:
         server = await team_servers.resolve(signer.team_id, signer.certificate_id)
     except TeamServerUnavailable as exc:

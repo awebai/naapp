@@ -342,7 +342,7 @@ async def test_each_origin_serves_only_its_own_routes(
             assert page.headers["content-type"].startswith("text/html")
             assert (await public.get("/login")).status_code == 404
             assert (await public.get("/ready")).status_code == 200
-            assert (await console.get("/ready")).status_code == 404
+            assert (await console.get("/ready")).status_code == 200
             assert (await console.get("/.well-known/aweb-app-versions.json")).status_code == 404
             # The console never takes team-auth.
             refused = await console.get("/login", headers={"Authorization": "x"})
@@ -374,4 +374,4 @@ async def test_a_stopped_logs_starts_again_with_the_same_routes(
         async with running(service) as public:
             assert (await public.post("/v1/reader-removals", json={})).status_code == 401
             assert (await public.get("/ready")).status_code == 200
-    assert {route.path for route in service.console_app.routes} == set()
+    assert {route.path for route in service.console_app.routes} == {"/live", "/ready", "/health"}

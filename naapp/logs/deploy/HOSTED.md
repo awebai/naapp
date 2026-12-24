@@ -88,18 +88,11 @@ Environment values, exactly as `render.yaml` lists them. Set nothing else.
 | `LOGS_PUBLIC_ORIGIN` | `https://logs.aweb.ai` | fixed |
 | `LOGS_CONSOLE_ORIGIN` | `https://logs-console.aweb.ai` | fixed |
 | `LOGS_AWID_REGISTRY_URL` | `https://api.awdid.org` | fixed: the registry the new product's teams are registered at |
-| `LOGS_EMAIL_SMTP_HOST` | The transactional SMTP host | the operator's mail provider |
-| `LOGS_EMAIL_SMTP_PORT` | `587` | fixed (STARTTLS) |
-| `LOGS_EMAIL_TLS` | `starttls` | fixed |
-| `LOGS_EMAIL_FROM` | The sender address, plain | an address the mail provider sends for |
 | `LOGS_EGRESS_DENIED_NETWORKS` | `[]` | fixed: private, loopback, link-local and metadata ranges are always refused |
 | `LOGS_DATABASE_URL_FILE` | `/etc/secrets/logs-database-url` | fixed path |
 | `LOGS_PURGE_LEDGER_DATABASE_URL_FILE` | `/etc/secrets/logs-purge-ledger-database-url` | fixed path |
 | `LOGS_APP_KEY_FILES` | The JSON in `render.yaml`, mapping the four kids to their files | fixed paths |
-| `LOGS_EMAIL_USERNAME_FILE` | `/etc/secrets/logs-smtp-username` | fixed path |
-| `LOGS_EMAIL_PASSWORD_FILE` | `/etc/secrets/logs-smtp-password` | fixed path |
 
-Logs mails each designated reader its enrolment link from `LOGS_EMAIL_FROM`.
 Never set a credential as an environment value: no `LOGS_DATABASE_URL`, no
 `LOGS_EMAIL_PASSWORD`. Setting both a setting and its `_FILE` refuses startup.
 Leave unset `LOGS_AWID_SERVICE_TOKEN` and its `_FILE` (the service holds no
@@ -111,6 +104,26 @@ quotas.
 **No registry credential.** Every registry read the service makes is public
 (a team's key act, a certificate's status, an identity's current key, a team
 server's signed record), private teams included, so it holds no token.
+
+### Mail
+
+The descriptor sets no mail, and the service runs without it. Its health label
+then reads `mail: not_configured` on `/live`, `/ready` and `/health`. No act of
+Logs owes mail today: the owner's act binds a reader's passkey directly, with no
+enrolment link, and a reader takes no notice contact. Designating a reader,
+signing in, reading and replacing a reader's credential all work without mail.
+
+Mail stays optional. To set it, set all of these together; half-set mail refuses
+startup.
+
+| Setting | Value |
+| --- | --- |
+| `LOGS_EMAIL_SMTP_HOST` | The transactional SMTP host |
+| `LOGS_EMAIL_SMTP_PORT` | `587` (STARTTLS) |
+| `LOGS_EMAIL_TLS` | `starttls` |
+| `LOGS_EMAIL_FROM` | The sender address, plain: one the mail provider sends for |
+| `LOGS_EMAIL_USERNAME_FILE` | `/etc/secrets/logs-smtp-username`, the SMTP login |
+| `LOGS_EMAIL_PASSWORD_FILE` | `/etc/secrets/logs-smtp-password`, the SMTP password |
 
 ### Member verification today, and at the cutover
 
@@ -146,8 +159,6 @@ Each is a Render **secret file** of this service, mounted at
 | `logs-resolve` | Key: resolves hook registrations | operator, new |
 | `logs-grants` | Key: reads each team's installation grant | operator, new |
 | `logs-governance` | Key: signs Logs' own governance hook events | operator, new |
-| `logs-smtp-username` | The SMTP login | the mail provider |
-| `logs-smtp-password` | The SMTP password | the mail provider |
 
 **Database URLs.** Read each instance's internal connection URL from Render's
 connection-info API and copy it, in memory, straight into its secret file.
@@ -265,9 +276,6 @@ undo a migration.
 - **Restore drills**: the restore rule above is the app's; no hosted restore has
   been exercised.
 - **More than one instance**: the descriptor runs one.
-- **Starting without mail settings.** This release does not start without
-  them. A later release lets it start with mail unset and refuses only the acts
-  that need mail.
 - **Another registry.** The service reads one AWID registry. An organisation
   whose namespace selects its own registry cannot use this hosted deployment;
   it runs the app itself.

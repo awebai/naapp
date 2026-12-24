@@ -32,11 +32,14 @@ logs reads its settings from `LOGS_`-prefixed environment variables:
   balancer: unset, the limit is kept per TCP peer, so every reader behind the
   proxy shares one limit. Name only a header the proxy overwrites, because a
   client can send any other;
-- `LOGS_EMAIL_SMTP_HOST`, `LOGS_EMAIL_SMTP_PORT`, `LOGS_EMAIL_TLS` (`starttls`,
-  the default, or `implicit`), `LOGS_EMAIL_USERNAME`, `LOGS_EMAIL_PASSWORD_FILE`
-  (the password is read only from this file), `LOGS_EMAIL_FROM` and, for a
-  private CA, `LOGS_EMAIL_CA_FILE`. logs mails each designated reader its
-  enrolment link;
+- optionally, mail: `LOGS_EMAIL_SMTP_HOST`, `LOGS_EMAIL_SMTP_PORT`,
+  `LOGS_EMAIL_TLS` (`starttls`, the default, or `implicit`),
+  `LOGS_EMAIL_USERNAME`, `LOGS_EMAIL_PASSWORD_FILE` (the password is read only
+  from this file), `LOGS_EMAIL_FROM` and, for a private CA,
+  `LOGS_EMAIL_CA_FILE`. Set none to run without mail (the health label reads
+  `mail: not_configured`); half set refuses startup. No act of logs owes mail:
+  the owner's act binds a reader's passkey, and a reader takes no notice
+  contact;
 - `LOGS_AWID_REGISTRY_URL` and, for private team facts, `LOGS_AWID_SERVICE_TOKEN`;
 - `LOGS_APP_ID`, the deployment's own app id. The hosted id `logs` is refused at
   any other origin a team can reach. Keep it for the deployment's lifetime:

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Starts an app's development server the way a developer does (`make run` in
-its directory, on a free port) and requires /live to answer with the app's id.
+its directory, on a free port) in a fresh clone, so it refuses an app directory
+that holds a local .env, and requires /live to answer with the app's id.
 The server runs in its own process group, which is stopped when the check ends.
 
 Usage: dev_server_check.py <app> (from the repository root). The environment
@@ -27,6 +28,10 @@ def free_port() -> int:
 
 def main() -> int:
     app = sys.argv[1]
+    if (Path("naapp") / app / ".env").exists():
+        # A local .env would configure the server: the check proves a fresh clone.
+        print(f"naapp/{app}/.env exists: the check runs only without a local .env", file=sys.stderr)
+        return 1
     port = free_port()
     inherited_options = {"MAKEFLAGS", "MFLAGS", "MAKELEVEL", "MAKEOVERRIDES"}
     env = {name: value for name, value in os.environ.items() if name not in inherited_options}

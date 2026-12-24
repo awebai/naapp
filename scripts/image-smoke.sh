@@ -97,7 +97,7 @@ case "$app" in
       operator='{"SECRETS_MAX_BACKUP_AGE_SECONDS": "2592000"}'
       ledger_file=secrets-custody-ledger-database-url
     else
-      operator='{"LOGS_EMAIL_SMTP_HOST": "smtp.image-smoke.test", "LOGS_EMAIL_FROM": "logs@image-smoke.test"}'
+      operator='{}'
       ledger_file=logs-purge-ledger-database-url
     fi
     files=$(python3 -c 'import json, sys; print(json.dumps({sys.argv[1] + "-database-url": sys.argv[2], sys.argv[3]: sys.argv[4]}))' \

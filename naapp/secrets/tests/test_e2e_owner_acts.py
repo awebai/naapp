@@ -55,7 +55,7 @@ from aweb_naapp_testing.compose_lane import (
 from aweb_naapp_testing.lane_registry import found_registered_team
 from customer_acceptance import (
     UPSTREAM,
-    confirm_native_bearer,
+    add_native_bearer,
     create_agent,
     exercise_customer_use,
     start_upstream,
@@ -556,7 +556,7 @@ def test_the_owner_designates_a_human_holder_registered_on_another_machine(lane:
 
     scopes = signs_in_again_after_a_reissue(lane, controller, holder, human, hooks)
     value = start_upstream(lane)
-    secret_id = confirm_native_bearer(
+    secret_id = add_native_bearer(
         lane, controller, holder.container, CONSOLE, scopes[APP_ID],
         installed["installation_id"], CONTACT, value,
     )

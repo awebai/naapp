@@ -451,8 +451,17 @@ class ChangeSets:
             requested_by = owner.principal_did
             policy_ref = change_policy_ref(installation_id, team_id, drafted_by)
         try:
+            # A console drafter confirms on the same page (design s.8.2), so
+            # their own link is not mailed; a draft confirmed in aw mails it.
+            in_place = (
+                drafter["subject"] if drafter["via"] == "console" and not confirm_in_aw else None
+            )
             pending = await self._approvals.mint(
-                request=change, policy_ref=policy_ref, requested_by=requested_by, tx=tx
+                request=change,
+                policy_ref=policy_ref,
+                requested_by=requested_by,
+                in_place=in_place,
+                tx=tx,
             )
         except ApprovalRefused as refused:
             raise ChangeRefused(str(refused), code="no_owner_to_confirm") from None

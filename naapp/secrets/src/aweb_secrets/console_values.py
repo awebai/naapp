@@ -154,7 +154,7 @@ class ConsoleValues:
             change_id, pending = await changes._record_draft(
                 tx, current, admitted, items=items, sealed=[context], reason=reason
             )
-        await changes.deliver_to_others(pending, current)
+        await changes.approvals.deliver(pending)
         # The draft's id leads the drafting owner to its review page.
         return {
             "change_id": change_id,

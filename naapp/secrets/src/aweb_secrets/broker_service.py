@@ -35,6 +35,7 @@ from aweb_naapp.egress import (
     EgressRefused,
     InternalDestinations,
 )
+from aweb_naapp.email import MailNotConfigured
 from aweb_naapp.hooks.commitment import CommitmentContext
 from aweb_naapp.hooks.producer import HookProducerFactory, RegistrationView
 from aweb_naapp.hooks.strictjson import Refused as HookRefused
@@ -821,6 +822,10 @@ class BrokerRequests:
                     await fence.check_authority(
                         attempt, await self._machine(view).get(attempt, dispatch_id)
                     )
+            except MailNotConfigured as exc:
+                # The use waits for an approver's mailed link. The attempt's
+                # savepoint has unwound: no context, audit or dispatch remains.
+                refused = AdmissionRefused(exc.code)
             except (AdmissionRefused, UseApprovalRefused, HookRefused, UseAuditUnavailable) as exc:
                 refused = (
                     exc

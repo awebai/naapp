@@ -15,6 +15,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any
 
+from aweb_naapp.email import MailNotConfigured
 from aweb_naapp.roles import principal_key
 from aweb_naapp.runtime.approvals import (
     ActionPolicy,
@@ -394,6 +395,9 @@ async def request_run_approvals(
                     if exc.reason in codes:
                         raise RunPlanRefused(codes[exc.reason]) from None
                     raise
+                except MailNotConfigured as exc:
+                    # The run waits for a mailed link: refused like any plan.
+                    raise RunPlanRefused(exc.code) from None
                 if any(c.scope not in eligible for c in item.approval.candidates):
                     raise RunPlanRefused("no_eligible_approver")
                 pending.append(

@@ -11,7 +11,7 @@ import pytest
 from tests.test_change_sets import SECRET, designate_approver
 from tests.test_console_own_draft import _draft, _state
 from tests.test_owner_delivery import PATH, delivery, effects
-from tests.test_production_bootstrap import enrolled_owner
+from tests.test_production_bootstrap import enrolled_owner, submitted_request
 from tests.test_production_bootstrap import root as root
 
 NO_MAIL = {
@@ -108,4 +108,19 @@ async def test_designating_an_approver_is_refused_by_name_without_mail(root):
     assert confirmed.status_code == 409, confirmed.text
     assert confirmed.json()["detail"] == "mail_not_configured"
     assert await _state(root) != "applied"
+    assert smtp.received == []
+
+
+@without_mail
+@pytest.mark.parametrize("kind", ["use", "run"])
+async def test_a_request_that_waits_for_a_mailed_approval_is_refused_by_name(root, kind):
+    service, _, _, _, _, smtp, *_ = root
+    db = service.runtime.db()
+
+    reply, _ = await submitted_request(root, kind)
+
+    assert reply.status_code == 403, reply.text
+    assert reply.json()["state"] == "refused"
+    assert reply.json()["code"] == "mail_not_configured"
+    assert await db.fetch_value("SELECT count(*) FROM approvals") == 0
     assert smtp.received == []

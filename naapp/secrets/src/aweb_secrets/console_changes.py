@@ -19,7 +19,6 @@ import logging
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
-from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, Protocol
 
@@ -224,29 +223,13 @@ class ConsoleChanges:
                 tx, current, admitted, items=body["changes"], sealed=sealed, reason=body["reason"],
                 require_unused_broker_secret=require_unused_broker_secret,
             )
-        await self.deliver_to_others(pending, current)
+        # Its mint left out the console drafter's own link (in_place).
+        await self.approvals.deliver(pending)
         return {
             "change_id": change_id,
             "approval_id": pending.approval.approval_id,
             "state": "pending",
         }
-
-    async def deliver_to_others(self, pending: PendingApproval, current: ConsoleSession) -> None:
-        """Mail each candidate's link except the drafter's own when they drafted
-        in the console: they confirm it there, in place (design s.8.2). A draft
-        sent through ``aw`` (a key-bound handoff session) has no page open, so its
-        link still goes by mail, as do other owners' links on a four-eyes draft."""
-        if isinstance(current, KeyBoundConsoleSession):
-            await self.approvals.deliver(pending)
-            return
-        await self.approvals.deliver(
-            replace(
-                pending,
-                deliveries=tuple(
-                    d for d in pending.deliveries if d.approver.subject != current.subject
-                ),
-            )
-        )
 
     async def _record_draft(
         self,

@@ -408,49 +408,62 @@ class NaappRuntime:
             migrations_path=self.migrations_path,
             stores=self.stores,
         )
+        # connect closes its own pool when a later step of it fails; from here
+        # on, whatever fails or is cancelled, at start, while serving or at
+        # shutdown, the pool is closed on the way out.
         await database.connect()
-        self._database = database
-        await self._require_queued_app_events_can_drain(database)
-        stop = asyncio.Event()
-        client = httpx.AsyncClient(timeout=self.settings.app_emit_timeout_seconds)
-        app_events_drain = (
-            asyncio.create_task(
-                run_drain(
-                    database.db, stop=stop, **self._app_events.drain_options(client, database.db)
-                )
-            )
-            if self._app_events.key is not None
-            else None
-        )
-        hooks_drain = (
-            asyncio.create_task(run_drain(database.db, stop=stop, **self._hooks.drain_options()))
-            if self._hooks.key is not None
-            else None
-        )
-        registry_client: RegistryClient | None = None
         try:
-            registry_client = self._new_registry_client()
-            self._registry_client = registry_client
-            if self._member_standing is not None:
-                self._member_standing.start(registry_client)
-            yield
-        finally:
+            self._database = database
+            await self._require_queued_app_events_can_drain(database)
+            stop = asyncio.Event()
+            client = httpx.AsyncClient(timeout=self.settings.app_emit_timeout_seconds)
+            drains: list[asyncio.Task[None]] = []
+            registry_client: RegistryClient | None = None
             try:
+                if self._app_events.key is not None:
+                    drains.append(
+                        asyncio.create_task(
+                            run_drain(
+                                database.db,
+                                stop=stop,
+                                **self._app_events.drain_options(client, database.db),
+                            )
+                        )
+                    )
+                if self._hooks.key is not None:
+                    drains.append(
+                        asyncio.create_task(
+                            run_drain(database.db, stop=stop, **self._hooks.drain_options())
+                        )
+                    )
+                registry_client = self._new_registry_client()
+                self._registry_client = registry_client
                 if self._member_standing is not None:
-                    await self._member_standing.aclose()
-                stop.set()
-                drains = [task for task in (app_events_drain, hooks_drain) if task is not None]
-                if drains:
-                    await asyncio.gather(*drains)
-                await client.aclose()
-                self._installation_fence = None
-                self._built_on_raw = False
-                self._database = None
-                await database.disconnect()
+                    self._member_standing.start(registry_client)
+                yield
             finally:
-                self._registry_client = None
-                if registry_client is not None:
-                    await registry_client.aclose()
+                try:
+                    if self._member_standing is not None:
+                        await self._member_standing.aclose()
+                    stop.set()
+                    if drains:
+                        await asyncio.gather(*drains)
+                finally:
+                    # A drain still running here was not waited for to its
+                    # end: it stops before its pool closes.
+                    for drain in drains:
+                        drain.cancel()
+                    try:
+                        await client.aclose()
+                    finally:
+                        self._registry_client = None
+                        if registry_client is not None:
+                            await registry_client.aclose()
+        finally:
+            self._installation_fence = None
+            self._built_on_raw = False
+            self._database = None
+            await database.disconnect()
 
     async def _require_queued_app_events_can_drain(self, database: NaappDatabase) -> None:
         """Refuse to start while queued app events could not drain: an app
@@ -476,8 +489,6 @@ class NaappRuntime:
                     f"drained: keep {prefix}APP_EVENTS_ORIGIN set until they have"
                 )
         if refusal is not None:
-            self._database = None
-            await database.disconnect()
             raise RuntimeError(refusal)
 
     def _new_registry_client(self) -> RegistryClient:

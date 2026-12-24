@@ -139,3 +139,16 @@ async def test_a_read_only_transaction_works_and_still_refuses_a_leftover(test_d
     with pytest.raises(Exception, match="outlived"):
         async with db.transaction() as tx:
             await tx.execute("SET TRANSACTION READ ONLY")
+
+
+async def test_an_act_that_defers_and_then_fails_leaves_nothing_tracked(test_db_factory):
+    """naapp-review on #177: the ledger forgets a refused act's connection,
+    however the body ends."""
+    _, restore, _ = await _ledger(test_db_factory)
+    db = RestoringManager(restore)
+    for _ in range(3):
+        with pytest.raises(Failed):
+            async with db.transaction() as tx:
+                await restore.defer(tx, "noted", {"id": 1}, {})
+                raise Failed
+    assert restore._deferred == set() and restore._open == set()

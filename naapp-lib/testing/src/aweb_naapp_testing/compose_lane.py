@@ -322,7 +322,12 @@ class ComposeLane:
         self.up("postgres", "redis", "awid", "aweb", "front")
 
     def machine(
-        self, name: str, *, aw_binary: Path | None = None, isolated: bool = False
+        self,
+        name: str,
+        *,
+        aw_binary: Path | None = None,
+        aweb_binary: Path | None = None,
+        isolated: bool = False,
     ) -> str:
         """Start a CLI container, with just its own writable home and CA when isolated."""
         container = f"{self.project}-{name}"
@@ -336,9 +341,14 @@ class ComposeLane:
                 f"root:x:0:0:root:/root:/bin/sh\nlane:x:{uid}:{gid}:lane:/runtime:/bin/sh\n",
             )
             _file(accounts / "group", f"root:x:0:\nlane:x:{gid}:\n")
-        binary = (
-            ["-v", f"{aw_binary.resolve(strict=True)}:/usr/local/bin/aw:ro"] if aw_binary else []
-        )
+        binary = [
+            *(["-v", f"{aw_binary.resolve(strict=True)}:/usr/local/bin/aw:ro"] if aw_binary else []),
+            *(
+                ["-v", f"{aweb_binary.resolve(strict=True)}:/usr/local/bin/aweb:ro"]
+                if aweb_binary
+                else []
+            ),
+        ]
         mounts = (
             [
                 "-v", f"{self.runtime / name}:{machine_dir(name)}",

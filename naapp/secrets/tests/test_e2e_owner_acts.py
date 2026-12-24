@@ -29,6 +29,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import shutil
 import stat
 import subprocess
@@ -48,6 +49,7 @@ from aweb_naapp_testing.compose_lane import (
     ComposeLane,
     await_awid_txt,
     identity_folder,
+    machine_dir,
 )
 from aweb_naapp_testing.compose_lane import (
     docker as _docker,
@@ -630,3 +632,58 @@ def signs_in_again_after_a_reissue(
         ) == "t"
         assert answer["status"] == 200 and renewed, (app_id, answer, renewed)
     return scopes
+
+
+def aweb_answer(machine: str, cwd: str, *args: str) -> dict:
+    """``aweb --json`` on ``machine`` in ``cwd``, which must succeed; its one JSON answer.
+    Nothing reads its input, so a prompt finds no terminal."""
+    result = _docker("exec", "-w", cwd, machine, "aweb", "--json", *args, timeout=300)
+    assert result.returncode == 0, (args, result.stdout, result.stderr)
+    return json.loads(result.stdout)
+
+
+def test_a_founder_creates_an_own_domain_organisation_with_aweb(lane: ComposeLane) -> None:
+    """The first step on the new stack: with the released aweb, a founder
+    creates the organisation of their own domain on the lane's registry, built
+    from the commit that release was built from."""
+    released = os.environ.get("NAAPP_AWEB_BINARY")
+    assert released, "set NAAPP_AWEB_BINARY to the pinned Linux aweb release"
+    founder = lane.machine("founder", aweb_binary=Path(released))
+    pinned = {
+        flag: subprocess.check_output([str(REPO / "scripts/install-aweb.sh"), flag], text=True).strip()
+        for flag in ("--version", "--commit")
+    }
+    version = lane.checked(_docker("exec", founder, "aweb", "version"), "inspect released aweb")
+    assert version.splitlines()[0] == f"aweb {pinned['--version']}", version
+    assert pinned["--commit"] in version, version
+
+    cwd = f"{machine_dir('founder')}/org"
+    (lane.runtime / "founder" / "org").mkdir(mode=0o700)
+    home = f"{machine_dir('founder')}/founder-home"
+    prepared = aweb_answer(
+        founder, cwd, "org", "prepare", "--root-domain", DOMAIN, "--registry", REGISTRY, "--home", home,
+    )
+    assert (prepared["status"], prepared["code"]) == ("pending", "dns_pending"), prepared
+    assert prepared["dns"]["name"] == f"_awid.{DOMAIN}", prepared
+
+    # The founder adds the record prepare showed: the lane's DNS serves it.
+    controller = re.fullmatch(
+        rf"awid=v1; controller=(did:key:\S+); registry={re.escape(REGISTRY)};", prepared["dns"]["value"],
+    )
+    assert controller, prepared["dns"]
+    lane.publish_awid_txt(DOMAIN, controller[1], registry=REGISTRY)
+    await_awid_txt(founder, DOMAIN, controller[1])
+
+    finish = shlex.split(prepared["finish_command"])
+    assert finish[:4] == ["aweb", "org", "create", "--root-domain"] and finish[5] == "NAME", finish
+    finish[5] = "founders"
+    created = aweb_answer(founder, cwd, *finish[1:])
+    assert (created["status"], created["code"]) == ("created", "organisation_ready"), created
+    for field in ("founder_id", "admin_team_id", "registry_url", "dns", "admin_certificate"):
+        assert created[field] == prepared[field], field
+
+    namespace = lane.http(founder, "GET", f"{REGISTRY}/v1/namespaces/{DOMAIN}")
+    assert namespace.status_code == 200, namespace.text
+    assert namespace.json()["controller_did"] == controller[1], namespace.json()
+    definition = (lane.runtime / "founder" / "org" / "aweb-org.yaml").read_text()
+    assert f"organization: {DOMAIN}\n" in definition, definition

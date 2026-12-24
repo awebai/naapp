@@ -13,7 +13,8 @@ TEST_EGRESS_RUNNER ?= python3 $(abspath scripts/test-egress/native.py) --
 # it; synced before a suite goes offline.
 PRODUCTION_AWID_PROJECT := scripts/test-egress/production-awid
 
-# The aw release the e2e journeys run, installed by scripts/install-aw.sh.
+# The aw release the e2e journeys run, installed by scripts/install-aw.sh, and
+# the aweb release the journeys on the new stack run, by scripts/install-aweb.sh.
 AW_DIR ?= $(abspath .tools/bin)
 
 SCRIPT_TESTS := test_affected_packages test_check_migrations test_ci_result test_ci_workflow test_release_files \
@@ -21,7 +22,7 @@ SCRIPT_TESTS := test_affected_packages test_check_migrations test_ci_result test
 	test_secrets_shards test_shipping test_generate_owner_act_delivery_vector test_naapp_image_users \
 	test_naapp_packaged_identity test_naapp_packaged_images
 
-.PHONY: affected sync lint lint-scripts check-migrations test test-scripts production-awid-sync browsers renderer-deps test-renderer image-smoke-folio image-smoke-library image-smoke-tasks image-smoke-secrets image-smoke-logs check-library-dev aw \
+.PHONY: affected sync lint lint-scripts check-migrations test test-scripts production-awid-sync browsers renderer-deps test-renderer image-smoke-folio image-smoke-library image-smoke-tasks image-smoke-secrets image-smoke-logs check-library-dev aw aweb \
 	check-library-aatk check-secrets-shards secrets-aw-tools e2e-folio e2e-library e2e-secrets e2e-tasks rehearse-secrets-graph release-checks \
 	release-candidate release-publish
 
@@ -135,6 +136,9 @@ check-library-dev:
 aw:
 	scripts/install-aw.sh $(AW_DIR)
 
+aweb:
+	scripts/install-aweb.sh $(AW_DIR)
+
 rehearse-secrets-graph:
 	NAAPP_AW_BINARY="$${NAAPP_AW_BINARY:-$(AW_DIR)/aw}" $(MAKE) -C naapp/secrets graph-rehearsal
 
@@ -151,7 +155,8 @@ e2e-library:
 	NAAPP_AW_BINARY="$${NAAPP_AW_BINARY:-$(AW_DIR)/aw}" $(MAKE) -C naapp/library e2e
 
 e2e-secrets:
-	NAAPP_AW_BINARY="$${NAAPP_AW_BINARY:-$(AW_DIR)/aw}" $(MAKE) -C naapp/secrets e2e
+	NAAPP_AW_BINARY="$${NAAPP_AW_BINARY:-$(AW_DIR)/aw}" NAAPP_AWEB_BINARY="$${NAAPP_AWEB_BINARY:-$(AW_DIR)/aweb}" \
+		$(MAKE) -C naapp/secrets e2e
 
 e2e-tasks:
 	NAAPP_AW_BINARY="$${NAAPP_AW_BINARY:-$(AW_DIR)/aw}" $(MAKE) -C naapp/tasks e2e

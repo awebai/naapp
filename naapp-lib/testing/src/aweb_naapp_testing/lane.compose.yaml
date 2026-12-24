@@ -30,9 +30,9 @@ services:
       retries: 30
 
   awid:
-    # The commit tagged awid-service-v0.5.44. The lane's registry
-    # builds from that immutable source with its own release Dockerfile.
-    build: {context: "https://github.com/awebai/aweb.git#d2b509ced278ac143b90ab3f747062a3c9fca0ce", dockerfile: awid/Dockerfile.release}
+    # The registry, server and client release the lane runs come from one
+    # commit: the one aweb 0.1.8 was built from (scripts/install-aweb.sh).
+    build: {context: "https://github.com/awebai/aweb.git#f7c280800dbb979e57ea29625ab7a2c1ca84ee04", dockerfile: awid/Dockerfile.release}
     dns: ["${NAAPP_E2E_DNS_IP:-127.0.0.11}"]
     environment:
       AWID_DATABASE_URL: "${NAAPP_E2E_DATABASE_URL:?}"
@@ -63,7 +63,7 @@ services:
       redis: {condition: service_healthy}
 
   aweb:
-    image: ghcr.io/awebai/aweb-server:1.27.53@sha256:7a1f71f20da99a79ab20d009a40b410d3966a317482e308e47e90894a9b168ab
+    build: {context: "https://github.com/awebai/aweb.git#f7c280800dbb979e57ea29625ab7a2c1ca84ee04", dockerfile: server/Dockerfile}
     dns: ["${NAAPP_E2E_DNS_IP:-127.0.0.11}"]
     environment:
       AWEB_DATABASE_URL: "${NAAPP_E2E_DATABASE_URL:?}"

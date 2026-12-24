@@ -337,8 +337,11 @@ def _form(installation_id: str, team_id: str, agents: list[SeenAgent]) -> str:
         + '</fieldset><fieldset class="card"><legend>Who may use it</legend>'
         + _radio("who", "team", "The whole team", checked=True)
         + f"<p>Any agent of {escape(team_id)} with a current certificate, "
-        "including agents started for a single task.</p>"
+        "including agents started for a single task. It can be used from every machine "
+        "any member runs agents on.</p>"
         + _radio("who", "agents", "Named permanent agents")
+        + "<p>A named agent’s credential can be used from wherever that agent’s key is, "
+        "and by anything with access to that key.</p>"
         + "<p>Picked from the agents this installation has seen:</p>"
         + seen
         + '<p><label for="grant-agent_entered">Or enter permanent agent ids (did:aw), '

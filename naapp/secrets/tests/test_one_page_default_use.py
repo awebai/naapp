@@ -86,5 +86,17 @@ async def test_a_team_agent_uses_a_default_credential_without_waiting_for_approv
     # The address floor's refusal: the broker dispatched, the guard decided.
     assert refused and set(refused) == {"destination_address_denied"}
     assert body["value"]["value"] not in reply.text
-    events = (await envelopes(db, member.team_id))[before:]
-    assert events, "the use left no audit event"
+    # The use's own audit trail, joined by its request ref: admitted,
+    # dispatched, then not sent, as a failure. Every unsent request is recorded
+    # alike, so the refusal code is pinned by the guard above, not here.
+    ref = reply.json()["request_ref"]
+    events = [
+        (event["hook"], event["payload"]["action"], event["result_status"])
+        for event in (await envelopes(db, member.team_id))[before:]
+        if event["payload"].get("use_ref") == ref
+    ]
+    assert events == [
+        ("post-secret-use-hook", "admitted", "success"),
+        ("post-secret-use-hook", "dispatching", "success"),
+        ("post-secret-use-hook", "not_sent", "failed"),
+    ]

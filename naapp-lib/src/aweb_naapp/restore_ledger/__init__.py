@@ -95,7 +95,8 @@ class RestoreLedger:
         self.content, self.ledger, self.name = content, ledger, name
         self._lock_name = f"aweb_naapp.restore_ledger:{name}"
         self._reducers: dict[str, tuple[Reducer, Reducer]] = {}
-        self._pending: dict[int, list[tuple[str, dict[str, Any], dict[str, Any], datetime | None]]] = {}
+        # The connection of each open ledger transaction's body, by identity.
+        self._open: set[Any] = set()
 
     def reducer(self, kind: str, reduce: Reducer, *, unconfirmed: Reducer) -> None:
         """Register ``kind``'s reducers. ``reduce`` applies a confirmed entry.
@@ -121,38 +122,56 @@ class RestoreLedger:
     @asynccontextmanager
     async def transaction(self) -> AsyncIterator[TransactionManager]:
         """A top-level content transaction whose deferred reductions reach the
-        ledger only if its body completes.
+        ledger only if the act that deferred them survives.
 
         It always opens its own transaction on the content database: no caller
         can hand it one, so a savepoint, whose release is not a commit, can
-        never be confirmed. A flow's outermost opener uses it; code below
-        that receives its transaction and defers on it. After the
-        body's last step, before the commit, every reduction :meth:`defer`
-        collected is recorded to the ledger in one ledger transaction, all or
-        none, and marked seen in this transaction. A body that raises records
-        nothing, so a refused act leaves no reduction for a restart to apply.
-        If the content commit fails after the ledger commit, its entries stay
-        pending and, with no marker, are settled unconfirmed: the next start
-        applies each kind's unconfirmed reducer, never the reducer."""
+        never be confirmed. Code below the opener receives the transaction,
+        or a savepoint of it, and defers there (:meth:`defer`). A deferral is
+        staged in the content database in that transaction or savepoint, so
+        one rolled back takes its deferral with it. After the body's last
+        step, before the commit, every staged reduction is recorded to the
+        ledger in one ledger transaction, all or none, in the order of the
+        acts, deleted from the staging table and marked seen in this
+        transaction. A body that raises records nothing. If the content commit
+        fails after the ledger commit, its entries stay pending and, with no
+        marker, are settled unconfirmed: the next start applies each kind's
+        unconfirmed reducer, never the reducer."""
         recorded: list[int] = []
         committing = False
         try:
             async with self.content.transaction() as tx:
-                pending: list[tuple[str, dict[str, Any], dict[str, Any], datetime | None]] = []
-                self._pending[id(tx)] = pending
+                connection = tx.connection
+                self._open.add(connection)
                 try:
                     yield tx
-                    if pending:
-                        # Held until this transaction ends: reapply settles
-                        # pending entries only when no writer is in flight.
-                        await tx.execute(
-                            "SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))",
-                            self._lock_name,
-                        )
-                        recorded = await self._record_all(pending)
-                        await self._applied(tx, recorded)
                 finally:
-                    del self._pending[id(tx)]
+                    # Nothing defers once the body has returned or raised.
+                    self._open.discard(connection)
+                staged = await tx.fetch_all(
+                    "DELETE FROM {{tables.restore_deferred}}"
+                    " WHERE txid = pg_current_xact_id_if_assigned()"
+                    " RETURNING ord, kind, key, record, recoverable_until"
+                )
+                if await tx.fetch_value("SELECT EXISTS (SELECT 1 FROM {{tables.restore_deferred}})"):
+                    raise RestoreRefused(
+                        f"staged reductions of the {self.name} outlived their transaction"
+                    )
+                if staged:
+                    # Held until this transaction ends: reapply settles
+                    # pending entries only when no writer is in flight.
+                    await tx.execute(
+                        "SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))",
+                        self._lock_name,
+                    )
+                    recorded = await self._record_all(
+                        [
+                            (row["kind"], dict(_json(row["key"])), dict(_json(row["record"])),
+                             row["recoverable_until"])
+                            for row in sorted(staged, key=lambda row: row["ord"])
+                        ]
+                    )
+                    await self._applied(tx, recorded)
                 committing = True
         except BaseException:
             # Abandon only what this transaction failed before its commit. A
@@ -164,7 +183,7 @@ class RestoreLedger:
         if recorded:
             await self._settle(recorded, "confirmed")
 
-    def defer(
+    async def defer(
         self,
         tx: TransactionManager,
         kind: str,
@@ -173,15 +192,25 @@ class RestoreLedger:
         *,
         recoverable_until: datetime | None = None,
     ) -> None:
-        """Collect a reduction made in ``tx``, which must be the transaction
-        :meth:`transaction` opened, not a savepoint inside it: a savepoint can
-        roll back while the transaction goes on."""
-        pending = self._pending.get(id(tx))
-        if pending is None:
+        """Stage a reduction made in ``tx``: the body of an open
+        :meth:`transaction`, or a savepoint of it, through any manager's view
+        of its connection. The staged row is written in this ledger's content
+        schema, whatever schema ``tx`` renders."""
+        connection = tx.connection
+        if connection not in self._open or not connection.is_in_transaction():
             raise RuntimeError(
                 f"a reduction on the {self.name} is deferred only in RestoreLedger.transaction()"
             )
-        pending.append((kind, dict(key), dict(record), recoverable_until))
+        await connection.execute(
+            self.content.prepare_query(
+                "INSERT INTO {{tables.restore_deferred}} (kind, key, record, recoverable_until)"
+                " VALUES ($1, $2::jsonb, $3::jsonb, $4)"
+            ),
+            kind,
+            json.dumps(dict(key), sort_keys=True),
+            json.dumps(dict(record), sort_keys=True),
+            recoverable_until,
+        )
 
     async def record(
         self,
@@ -286,6 +315,11 @@ class RestoreLedger:
         return len(pruned)
 
     async def reapply(self) -> None:
+        if await self.content.fetch_value("SELECT EXISTS (SELECT 1 FROM {{tables.restore_deferred}})"):
+            raise RestoreRefused(
+                f"the content database holds staged reductions of the {self.name}:"
+                " it is not a backup of a committed state"
+            )
         seen = await self.content.fetch_value("SELECT seq FROM {{tables.restore_high_water}}")
         pruned = await self.ledger.fetch_value("SELECT through FROM {{tables.restore_pruned}}")
         latest = await self.ledger.fetch_value(

@@ -19,6 +19,7 @@ from aweb_secrets.custody import (
     encode_value,
 )
 from aweb_secrets.tokens import ProcessTokenCache
+from aweb_secrets.tombstones import Tombstones
 from tests.test_change_sets import Inbox
 from tests.test_handoff_sessions import journey as journey
 from tests.test_handoff_sessions import world as world
@@ -83,6 +84,7 @@ async def containment_service(journey, tmp_path, *, prepared=True):
         tokens=ProcessTokenCache(),
         governance=partial(w.credential_audit._producer().enqueue, hook="post-governance-hook"),
         credential_audit=w.credential_audit,
+        tombstones=Tombstones.recording_nothing(),
         prepare_key_bound=journey.factory.prepare if prepared else None,
     )
 

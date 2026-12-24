@@ -226,6 +226,7 @@ async def published_authority(world: World):
             credential_audit=world.credential_audit,
             draft_limit=DraftLimit(count=2, window=timedelta(hours=1)),
             internal_destinations=InternalDestinations.DISABLED,
+            tombstones=world.tombstones,
             integrity_key=key,
         ),
     )
@@ -283,6 +284,7 @@ async def test_narrowing_withdraws_previously_published_authority(published_auth
                 tx,
                 world.approvals,
                 world.custody,
+                world.tombstones,
                 installation_id=INSTALLATION_ID,
                 team_id=TEAM,
                 grant_id=grant["grant_id"],
@@ -368,6 +370,7 @@ async def test_an_internal_destination_drafted_while_allowed_is_refused_once_dis
             containment=world.containment,
             draft_limit=DraftLimit(count=2, window=timedelta(hours=1)),
             internal_destinations=InternalDestinations.ALLOWED,
+            tombstones=world.tombstones,
         ),
     )
     first = await sealed_value(world)

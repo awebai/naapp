@@ -113,6 +113,7 @@ from aweb_secrets.runner_results import (
     refusal_before_start,
 )
 from aweb_secrets.runner_types import RunnerReply, RunnerSubmission
+from aweb_secrets.tombstones import Tombstones
 from aweb_secrets.use_audit import UseApprovalAudit, UseAuditUnavailable
 from aweb_secrets.use_context import UseCommitter
 
@@ -282,12 +283,14 @@ class RunDispatch:
         membership: Callable[..., Awaitable[object]],
         derived_max_ttl_s: int,
         internal_destinations: InternalDestinations,
+        tombstones: Tombstones,
         reconciler: BackendReconciler | None = None,
         after_reconcile: Callable[[str, str, tuple[str, ...]], Awaitable[None]] | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         if (reconciler is None) != (after_reconcile is None):
             raise ValueError("backend reconciliation requires postcommit cache cleanup")
+        self._tombstones = tombstones
         if (
             not isinstance(response_key, ResponseKey)
             or not isinstance(service_key, SigningKey)
@@ -409,7 +412,7 @@ class RunDispatch:
         view = await self._registration_view(auth.grant.team_id)
         try:
             with self._use_audit.prepared_view(view):
-                async with self._db.transaction() as tx:
+                async with self._tombstones.transaction(self._db) as tx:
                     scope = await self._fence.admit(tx, auth.grant)
                     row = await tx.fetch_one(
                         "SELECT dispatch_id FROM {{tables.run_contexts}} WHERE installation_id=$1"
@@ -547,7 +550,7 @@ class RunDispatch:
         pending: tuple[PendingRunApproval, ...] = ()
         async with self._db.transaction() as discovery:
             candidate = await jobs.current_job(discovery, auth.grant.installation_id, job)
-        async with self._db.transaction() as tx:
+        async with self._tombstones.transaction(self._db) as tx:
             scope = await self._fence.admit(tx, auth.grant)
             who = principal_key(auth.principal)
             previous = await tx.fetch_one(
@@ -802,6 +805,9 @@ class RunDispatch:
             await self._approvals.revoke_many(
                 [a.approval_id for a in approvals], revoked_by="secrets", reason=code, tx=tx
             )
+        await self._tombstones.dispatch_closed(
+            tx, original.dispatch_id, _CLOSING[code], from_state=State.AWAITING_APPROVAL
+        )
         await self._machine(original).close(tx, original.dispatch_id, _CLOSING[code])
 
     async def _close_unclaimed(
@@ -820,6 +826,9 @@ class RunDispatch:
             return False
         await self._approvals.revoke_many(
             [a.approval_id for a in approvals], revoked_by="secrets", reason=reason, tx=tx
+        )
+        await self._tombstones.dispatch_closed(
+            tx, original.dispatch_id, State.CANCELLED, from_state=State.ADMITTED
         )
         await self._machine(original, cancellation_reason=reason).close(
             tx, original.dispatch_id, State.CANCELLED
@@ -1805,6 +1814,9 @@ class RunDispatch:
                     reason="runner_deregistered",
                     tx=tx,
                 )
+                await self._tombstones.dispatch_closed(
+                    tx, original.dispatch_id, State.CANCELLED, from_state=current["state"]
+                )
                 await self._machine(original, cancellation_reason="runner_deregistered").close(
                     tx, original.dispatch_id, State.CANCELLED
                 )
@@ -1847,7 +1859,7 @@ class RunDispatch:
         )
         for row in unclaimed:
             try:
-                async with self._db.transaction() as tx:
+                async with self._tombstones.transaction(self._db) as tx:
                     original = await original_run(tx, row["dispatch_id"])
                     if original is None:
                         raise UseAuditUnavailable()

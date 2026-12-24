@@ -168,6 +168,7 @@ async def setup(
         sweep_margin=sweep_margin,
         derived_max_ttl_s=3600,
         internal_destinations=InternalDestinations.ALLOWED,
+        tombstones=uses.world.tombstones,
         approvals=uses.approvals,
         approval_authority=lambda principal, admission: UseDispatchAuthority(
             principal=principal, admission=admission, passkeys=uses.world.passkeys

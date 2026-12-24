@@ -23,7 +23,7 @@ async def main(content_dsn: str, ledger_dsn: str, schema: str, row_id: int, kind
         await tx.execute(
             "SELECT set_config('application_name', 'restore-crash-actor', true)"
         )
-        restore.defer(tx, kind, {"id": row_id}, {})
+        await restore.defer(tx, kind, {"id": row_id}, {})
         await tx.execute("DELETE FROM {{tables.rows}} WHERE id = $1", row_id)
     await asyncio.sleep(3600)
 

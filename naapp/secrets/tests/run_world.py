@@ -272,6 +272,7 @@ async def setup(
         return targets(uses.clock()) if available[0] else None
 
     arguments = dict(
+        tombstones=uses.world.tombstones,
         pins=uses.world.custody.run_pins,
         fence=InstallationFence(db, app_id="secrets", grants=RunInstallations()),
         opener=UseSecretOpener(

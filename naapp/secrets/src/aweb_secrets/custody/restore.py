@@ -48,10 +48,10 @@ class CustodyLedger:
         )
         await self.restore.seen(tx, seq)
 
-    def destroyed(self, tx: TransactionManager, context: SealContext) -> None:
+    async def destroyed(self, tx: TransactionManager, context: SealContext) -> None:
         """Defer to the end of the flow's restore transaction: a destroy in an
         act refused later in the same transaction reaches no ledger."""
-        self.restore.defer(
+        await self.restore.defer(
             tx, DESTROYED, _key(context), {}, recoverable_until=self._horizon()
         )
 

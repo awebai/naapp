@@ -14,9 +14,14 @@ from pgdbm.core import TransactionManager
 
 from aweb_naapp.console import ConsoleRoute, LoginLimiter, _housekeeping, require_json
 from aweb_naapp.console.handoff_authority import PublicScope
-from aweb_naapp.console.handoff_wire import HandoffWireRefused, loopback_redirect
+from aweb_naapp.console.handoff_wire import (
+    HandoffWireRefused,
+    custodial_origin,
+    loopback_redirect,
+)
 from aweb_naapp.runtime.approvals.request import parse_request_json
 from aweb_naapp.runtime.team_auth import Principal
+from aweb_naapp.runtime.team_server import TeamServerDirectory, TeamServerUnavailable
 
 _START_REQUIRED = {
     "v",
@@ -38,8 +43,9 @@ class HandoffStart:
     verifier_sha256: bytes
     scope: PublicScope
     client_hostname: str
-    # "loopback", or "user_code" for a session start that only the holder may
-    # ask for; the router decides it once the signer is known.
+    # "loopback"; "user_code" for a session start that only the holder may
+    # ask for; or "custodial", a credential start returning to its team
+    # server's origin. The router decides the last two once the signer is known.
     return_mode: str = "loopback"
 
 
@@ -98,7 +104,15 @@ def parse_start(body: Any) -> HandoffStart:
             return_mode="user_code",
         )
     # Preserve the distinct fixed redirect refusal, without reflecting its URI.
-    redirect = loopback_redirect(body["redirect_uri"])
+    # Only a credential start may name a custodial return.
+    mode = "loopback"
+    try:
+        redirect = loopback_redirect(body["redirect_uri"])
+    except HandoffWireRefused:
+        if body["purpose"] != "credential":
+            raise
+        custodial_origin(body["redirect_uri"])
+        redirect, mode = body["redirect_uri"], "custodial"
     return HandoffStart(
         body["purpose"],
         key,
@@ -106,7 +120,26 @@ def parse_start(body: Any) -> HandoffStart:
         bytes.fromhex(digest),
         PublicScope(scope["installation_id"], scope["role"], scope["principal"]),
         hostname,
+        return_mode=mode,
     )
+
+
+async def require_team_server_return(
+    team_servers: TeamServerDirectory, signer: Principal, redirect_uri: str
+) -> None:
+    """A custodial return's origin must equal, byte for byte, the origin of the
+    server_url in the team's aweb.team-server/1 record, which the directory
+    reads from the registry and verifies against the team's current key. An
+    absent or unverifiable record refuses the URI; an unreachable registry is
+    unavailable. Nothing is taken from the request but the URI it checks."""
+    try:
+        server = await team_servers.resolve(signer.team_id, signer.certificate_id)
+    except TeamServerUnavailable as exc:
+        if exc.code == "authority_unavailable":
+            raise HTTPException(503, "team_server_record_unavailable") from None
+        raise HTTPException(400, "redirect_uri_refused") from None
+    if custodial_origin(redirect_uri) != server.audience:
+        raise HTTPException(400, "redirect_uri_refused")
 
 
 class HandoffStore:
@@ -159,6 +192,7 @@ def handoff_start_router(
     store: HandoffStore,
     limiter: LoginLimiter,
     principal: Callable[[Request], Awaitable[Principal]],
+    team_servers: TeamServerDirectory,
     session_start: Callable[..., Awaitable[dict[str, str]]] | None = None,
     requester_parent: Callable[[Request, Principal], Awaitable[Any]] | None = None,
     credential_start: Callable[[HandoffStart, Principal, Request], Awaitable[dict[str, str]]]
@@ -210,6 +244,9 @@ def handoff_start_router(
             if evidence is None or evidence.parent != parsed.scope.principal:
                 raise HTTPException(403, "scope_not_signer")
             return await session_start(parsed, signer, request, requester=evidence)
+        if parsed.return_mode == "custodial":
+            # After the signature and signer checks, before a handoff exists.
+            await require_team_server_return(team_servers, signer, parsed.redirect_uri)
         if parsed.purpose == "session":
             if session_start is None:
                 raise HTTPException(403, "role_not_held")

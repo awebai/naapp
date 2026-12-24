@@ -47,6 +47,12 @@ from uuid import UUID
 import httpx
 from awid.dns_verify import DomainVerifier
 from awid.external_authority import TXTOutcomeResolver, canonical_registry_origin
+from awid.identity_observation import (
+    IdentityBinding,
+    IdentityKindObservation,
+    observe_identity_binding,
+    observe_identity_kind,
+)
 from awid.registry import RegistryClient
 from awid.standing_clock import QualifiedClock, TimeInterval
 from awid.team_key_acts import TeamKeyPinStore
@@ -62,6 +68,7 @@ from aweb_naapp.hooks.producer import HookProducer
 from aweb_naapp.hooks.resolver import TeamServerRegistrations
 from aweb_naapp.identity_assets import mount_identity_routes
 from aweb_naapp.manifest import (
+    AGENT,
     CATALOG_PATH,
     LEGACY_MANIFEST_PATH,
     Manifest,
@@ -70,6 +77,7 @@ from aweb_naapp.manifest import (
     check_v2_variant,
     fill_manifest,
     load_manifest,
+    v3_compatible_document,
 )
 from aweb_naapp.outbox import oldest_undelivered_age_seconds, run_drain
 from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER, Reductions, RestoringManager
@@ -123,11 +131,14 @@ from aweb_naapp.runtime.principal_status import (
 from aweb_naapp.runtime.settings import NaappSettings
 from aweb_naapp.runtime.team_auth import (
     AWIDTeamCache,
+    IdentityPrincipal,
     MembershipProof,
     Principal,
+    authenticate_identity_request,
     authenticate_request,
     bounded_body,
     record_observed_principal,
+    refusal,
 )
 from aweb_naapp.runtime.team_grants import AppIdentity, TeamGrantSource
 from aweb_naapp.runtime.team_key_pins import DatabaseTeamKeyPins
@@ -144,6 +155,7 @@ logger = logging.getLogger(__name__)
 # Where a version 2 manifest's bytes are served, as its catalog lists them.
 MANIFEST_V2_PATH = "/manifests/v2.json"
 MANIFEST_V3_PATH = "/manifests/v3.json"
+MANIFEST_V4_PATH = "/manifests/v4.json"
 
 NOINDEX_ROBOTS_HEADER = "noindex, nofollow, noarchive"
 # The outbox check abandons its backlog read after this bound, inside the
@@ -773,6 +785,40 @@ class NaappRuntime:
             max_body_bytes=self.settings.team_auth_max_request_bytes,
         )
 
+    async def identity_kind(
+        self, principal: Principal | IdentityPrincipal, *, identity_client: RegistryClient | None = None
+    ) -> IdentityKindObservation:
+        """Observe the authenticated caller's own kind and its registry evidence.
+
+        A stable ID is freshly bound to the signer before reading kind. The SDK
+        preserves unknown and unavailable outcomes and the age of cached kind
+        evidence. A caller-owned cached client can be supplied. Otherwise use
+        the lifespan's registry client. This observation grants no app role.
+        """
+        registry = identity_client if identity_client is not None else self.registry_client()
+        if principal.did_aw:
+            binding = await observe_identity_binding(
+                registry, did_key=principal.did_key, did_aw=principal.did_aw
+            )
+        else:
+            binding = IdentityBinding(did_key=principal.did_key)
+        return await observe_identity_kind(registry, binding)
+
+    async def identity_principal(self, request: Request) -> IdentityPrincipal:
+        """FastAPI dependency for a declared identity tool. The handler authorizes its resource."""
+        tool = self.declared_tools.match_request(request)
+        if tool is None or not tool.identity_auth:
+            raise refusal(403, "identity_tool_required", "This operation is not declared as an identity tool")
+        if AGENT not in tool.contexts:
+            raise refusal(403, "tool_context_denied", "This operation does not accept identity requests from clients")
+        return await authenticate_identity_request(
+            request,
+            public_origin=self.settings.public_origin,
+            identity_registry=self.registry_client(),
+            timestamp_skew_seconds=self.settings.timestamp_skew_seconds,
+            max_body_bytes=self.settings.team_auth_max_request_bytes,
+        )
+
     def member_standing(self) -> MemberStanding | None:
         """Member standing past the cutover; None before it."""
         return self._member_standing
@@ -955,8 +1001,7 @@ class NaappRuntime:
             ) from None
 
     def check_authorized_routes(self, app: FastAPI) -> None:
-        """Refuse to start unless every route guarded by :meth:`authorized` is
-        exactly one of its declared tools.
+        """Refuse to start unless each runtime-guarded route matches a declared tool.
 
         The route's method and external path template (``root_path`` plus the
         route's path, placeholders compared by position, not by name) must
@@ -980,7 +1025,8 @@ class NaappRuntime:
                 continue
             if not isinstance(route, APIRoute):
                 continue
-            if self._is_guarded(route.dependant):
+            guards = self._route_guards(route.dependant)
+            if guards:
                 path = self.root_path + route.path_format
                 if route.path != route.path_format:
                     raise RuntimeError(
@@ -1000,9 +1046,12 @@ class NaappRuntime:
                         raise RuntimeError(
                             f"authorized route {method} {path} is not exactly a declared manifest tool"
                         )
-                    if tool.invokes and any(
-                        self._guards[guard] is None for guard in self._route_guards(route.dependant)
+                    identity_guard = self.identity_principal in guards
+                    if tool.identity_auth != identity_guard or (
+                        identity_guard and any(guard in self._guards for guard in guards)
                     ):
+                        raise RuntimeError(f"authorized route {method} {path} has the wrong authentication mode")
+                    if tool.invokes and any(self._guards.get(guard) is None for guard in guards):
                         raise RuntimeError(
                             f"authorized route {method} {path} is the invoke tool {tool.name!r}; "
                             "guard it with an action_kind"
@@ -1019,16 +1068,14 @@ class NaappRuntime:
     def _route_guards(self, dependant: Dependant) -> list[Callable[..., object]]:
         guards = []
         for dependency in dependant.dependencies:
-            if dependency.call in self._guards:
-                guards.append(dependency.call)
+            call = dependency.call
+            if call is not None and (call == self.identity_principal or call in self._guards):
+                guards.append(call)
             guards.extend(self._route_guards(dependency))
         return guards
 
     def _is_guarded(self, dependant: Dependant) -> bool:
-        return any(
-            dependency.call in self._guards or self._is_guarded(dependency)
-            for dependency in dependant.dependencies
-        )
+        return bool(self._route_guards(dependant))
 
 
 def _require_the_granted_installation(
@@ -1069,9 +1116,8 @@ def _published_manifests(
     """The served manifest and the bytes of every version published beside it.
 
     The template is filled with this deployment's app id, origin and key
-    did:keys. Owner acts publish a v3 manifest beside the v2 template; a v3
-    template publishes its v2 variant. The served manifest is the highest
-    version, and each v2 variant is checked against it.
+    did:keys. Owner acts publish a v3 manifest beside a v2 template. V4 also
+    publishes compatible v3 and v2 variants without identity tools.
     """
     _refuse_the_hosted_app_id_elsewhere(settings, template)
     served_bytes = fill_manifest(
@@ -1107,6 +1153,13 @@ def _published_manifests(
         v2["manifest_version"] = 2
         variants[2] = canonical_bytes(v2)
         check_v2_variant(variants[2], served_bytes)
+    elif served.manifest_version == 4:
+        v3 = v3_compatible_document(served)
+        variants[3] = canonical_bytes(v3)
+        v2 = dict(v3, manifest_version=2)
+        v2.pop("owner_acts", None)
+        variants[2] = canonical_bytes(v2)
+        check_v2_variant(variants[2], variants[3])
     return served, variants
 
 
@@ -1198,10 +1251,20 @@ def mount_manifest_routes(app: FastAPI, *, runtime: NaappRuntime) -> None:
                 headers=_NOSNIFF,
             )
 
-        if runtime.manifest.manifest_version == 3:
+        if runtime.manifest.manifest_version >= 3:
 
             @app.get(MANIFEST_V3_PATH)
             async def manifest_v3_route() -> Response:
+                return Response(
+                    content=runtime.manifest_variant_bytes(3),
+                    media_type="application/json",
+                    headers=_NOSNIFF,
+                )
+
+        if runtime.manifest.manifest_version == 4:
+
+            @app.get(MANIFEST_V4_PATH)
+            async def manifest_v4_route() -> Response:
                 return await _manifest_response()
 
     @app.get("/aweb-app.json")

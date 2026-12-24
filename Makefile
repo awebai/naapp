@@ -21,7 +21,7 @@ SCRIPT_TESTS := test_affected_packages test_check_migrations test_ci_result test
 	test_secrets_shards test_shipping test_generate_owner_act_delivery_vector test_naapp_image_users \
 	test_naapp_packaged_identity test_naapp_packaged_images
 
-.PHONY: affected sync lint lint-scripts check-migrations test test-scripts production-awid-sync browsers renderer-deps test-renderer image-smoke-folio image-smoke-library image-smoke-tasks check-library-dev aw \
+.PHONY: affected sync lint lint-scripts check-migrations test test-scripts production-awid-sync browsers renderer-deps test-renderer image-smoke-folio image-smoke-library image-smoke-tasks image-smoke-secrets check-library-dev aw \
 	check-library-aatk check-secrets-shards secrets-aw-tools e2e-folio e2e-library e2e-secrets e2e-tasks rehearse-secrets-graph release-checks \
 	release-candidate release-publish
 
@@ -117,6 +117,11 @@ image-smoke-library:
 image-smoke-tasks:
 	bash scripts/image-smoke.sh tasks
 
+# Secrets' service image, built as the release builds it, starts on Render's
+# PORT, is ready on its agent host and answers /live on any host.
+image-smoke-secrets:
+	bash scripts/image-smoke.sh secrets
+
 # Library's developer targets work from a naapp clone: compile, then the dev
 # server started by make run answers /live.
 check-library-dev:
@@ -181,6 +186,7 @@ release-checks:
 	IMAGE_SMOKE_SHA="$(SHA)" IMAGE_SMOKE_DATABASE_URL="$(DATABASE_URL)" $(MAKE) image-smoke-folio
 	IMAGE_SMOKE_SHA="$(SHA)" IMAGE_SMOKE_DATABASE_URL="$(DATABASE_URL)" $(MAKE) image-smoke-library
 	IMAGE_SMOKE_SHA="$(SHA)" IMAGE_SMOKE_DATABASE_URL="$(DATABASE_URL)" $(MAKE) image-smoke-tasks
+	IMAGE_SMOKE_SHA="$(SHA)" IMAGE_SMOKE_DATABASE_URL="$(DATABASE_URL)" $(MAKE) image-smoke-secrets
 	$(MAKE) e2e-folio
 	$(MAKE) e2e-library
 	$(MAKE) e2e-secrets

@@ -993,7 +993,7 @@ def test_current_incumbent_rejects_candidate_semantics_on_origin_path(
         gate.run_current_incumbent(current_incumbent_args(tmp_path), tmp_path)
 
 
-def test_current_incumbent_make_target_does_not_shell_interpolate_identity() -> None:
+def test_current_incumbent_make_target_does_not_shell_interpolate_identity(isolated_make_env: dict[str, str]) -> None:
     root = Path(__file__).resolve().parents[1]
     completed = subprocess.run(
         [
@@ -1004,6 +1004,7 @@ def test_current_incumbent_make_target_does_not_shell_interpolate_identity() -> 
             "INCUMBENT_DEPLOY_ID=dep-x",
             f"INCUMBENT_COMMIT={'a' * 40}",
         ],
+        env=isolated_make_env,
         cwd=root,
         check=True,
         text=True,

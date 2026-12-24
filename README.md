@@ -23,20 +23,19 @@ records how `aweb-import` was made, and reproduces it from that aweb commit.
 
 ## Dependencies from aweb
 
-- `awid-service` comes by git pin to one aweb commit (its `awid` subdirectory),
-  named in each project's `tool.uv.sources` and resolved in its `uv.lock`; every
-  naapp project pins the same commit. The aweb server (`aweb`, used only by
-  tests) is a published release from PyPI, pinned by each project's `uv.lock`.
+- Each project resolves the same published `awid-service` release from PyPI
+  in its `uv.lock`. The aweb server (`aweb`, used only by tests) also comes
+  from PyPI and is pinned in the applicable locks.
 - Tests that run `aw` use the release that `scripts/install-aw.sh` installs,
   checked against its recorded sha256.
-- The `test_production_awid` tests run that same AWID commit as a separate
-  process, from `scripts/test-egress/production-awid`, which pins it too: move
-  that pin with the projects' pin.
-- The e2e stacks run the published awid and aweb server images, pinned by
-  digest in the shared lane's `lane.compose.yaml` or the app's own Compose file.
-- Two e2e images are still built from aweb's source on GitHub, because aweb
-  publishes no image of them. Each becomes a pinned published image when aweb
-  publishes one:
+- The `test_production_awid` tests run the same PyPI AWID release as a separate
+  process using `scripts/test-egress/production-awid`.
+- The shared Compose lane builds AWID from the immutable commit of that PyPI
+  release, using its release Dockerfile. When changing the locked release,
+  update that source pin and verify the inherited conformance vectors with
+  `python scripts/aweb_vector_pin.py --check`.
+- The lane's aweb server image is pinned by digest. Two additional e2e images
+  are built from aweb source:
   - The shared Compose lane's federation CLI (`aweb_naapp_testing/lane.compose.yaml`,
     service `cli`), at aweb `d8ee9ed31ad275da7cab3a3cade0006e06587f02`;
   - Library's pre-status registry (`naapp/library/docker-compose.e2e.yml`,

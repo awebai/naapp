@@ -52,7 +52,8 @@ async def test_real_confirmation_and_closer_have_one_terminal_outcome(
             drafted = await browser.post(ROOT, json=body, headers=headers)
         assert drafted.status_code == 201
         change_id = drafted.json()["change_id"]
-        path = await c.approve(browser, headers, drafted.json())
+        # The owner's own console draft is confirmed in place: no link is mailed.
+        path = await c.approve(browser, headers, drafted.json(), in_place=closing == "expire")
 
         async def confirm():
             if closing == "cancel":

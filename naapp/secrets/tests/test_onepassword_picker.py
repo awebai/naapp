@@ -33,8 +33,13 @@ OTHER_VAULT = "c" * 26
 OTHER_ITEM = "d" * 26
 
 
+def _now() -> str:
+    # The SDK parses RFC 3339 strings, as 1Password returns them.
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
 def _vault(vault_id, title):
-    now = datetime.now(UTC)
+    now = _now()
     return VaultOverview(
         id=vault_id, title=title, description="", vault_type=VaultType.USERCREATED,
         active_item_count=1, content_version=1, attribute_version=1,
@@ -43,7 +48,7 @@ def _vault(vault_id, title):
 
 
 def _item(item_id, title, vault_id=VAULT):
-    now = datetime.now(UTC)
+    now = _now()
     return ItemOverview(
         id=item_id, title=title, category=ItemCategory.APICREDENTIALS, vault_id=vault_id,
         websites=[], tags=[], created_at=now, updated_at=now, state=ItemState.ACTIVE,

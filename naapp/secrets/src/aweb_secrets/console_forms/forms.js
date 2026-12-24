@@ -241,6 +241,49 @@
   const referenceForm = document.querySelector("#onepassword-reference");
   if (referenceForm) {
     const {read, selected, record} = secretControls(referenceForm);
+    // Pick vault, item and fields by name; only names and IDs are ever returned.
+    const vault = referenceForm.elements.namedItem("vault_id");
+    const item = referenceForm.elements.namedItem("item_id");
+    const fieldSelects = () => referenceForm.querySelectorAll("select[data-field]");
+    const browse = body => api.post(referenceForm.dataset.browse, body);
+    function fill(select, choices, empty) {
+      select.replaceChildren(new Option(empty, ""));
+      for (const choice of choices) select.append(new Option(choice.title, choice.id));
+    }
+    function unreadable() {
+      status.textContent = "Your 1Password could not be read. Check the connected service account, then reload this page.";
+    }
+    function clearFields(text) {
+      for (const select of fieldSelects()) fill(select, [], text);
+    }
+    browse({}).then(found => {
+      fill(vault, found.vaults, found.vaults.length ? "Choose a vault" : "The service account has no vaults");
+    }, unreadable);
+    vault.addEventListener("change", async () => {
+      fill(item, [], vault.value ? "Loading items…" : "Choose a vault first");
+      item.disabled = true;
+      clearFields("Choose an item first");
+      if (!vault.value) return;
+      try {
+        const found = await browse({vault_id: vault.value});
+        fill(item, found.items, found.items.length ? "Choose an item" : "This vault has no items");
+        item.disabled = false;
+      } catch {
+        unreadable();
+      }
+    });
+    item.addEventListener("change", async () => {
+      clearFields(item.value ? "Loading fields…" : "Choose an item first");
+      if (!item.value) return;
+      try {
+        const found = await browse({vault_id: vault.value, item_id: item.value});
+        for (const select of fieldSelects()) {
+          fill(select, found.fields, select.required ? "Choose a field" : "Not used");
+        }
+      } catch {
+        unreadable();
+      }
+    });
     let submitted = false;
     referenceForm.addEventListener("submit", async event => {
       event.preventDefault();

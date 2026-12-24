@@ -1,10 +1,12 @@
 """A public test destination that answers with digests of the credentials it receives.
 
-TEST VALUES ONLY. Never send a real or customer credential here: this service
+TEST VALUES ONLY. Never point a real or customer credential at it. The reply
+gives the caller an unsalted SHA-256 of each value injected, which for a real or
+low-entropy value (a password, say) is an offline guessing aid. This service
 is for proving that a credential stored in Secrets reaches a destination
 (aweb-aekp). It answers any method on any path with JSON naming the method,
-the path without its query string, and a SHA-256 of each credential-bearing
-header received. It never answers, logs or stores a header value or a body,
+the path without its query string, and a SHA-256 of every occurrence of each
+credential-bearing header received (a list per name, in the order received). It never answers, logs or stores a header value or a body,
 makes no outbound call, and keeps no state but a request counter.
 
 Which headers count: those Secrets' injection kinds write
@@ -17,8 +19,9 @@ Which headers count: those Secrets' injection kinds write
 ``Proxy-Authorization`` and ``Cookie`` are counted as well. The query kind puts
 its value in the query string, which is stripped and not reported.
 
-Run: PORT=8080 python3 echo.py (standard library only). Callers wake a
-sleeping host with a GET and wait for 200 before the call under test.
+Run: PORT=8080 python3 echo.py (standard library only). A connection idle for
+ECHO_TIMEOUT_S seconds (default 15) is closed. Callers wake a sleeping host with
+a GET and wait for 200 before the call under test. Deploying: see DEPLOY.md.
 """
 
 from __future__ import annotations
@@ -48,6 +51,9 @@ def credential_header(name: str) -> bool:
 
 
 class Echo(BaseHTTPRequestHandler):
+    # An idle or slow connection on this public threading server holds a thread
+    # only this long.
+    timeout = float(os.environ.get("ECHO_TIMEOUT_S", "15"))
     protocol_version = "HTTP/1.1"
     server_version = "egress-echo"
     sys_version = ""
@@ -71,11 +77,11 @@ class Echo(BaseHTTPRequestHandler):
         with _lock:
             _count += 1
             count = _count
-        credentials = {
-            name.lower(): hashlib.sha256(value.encode("latin-1")).hexdigest()
-            for name, value in self.headers.items()
-            if credential_header(name)
-        }
+        credentials: dict[str, list[str]] = {}
+        for name, value in self.headers.items():
+            if credential_header(name):
+                digest = hashlib.sha256(value.encode("latin-1")).hexdigest()
+                credentials.setdefault(name.lower(), []).append(digest)
         self._send(
             200,
             {

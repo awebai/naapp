@@ -13,11 +13,12 @@
 # - built with no SOURCE_COMMIT, repository-backed: Render's full metadata,
 #   whose RENDER_GIT_COMMIT is the build.
 #
-# Secrets runs only image-backed (its image requires SOURCE_COMMIT), on
+# Secrets and Logs run only image-backed (their images require SOURCE_COMMIT),
+# as their hosted descriptors (naapp/<app>/render.yaml) configure them, on
 # Render's PORT, against two disposable databases made here (content and
-# custody ledger). It must also be ready on its agent host, answer /live on
-# any host (/live is asked of curl's own host, as a platform health check
-# names a host of its choosing), and answer nothing else on another host.
+# ledger). Each must also be ready on its agent host, answer /live on any host
+# (/live is asked of curl's own host, as a platform health check names a host
+# of its choosing), and answer nothing else on another host.
 set -euo pipefail
 
 app=${1:?usage: image-smoke.sh <app>}
@@ -42,7 +43,7 @@ cleanup() {
   for database in ${databases[@]+"${databases[@]}"}; do
     psql "$database_url" --quiet --no-psqlrc -c "DROP DATABASE IF EXISTS \"$database\" WITH (FORCE)" >/dev/null || true
   done
-  rm -rf "$keys"
+  rm -rf "$keys" "$keys.env"
   exit "$status"
 }
 trap cleanup EXIT
@@ -57,7 +58,7 @@ revision=$(docker image inspect --format '{{index .Config.Labels "org.opencontai
 docker image inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$image" \
   | grep -qx "${prefix}_GIT_SHA=$sha" \
   || { echo "the $app image does not bake ${prefix}_GIT_SHA=$sha" >&2; exit 1; }
-if [ "$app" != secrets ]; then
+if [ "$app" != secrets ] && [ "$app" != logs ]; then
   docker build --file "naapp/$app/Dockerfile" --tag "$image-unpinned" .
 fi
 
@@ -78,46 +79,36 @@ case "$app" in
     printf '%064d' 2 | tr 0 2 > "$keys/grant.hex"
     key_files='{"tasks:emit-1": "/keys/emit.hex", "tasks:grant-read-1": "/keys/grant.hex"}'
     ;;
-  secrets)
+  secrets | logs)
+    # Exactly the hosted descriptor's settings (naapp/<app>/render.yaml): the
+    # operator's sync: false ones in shape only, a throwaway file at each
+    # /etc/secrets path it names, and Render's PORT.
     for role in content ledger; do
-      databases+=("naapp_image_smoke_secrets_${role}_$$")
+      databases+=("naapp_image_smoke_${app}_${role}_$$")
       psql "$database_url" --quiet --no-psqlrc -c "CREATE DATABASE \"${databases[${#databases[@]}-1]}\"" >/dev/null
     done
     url_of() {
       python3 -c 'import sys, urllib.parse as u; p=u.urlsplit(sys.argv[1]); print(u.urlunsplit(p._replace(path="/"+sys.argv[2])))' \
         "$database_url" "$1"
     }
-    # Every key independent: the service refuses shared key material.
-    n=0
-    for name in hook-event hook-delivery grant-read hook-resolve custody request params response runner; do
-      n=$((n + 1))
-      printf '%064d' 0 | tr 0 "$n" > "$keys/$name.hex"
-    done
-    printf 'smoke\n' > "$keys/smtp-password"
-    key_files='{"secrets.hook-event-1": "/keys/hook-event.hex", "secrets.hook-delivery-1": "/keys/hook-delivery.hex", "secrets:grant-read-1": "/keys/grant-read.hex", "secrets:hook-resolve-1": "/keys/hook-resolve.hex"}'
+    content=$(url_of "${databases[0]}")
+    ledger=$(url_of "${databases[1]}")
+    if [ "$app" = secrets ]; then
+      operator='{"SECRETS_MAX_BACKUP_AGE_SECONDS": "2592000", "SECRETS_EMAIL_SMTP_HOST": "smtp.image-smoke.test", "SECRETS_EMAIL_FROM": "secrets@image-smoke.test"}'
+      ledger_file=secrets-custody-ledger-database-url
+    else
+      operator='{"LOGS_EMAIL_SMTP_HOST": "smtp.image-smoke.test", "LOGS_EMAIL_FROM": "logs@image-smoke.test"}'
+      ledger_file=logs-purge-ledger-database-url
+    fi
+    files=$(python3 -c 'import json, sys; print(json.dumps({sys.argv[1] + "-database-url": sys.argv[2], sys.argv[3]: sys.argv[4]}))' \
+      "$app" "$content" "$ledger_file" "$ledger")
+    env_file="$keys.env"
+    uv run --frozen --no-sync --project "naapp/$app" python -m aweb_naapp_testing.render_descriptor \
+      "naapp/$app/render.yaml" "$keys" "$operator" "$files" > "$env_file"
     port=10000
-    public_host=secrets.aweb.ai
-    console_host=secrets-console.aweb.ai
-    run_env=(
-      --env "PORT=$port"
-      --env "SECRETS_DATABASE_URL=$(url_of "${databases[0]}")"
-      --env "SECRETS_CUSTODY_LEDGER_DATABASE_URL=$(url_of "${databases[1]}")"
-      --env SECRETS_MAX_BACKUP_AGE_SECONDS=2592000
-      --env SECRETS_APP_ID=secrets
-      --env "SECRETS_PUBLIC_ORIGIN=https://$public_host"
-      --env "SECRETS_CONSOLE_ORIGIN=https://$console_host"
-      --env SECRETS_AWID_REGISTRY_URL=https://api.awid.ai
-      --env "SECRETS_APP_KEY_FILES=$key_files"
-      --env SECRETS_CUSTODY_KEY_FILE=/keys/custody.hex
-      --env SECRETS_SECRET_REQUEST_KEY_FILE=/keys/request.hex
-      --env SECRETS_SECRET_PARAMS_KEY_FILE=/keys/params.hex
-      --env SECRETS_RESPONSE_KEY_FILE=/keys/response.hex
-      --env SECRETS_RUNNER_SERVICE_KEY_FILE=/keys/runner.hex
-      --env SECRETS_EMAIL_SMTP_HOST=smtp.image-smoke.test
-      --env SECRETS_EMAIL_USERNAME=smoke
-      --env SECRETS_EMAIL_PASSWORD_FILE=/keys/smtp-password
-      --env SECRETS_EMAIL_FROM=secrets@image-smoke.test
-    )
+    public_host=$(sed -n "s|^${prefix}_PUBLIC_ORIGIN=https://||p" "$env_file")
+    console_host=$(sed -n "s|^${prefix}_CONSOLE_ORIGIN=https://||p" "$env_file")
+    run_env=(--env-file "$env_file" --env "PORT=$port" --volume "$keys:/etc/secrets:ro")
     ;;
   *)
     echo "image-smoke.sh: no smoke configuration for $app" >&2
@@ -178,7 +169,7 @@ PY
 service_deployment=$(python3 -c 'import json,sys; print(json.dumps({"service_id": sys.argv[1], "service_name": sys.argv[2], "hostname": sys.argv[3], "origin_url": "https://" + sys.argv[3]}))' \
   "$render_service_id" "$app" "$render_hostname")
 serve "$image" "$service_deployment"
-[ "$app" != secrets ] || exit 0
+case "$app" in secrets | logs) exit 0 ;; esac
 
 repository_deployment=$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); d.update(repo="awebai/naapp", branch="main", commit=sys.argv[2]); print(json.dumps(d))' \
   "$service_deployment" "$sha")

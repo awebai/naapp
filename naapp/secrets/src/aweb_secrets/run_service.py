@@ -660,7 +660,6 @@ class RunDispatch:
                     candidate_job=candidate,
                     runner_id=inputs.runner_id,
                     params=inputs.params,
-                    attestation=auth.attestation,
                     selected_ref=inputs.secret_ref,
                 )
                 # Issuance is a separately parked activation; this service only
@@ -685,7 +684,6 @@ class RunDispatch:
                     principal=auth.principal,
                     commitments=commitments,
                     signed_trace_id=submission.signed_trace_id,
-                    attestation=auth.attestation,
                 )
                 with self._use_audit.minting(dispatch_id):
                     pending = await request_run_approvals(

@@ -24,6 +24,7 @@ import httpx
 import pytest
 import uvicorn
 from aweb_naapp_testing import Member
+from aweb_naapp_testing.human_members import human_namespace
 from aweb_naapp_testing.network import DnsServer
 from awid_service.testing import Registry, dns_naming, running_registry
 from nacl.signing import SigningKey
@@ -107,6 +108,8 @@ async def world(
                 public_origin=ORIGIN,
             ),
             awid_txt_resolver=dns_naming(DOMAIN, namespace_key),
+            # A member with a stable ID has its identity read under the namespace's authority.
+            awid_domain_verifier=registry.namespace_authority,
         )
         async with (
             app.router.lifespan_context(app),
@@ -155,6 +158,19 @@ async def _pinned_key(world: World) -> str | None:
     return await world.db.fetch_value(
         "SELECT team_did_key FROM {{tables.team_key_pins}} WHERE team_id = $1", TEAM_ID
     )
+
+
+async def test_a_person_authenticates_as_any_member(world: World) -> None:
+    """Person model N1: a person's call is a team request signed with the
+    person's key, whoever holds that key. Library authenticates it as it
+    authenticates an agent's: the answer is the one an authenticated member
+    gets here."""
+    member = await _admitted(world)
+    ana = Member(team_id=TEAM_ID, team_key=member.team_key, alias="ana", certificate_id="cert-ana")
+    async with human_namespace(world.registry, DOMAIN) as namespace:
+        await namespace.register(ana, name="ana")
+
+        _assert_authenticated(await _shelf(world, ana))
 
 
 async def test_a_substituted_registry_team_key_does_not_admit_a_forged_member(

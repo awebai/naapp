@@ -1029,14 +1029,18 @@ async def authenticate_request(
     timestamp_skew_seconds: int = MAX_TIMESTAMP_SKEW_SECONDS,
     did_aw_profile: DidAwProfile = DidAwProfile.REQUIRE,
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
+    identity_registry: RegistryClient | None,
     standing: MemberStanding | None = None,
-    identity_registry: RegistryClient | None = None,
     max_body_bytes: int = DEFAULT_MAX_BODY_BYTES,
 ) -> Principal:
     """The member who signed ``request``. Past the standing cutover
     (``standing``), only a member whose registry statement its applied feed
     admits. The body is read only up to ``max_body_bytes``, before any
-    signature is checked: a larger one is refused with 413."""
+    signature is checked: a larger one is refused with 413.
+
+    ``identity_registry`` has no default: a caller names its client. With
+    standing off, None makes every enrolled member's call answer 503
+    identity_status_unavailable."""
     did_key, signature, timestamp = _signed_request_headers(request, timestamp_skew_seconds, now)
     cert_header = (
         request.headers.get("X-AWID-Team-Certificate")

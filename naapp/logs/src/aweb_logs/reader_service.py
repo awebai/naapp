@@ -41,6 +41,7 @@ from aweb_naapp.runtime.installation import InstallationFence, apply_installatio
 from aweb_naapp.runtime.owner_act_router import OwnerActLimiter, mount_owner_act_routes
 from aweb_naapp.runtime.passkeys import PasskeyDelivery, Passkeys, RelyingParty
 from aweb_naapp.runtime.team_auth import Principal
+from aweb_naapp.runtime.team_server import TeamServerDirectory
 from fastapi import APIRouter, Request
 from pgdbm import AsyncDatabaseManager
 from pgdbm.core import TransactionManager
@@ -67,6 +68,7 @@ def reader_sessions(
     human_member: Callable[..., Awaitable[HumanMemberProof]],
     limiter: LoginLimiter,
     standing_guard: Callable[[Request], Callable[[], None]],
+    team_servers: TeamServerDirectory,
 ) -> tuple[ConsoleSessions, ConsoleHandoffs]:
     """The console origin's sessions and the shared handoff that issues aw's.
 
@@ -97,6 +99,7 @@ def reader_sessions(
         human_member=human_member,
         limiter=limiter,
         standing_guard=standing_guard,
+        team_servers=team_servers,
     )
     sessions = ConsoleSessions(
         db,
@@ -294,6 +297,7 @@ async def reader_service(
         human_member=runtime.check_human_member,
         limiter=limiter,
         standing_guard=runtime.standing_guard,
+        team_servers=runtime.team_server_directory(),
     )
     return ReaderService(
         db=db,

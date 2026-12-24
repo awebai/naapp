@@ -25,6 +25,7 @@ from aweb_naapp.console import (
 )
 from aweb_naapp.hooks.envelope import verify
 from aweb_naapp.runtime.origins import split_origins
+from aweb_naapp.runtime.team_server import TeamServerDirectory
 from aweb_naapp_testing.owner_acts import TEAM_ID
 from aweb_naapp_testing.standing import no_standing_guard
 from fastapi import FastAPI, HTTPException
@@ -80,6 +81,7 @@ async def origins(world: World) -> AsyncIterator[tuple[httpx.AsyncClient, httpx.
         human_member=world.human_member,
         limiter=limiter,
         standing_guard=no_standing_guard,
+        team_servers=TeamServerDirectory(team_cache=world.members),
     )
     console = FastAPI()
     console.include_router(console_login_router(sessions=sessions, limiter=limiter))

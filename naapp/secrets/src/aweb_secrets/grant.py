@@ -1,7 +1,10 @@
 """The grant record v1 (§4.3): who may use or run a secret, under which policy.
 
-A subject is a principal (S5's stable principal: a did:aw, else a did:key) or
-a secrets role. A ``use`` grant allows either named operations, each bound to
+A subject is a principal (S5's stable principal: a did:aw, else a did:key), a
+secrets role, or the whole team: every member admitted with a current
+certificate of the installation's team, ephemeral agents included. A team
+subject names the installation's team id, so a record copied to another team
+covers nobody there. A ``use`` grant allows either named operations, each bound to
 the digest it was granted at, or open requests; a ``run`` grant allows jobs,
 each bound to its digest. Editing an operation or a job gives it a new digest,
 which no existing grant covers. The record is the change/1 ``after`` v1 of a
@@ -13,12 +16,13 @@ from __future__ import annotations
 import hashlib
 import re
 import secrets as random
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
 from aweb_naapp.roles import is_role_name
 from awid.signing import canonical_json_bytes
+from awid.team_ids import build_team_id, parse_team_id
 
 from aweb_secrets.policy import DIGEST, IDENTIFIER
 from aweb_secrets.principal import is_principal
@@ -51,6 +55,10 @@ class GrantInvalid(ValueError):
     """The record does not have the grant record v1 shape."""
 
 
+class TeamSubjectNotTemplatable(GrantInvalid):
+    """A grant template names the whole team, which no derived grant may."""
+
+
 def mint_grant_id() -> str:
     return "grt_" + random.token_urlsafe(16)
 
@@ -58,6 +66,16 @@ def mint_grant_id() -> str:
 def is_secrets_role(role: str) -> bool:
     """Whether ``role`` is a role a secrets grant can target: the owner or an owner-defined role."""
     return SECRETS_ROLE.fullmatch(role) is not None and is_role_name(role)
+
+
+def is_team_id(value: Any) -> bool:
+    """Whether ``value`` is a canonical AWID team id, ``name:domain``."""
+    if not isinstance(value, str):
+        return False
+    try:
+        return build_team_id(*parse_team_id(value)) == value
+    except ValueError:
+        return False
 
 
 def _require(condition: bool, message: str) -> None:
@@ -93,11 +111,13 @@ def _check_terms(after: Mapping[str, Any]) -> None:
     _require(
         isinstance(subject, Mapping)
         and len(subject) == 1
-        and set(subject) <= {"principal", "role"},
-        "the subject is one principal or one role",
+        and set(subject) <= {"principal", "role", "team"},
+        "the subject is one principal, one role or the team",
     )
     if "principal" in subject:
         _require(is_principal(subject["principal"]), "a principal is a did:aw or a did:key")
+    elif "team" in subject:
+        _require(is_team_id(subject["team"]), "the team is a team id")
     else:
         _require(
             isinstance(subject["role"], str) and is_secrets_role(subject["role"]),
@@ -141,6 +161,10 @@ def _check_template(after: Any) -> None:
         "grant_template_id is a grant template id",
     )
     _check_terms(after)
+    # A derived secret's grant is copied from its template (§8.3); a team-level
+    # derived credential is not designed, so no template names the team.
+    if "team" in after["subject"]:
+        raise TeamSubjectNotTemplatable("a grant template cannot name the team")
 
 
 @dataclass(frozen=True)
@@ -149,6 +173,7 @@ class GrantRecord:
     secret_id: str
     subject_principal: str | None
     subject_role: str | None
+    subject_team: str | None
     capability: str
     operations: Sequence[tuple[str, str]]
     open_request: bool
@@ -164,6 +189,7 @@ class GrantRecord:
             secret_id=after["secret_id"],
             subject_principal=after["subject"].get("principal"),
             subject_role=after["subject"].get("role"),
+            subject_team=after["subject"].get("team"),
             capability=after["capability"],
             operations=tuple((o["operation_id"], o["digest"]) for o in after["operations"]),
             open_request=after["open_request"],
@@ -171,16 +197,33 @@ class GrantRecord:
             policy_digest=after["policy_digest"],
         )
 
+    def names(self, principal_did: str | None, roles: Collection[str], team_id: str) -> bool:
+        """Whether this grant's subject is the principal, one of its roles, or its team."""
+        return (
+            (principal_did is not None and self.subject_principal == principal_did)
+            or self.subject_role in roles
+            or self.subject_team == team_id
+        )
+
+    @property
+    def subject_rank(self) -> int:
+        """Candidate order (§4.3): the principal's own grants, then its roles', then the team's."""
+        if self.subject_principal is not None:
+            return 0
+        return 1 if self.subject_role is not None else 2
+
     def covers_operation(self, operation_id: str, digest: str) -> bool:
         return (operation_id, digest) in self.operations
 
     @property
     def after(self) -> dict[str, Any]:
-        subject = (
-            {"principal": self.subject_principal}
-            if self.subject_principal is not None
-            else {"role": self.subject_role}
-        )
+        subject: dict[str, str | None]
+        if self.subject_principal is not None:
+            subject = {"principal": self.subject_principal}
+        elif self.subject_team is not None:
+            subject = {"team": self.subject_team}
+        else:
+            subject = {"role": self.subject_role}
         return {
             "v": 1,
             "grant_id": self.grant_id,

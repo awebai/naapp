@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
+
 if TYPE_CHECKING:
     from tests.test_change_sets import World
 
@@ -57,6 +59,8 @@ class Contacts:
     inbox: dict[str, list[str]] = field(default_factory=dict)
     notices: dict[str, list[Notice]] = field(default_factory=dict)
     proofs: dict[str, list[str]] = field(default_factory=dict)
+
+    configured = True
 
     async def deliver_enrolment_link(self, approver: Approver, link_token: str) -> DeliveryStatus:
         self.inbox.setdefault(approver.contact, []).append(link_token)
@@ -203,7 +207,7 @@ async def test_revoking_one_owner_leaves_another_deciding(world: World) -> None:
     alice = await designate_owner(world, ALICE, "alice@acme.com")
     bob = await designate_owner(world, BOB, "bob@acme.com")
     async with world.db.transaction() as tx:
-        await unassign(tx, ALICE, OWNER_ROLE)
+        await unassign(tx, ALICE, OWNER_ROLE, reductions=NO_RESTORE_LEDGER)
     assert await _approver(world, alice) is None
     assert await _approver(world, bob) is not None
 
@@ -211,7 +215,7 @@ async def test_revoking_one_owner_leaves_another_deciding(world: World) -> None:
 async def test_the_role_on_another_team_does_not_count(world: World) -> None:
     scope = await designate_owner(world, ALICE, "alice@acme.com")
     async with world.db.transaction() as tx:
-        await unassign(tx, ALICE, OWNER_ROLE)
+        await unassign(tx, ALICE, OWNER_ROLE, reductions=NO_RESTORE_LEDGER)
         await assign(tx, PrincipalKey("backend:other.com", ALICE.principal_did), OWNER_ROLE)
     assert await _approver(world, scope) is None
 
@@ -335,7 +339,7 @@ async def test_transaction_aware_providers_observe_shared_holding_withdrawal_and
         async with world.db.transaction() as tx:
             await world.fence.check(tx, world.admitted)
             if withdrawal == "assignment":
-                await unassign(tx, ALICE, OWNER_ROLE)
+                await unassign(tx, ALICE, OWNER_ROLE, reductions=NO_RESTORE_LEDGER)
             else:
                 await tx.execute("DELETE FROM {{tables.role_holdings}} WHERE b3_scope=$1", scope)
             assert await policies.current(policy_ref, tx=tx) is None

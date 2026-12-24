@@ -91,6 +91,7 @@ from aweb_secrets.console_use_approvals import (
 )
 from aweb_secrets.console_values import (
     ConsoleValues,
+    console_credential_router,
     console_native_values_router,
     console_values_router,
 )
@@ -430,6 +431,7 @@ async def _compose(
         human_member=runtime.check_human_member,
         limiter=console.limiter,
         standing_guard=runtime.standing_guard,
+        team_servers=runtime.team_server_directory(),
         requester_parent=requester_parent(runtime.registry_client()),
     )
     custody = Custody(provider, db, previous=previous, ledger=custody_ledger)
@@ -469,6 +471,7 @@ async def _compose(
         governance=governance,
         credential_audit=credentials,
         tombstones=tombstones,
+        reductions=approval_reductions,
         prepare_key_bound=prepare_key_bound,
     )
     writer = ChangeSets(
@@ -674,17 +677,17 @@ def create_service(
     response_key = ResponseKey.from_file(settings.response_key_file)
     runner_key = read_signing_key_file(settings.runner_service_key_file)
     run_dispatch = partial(RunDispatch, service_key=runner_key)
-    email = {
+    given = {
         "EMAIL_SMTP_HOST": settings.email_smtp_host,
         "EMAIL_SMTP_PORT": str(settings.email_smtp_port),
         "EMAIL_TLS": settings.email_tls,
         "EMAIL_USERNAME": settings.email_username,
-        "EMAIL_PASSWORD_FILE": str(settings.email_password_file),
+        "EMAIL_PASSWORD_FILE": settings.email_password_file,
         "EMAIL_FROM": settings.email_from,
+        "EMAIL_CA_FILE": settings.email_ca_file,
     }
-    if settings.email_ca_file is not None:
-        email["EMAIL_CA_FILE"] = str(settings.email_ca_file)
-    mailer = Mailer(EmailSettings.from_env("", environ=email))
+    email = {name: str(value) for name, value in given.items() if value is not None}
+    mailer = Mailer(EmailSettings.from_env_if_set("", environ=email))
     active: _Services | None = None
 
     def current() -> _Services:
@@ -774,7 +777,7 @@ def create_service(
         settings,
         policy=tool_policy,
         kms=kms,
-        health_labels={"custody_mode": custody_mode},
+        health_labels={"custody_mode": custody_mode, "mail": mailer.state},
         awid_transport=awid_transport,
         awid_domain_verifier=awid_domain_verifier,
         egress=egress if egress is not None else OperatorEgress.from_settings(settings),
@@ -796,6 +799,7 @@ def create_service(
             human(lambda s: console_bootstrap_router(s.console.shell)),
             human(lambda s: console_values_router(s.values)),
             human(lambda s: console_native_values_router(s.values, changes=s.changes)),
+            human(lambda s: console_credential_router(s.values, changes=s.changes)),
             human(lambda s: console_changes_router(s.changes)),
             human(lambda s: console_forms_router(changes=s.changes)),
             human(lambda s: console_jobs_router(changes=s.changes)),

@@ -16,6 +16,7 @@ import httpx
 import pytest
 from aweb_naapp_testing import utc_timestamp
 from aweb_naapp_testing.team_facts import legacy_certificate_status, legacy_team_response
+from awid.registry import RegistryClient
 from awid.signing import canonical_json_bytes, sign_message
 from fastapi import FastAPI, Request
 
@@ -73,11 +74,14 @@ async def test_the_runtime_verifier_answers_each_case_as_recorded(case: dict) ->
     cache = AWIDTeamCache(
         registry_url=REGISTRY, ttl_seconds=60, service_token="s" * 40, transport=_registry(case)
     )
+    identity = RegistryClient(REGISTRY, transport=_registry(case))
     app = FastAPI()
 
     @app.get("/")
     async def relying(request: Request) -> dict[str, str]:
-        principal = await authenticate_request(request, public_origin=ORIGIN, team_cache=cache)
+        principal = await authenticate_request(
+            request, public_origin=ORIGIN, team_cache=cache, identity_registry=identity
+        )
         return {"certificate_id": principal.certificate_id}
 
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=ORIGIN) as client:

@@ -241,7 +241,7 @@ async def test_authority_changed_after_observation_refuses_without_allocating(wo
         )
         async with w.db.transaction() as tx:
             if changed == "role":
-                await unassign(tx, ALICE, OWNER_ROLE)
+                await unassign(tx, ALICE, OWNER_ROLE, reductions=NO_RESTORE_LEDGER)
             elif changed == "login":
                 await w.fence.check(tx, w.admitted)
                 await w.containment.authorize_console(

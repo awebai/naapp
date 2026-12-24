@@ -301,7 +301,7 @@ class FrozenRunPlan:
             _require(
                 grant.policy_digest == policy.digest and (job.job_id, job.digest) in grant.jobs
             )
-            _require(grant.subject_principal == principal or grant.subject_role in roles)
+            _require(grant.names(principal, roles, installation.team_id))
             # An ordinary derived durable substitution keeps the owner's label;
             # the authoritative planner must select exactly one matching slot.
             if slot.delivery == "durable" and len(slot.ancestry) > 1:

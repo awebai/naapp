@@ -151,7 +151,7 @@ async def test_a_crash_mid_replacement_keeps_the_value_that_was_live(
     async def held() -> bool:
         return bool(await db.fetch_value(
             "SELECT count(*) FROM pg_stat_activity"
-            " WHERE application_name = 'custody-crash-actor' AND wait_event = 'PgSleep'"
+            " WHERE datname = current_database() AND application_name = 'custody-crash-actor' AND wait_event = 'PgSleep'"
         ))
 
     try:
@@ -161,12 +161,12 @@ async def test_a_crash_mid_replacement_keeps_the_value_that_was_live(
         await actor.wait()
     await db.execute(
         "SELECT pg_terminate_backend(pid) FROM pg_stat_activity"
-        " WHERE application_name = 'custody-crash-actor'"
+        " WHERE datname = current_database() AND application_name = 'custody-crash-actor'"
     )
 
     async def gone() -> bool:
         return not await db.fetch_value(
-            "SELECT count(*) FROM pg_stat_activity WHERE application_name = 'custody-crash-actor'"
+            "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND application_name = 'custody-crash-actor'"
         )
 
     await _until(gone)
@@ -195,7 +195,7 @@ async def test_a_crash_mid_rebinding_keeps_the_binding_that_was_live(
     async def held() -> bool:
         return bool(await db.fetch_value(
             "SELECT count(*) FROM pg_stat_activity"
-            " WHERE application_name = 'binding-crash-actor' AND wait_event = 'PgSleep'"
+            " WHERE datname = current_database() AND application_name = 'binding-crash-actor' AND wait_event = 'PgSleep'"
         ))
 
     try:
@@ -205,12 +205,12 @@ async def test_a_crash_mid_rebinding_keeps_the_binding_that_was_live(
         await actor.wait()
     await db.execute(
         "SELECT pg_terminate_backend(pid) FROM pg_stat_activity"
-        " WHERE application_name = 'binding-crash-actor'"
+        " WHERE datname = current_database() AND application_name = 'binding-crash-actor'"
     )
 
     async def gone() -> bool:
         return not await db.fetch_value(
-            "SELECT count(*) FROM pg_stat_activity WHERE application_name = 'binding-crash-actor'"
+            "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND application_name = 'binding-crash-actor'"
         )
 
     await _until(gone)
@@ -275,3 +275,28 @@ async def test_an_unconfirmed_destroy_waits_for_a_confirmation_activating_its_ve
 
     opened = await custody.opener.open(SealContext(INSTALLATION, TEAM, SECRET, candidate))
     assert opened.reveal()
+
+
+@pytest.mark.parametrize("name", ["custody-crash-actor", "binding-crash-actor"])
+async def test_the_crash_cleanup_never_touches_another_databases_backends(
+    db, provider, ledger, kek_file, canary, test_db_factory, name
+):
+    """A backend of another database carrying a crash actor's application
+    name survives the crash test's cleanup and waits (secrets dc12d693)."""
+    other = await test_db_factory.create_db(suffix="bystander")
+    import asyncpg
+
+    bystander = await asyncpg.connect(other.config.get_dsn())
+    try:
+        await bystander.execute(f"SET application_name = '{name}'")
+        if name == "custody-crash-actor":
+            await test_a_crash_mid_replacement_keeps_the_value_that_was_live(
+                db, provider, ledger, kek_file
+            )
+        else:
+            await test_a_crash_mid_rebinding_keeps_the_binding_that_was_live(
+                db, provider, ledger, kek_file, canary
+            )
+        assert await bystander.fetchval("SELECT 1") == 1
+    finally:
+        await bystander.close()

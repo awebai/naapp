@@ -110,22 +110,24 @@ class ConfirmationJourney:
             assert login.status_code == 200
             yield client, {"X-CSRF-Token": login.json()["csrf_token"]}
 
-    async def approve(self, browser, headers, drafted):
+    async def approve(self, browser, headers, drafted, *, in_place=False):
+        """Approve through the mailed link, or, for the owner's own console
+        draft, in place: no link is mailed for that one."""
         approval_id = drafted["approval_id"]
-        [token] = [
+        tokens = [
             token
             for links in self.inbox.links.values()
             for linked_id, token in links
             if linked_id == approval_id
         ]
+        assert len(tokens) == (0 if in_place else 1)
+        presented = {} if in_place else {"token": tokens[0]}
         path = ROOT + "/" + drafted["change_id"]
-        options = await browser.post(
-            path + "/approval-options", json={"token": token}, headers=headers
-        )
+        options = await browser.post(path + "/approval-options", json=presented, headers=headers)
         assert options.status_code == 200
         decided = await browser.post(
             path + "/approve",
-            json={"token": token, "assertion": self.handoff.device.get(options.json())},
+            json={**presented, "assertion": self.handoff.device.get(options.json())},
             headers=headers,
         )
         assert decided.status_code == 200
@@ -167,6 +169,7 @@ async def confirmation_journey(journey, tmp_path):  # noqa: F811
         governance=partial(producer.enqueue, hook="post-governance-hook"),
         credential_audit=w.credential_audit,
         tombstones=Tombstones.recording_nothing(),
+        reductions=NO_RESTORE_LEDGER,
     )
     writer = ChangeSets(
         w.db,
@@ -326,7 +329,7 @@ async def test_unmarked_draft_keeps_browser_confirmation(confirmation_journey, v
                 "change_id": change["change_id"],
                 "approval_id": pending.approval.approval_id,
             }
-        path = await c.approve(browser, headers, request)
+        path = await c.approve(browser, headers, request, in_place=via == "console")
         assert not await c.handoff.world.db.fetch_value(
             "SELECT confirm_in_aw FROM {{tables.change_sets}} WHERE change_id=$1",
             request["change_id"],

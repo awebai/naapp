@@ -501,11 +501,14 @@ async def test_authorization_refusal_logs_do_not_echo_credential_shaped_targets(
         async def no_policy(*args):
             raise AssertionError("refusal must precede policy")
 
+        async def not_a_person() -> bool:
+            return False
+
         with caplog.at_level("WARNING"), pytest.raises(HTTPException) as refusal:
             await authorize_request(
                 request,
                 principal=principal,
-                caller="agent",
+                person=not_a_person,
                 tools=app.declared_tools,
                 grants=Grants(),
                 policy=no_policy,

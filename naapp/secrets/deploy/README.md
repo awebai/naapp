@@ -48,6 +48,7 @@ environment variables only; it does not load a checkout's `.env`.
 | `SECRETS_RUNNER_SERVICE_KEY_FILE` | Independent mounted runner service signing key; no runner runs in this container. |
 | `SECRETS_APP_KEY_FILES` | JSON object mapping all four manifest kids to mounted Ed25519 key files, as shown below. |
 | `SECRETS_MANIFEST_REQUEST_KEY_FILE` | Independent mounted single-purpose manifest-hook HMAC key. |
+| Mail, optional | Set none of the mail settings below to run without mail: the health label reads `mail: not_configured`, and every act that owes mail is refused, naming "mail not configured". **Without mail, an owner's lost passkey cannot be recovered until mail is configured. Configure mail before you depend on the installation.** Half-set mail refuses startup. |
 | `SECRETS_EMAIL_SMTP_HOST`, `SECRETS_EMAIL_SMTP_PORT` | Transactional SMTP server and port (default 587). |
 | `SECRETS_EMAIL_TLS` | `starttls` (default) or `implicit`; TLS is required. |
 | `SECRETS_EMAIL_USERNAME_FILE`, `SECRETS_EMAIL_PASSWORD_FILE`, `SECRETS_EMAIL_FROM` | Mounted provider-login file, existing mounted password file and plain sender address. |

@@ -18,6 +18,7 @@ from pgdbm.core import TransactionManager
 from pgdbm.errors import QueryError
 
 from aweb_naapp.hooks.owner_act import VerifiedOwnerAct
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.roles import PrincipalKey, assign, begin_holding, end_holding, holding_scope
 from aweb_naapp.runtime.audit import AuditEvent, AuditKind
 from aweb_naapp.runtime.credential_audit import GovernanceUnavailable
@@ -312,7 +313,7 @@ async def test_a_revoke_event_naming_another_holdings_scope_records_nothing(worl
         await backfilled(world, principal)
 
     async def misnamed(tx: TransactionManager, act: VerifiedOwnerAct) -> None:
-        await end_holding(tx, **key(OTHER_PRINCIPAL))
+        await end_holding(tx, **key(OTHER_PRINCIPAL), reductions=NO_RESTORE_LEDGER)
         await world.recorder.emit(retired_event(act, other, OTHER_PRINCIPAL), tx)
 
     with pytest.raises(GovernanceUnavailable):
@@ -326,7 +327,7 @@ async def test_a_revoke_event_for_a_holding_ended_earlier_records_nothing(world:
     scope = await holding(world)
     await backfilled(world)
     async with world.db.transaction() as tx:
-        await end_holding(tx, **key(PRINCIPAL))
+        await end_holding(tx, **key(PRINCIPAL), reductions=NO_RESTORE_LEDGER)
 
     async def late(tx: TransactionManager, act: VerifiedOwnerAct) -> None:
         await world.recorder.emit(retired_event(act, scope, PRINCIPAL), tx)
@@ -424,7 +425,7 @@ async def test_a_revoke_event_under_a_replacement_act_records_nothing(world: Wor
     await backfilled(world)
 
     async def relabelled(tx: TransactionManager, act: VerifiedOwnerAct) -> None:
-        await end_holding(tx, **key())
+        await end_holding(tx, **key(), reductions=NO_RESTORE_LEDGER)
         await world.recorder.emit(retired_event(act, scope, PRINCIPAL), tx)
 
     with pytest.raises(GovernanceUnavailable):
@@ -494,7 +495,7 @@ async def test_a_revoke_event_for_a_holding_held_again_in_its_transaction_record
     await backfilled(world)
 
     async def reassigned(tx: TransactionManager, act: VerifiedOwnerAct) -> None:
-        await end_holding(tx, **key())
+        await end_holding(tx, **key(), reductions=NO_RESTORE_LEDGER)
         await assign(tx, PrincipalKey(TEAM_ID, PRINCIPAL), HOLDER_ROLE)
         await world.recorder.emit(retired_event(act, scope, PRINCIPAL), tx)
 

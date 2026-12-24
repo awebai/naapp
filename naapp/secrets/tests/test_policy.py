@@ -101,7 +101,6 @@ def test_the_canonical_body_round_trips_to_the_same_digest() -> None:
         {"operations": [{"operation_id": "Refund Now", "digest": OPERATION_DIGEST}]},
         {"open_request": "yes"},
         {"distinct_approver": "maybe"},
-        {"requires_attestation": None},
         {"result": {"max_bytes": 0}},
         {"request": {"max_bytes": 1048577}},
         {"request": {"max_bytes": 0}},
@@ -170,6 +169,17 @@ def test_windows_are_evaluated_in_the_owner_time_zone(instant, open_) -> None:
 def test_a_policy_without_windows_is_always_open() -> None:
     policy = Policy.from_body(_body(windows=None))
     assert policy.window_open(datetime(2026, 10, 18, 3, 0, tzinfo=UTC))
+
+
+@pytest.mark.parametrize(
+    "stored", [None, {"channels": ["dashboard"]}], ids=["no-predicate", "a-predicate"]
+)
+def test_a_policy_body_written_by_secrets_0_1_or_0_2_is_refused(stored) -> None:
+    """Secrets data written by 0.1.0 or 0.2.0 is not readable by this release:
+    those policy bodies carry requires_attestation, which no longer exists. A
+    deployment starts from an empty Secrets database."""
+    with pytest.raises(PolicyInvalid):
+        Policy.from_body(_body(requires_attestation=stored))
 
 
 def test_window_evaluation_needs_an_aware_instant() -> None:

@@ -34,7 +34,7 @@ from aweb_secrets.admission import AdmissionRefused, UseRequest, admit_use
 from aweb_secrets.app import MIGRATIONS_PATH, MODULE_NAME
 from aweb_secrets.grant import GrantRecord
 from aweb_secrets.operation import OperationTemplate
-from aweb_secrets.policy import Policy
+from aweb_secrets.policy import Policy, PolicyInvalid
 from aweb_secrets.revisions import apply_revision_migrations
 from aweb_secrets.secret import SecretRecord
 
@@ -221,6 +221,21 @@ async def _refusal(*args, **kwargs) -> str:
 
 async def _intents(db: AsyncDatabaseManager) -> int:
     return int(await db.fetch_value("SELECT count(*) FROM {{tables.intents}}"))
+
+
+async def test_a_grant_under_a_policy_stored_by_an_older_release_admits_nothing(db, fence) -> None:
+    """Secrets data written by 0.1.0 or 0.2.0 is not readable by this release:
+    a stored policy body of that shape fails closed and loudly, never as a
+    policy without the field."""
+    await _install(db)
+    async with db.transaction() as tx:
+        await tx.execute("SET LOCAL session_replication_role = replica")
+        await tx.execute(
+            "UPDATE {{tables.policies}} SET body = body || '{\"requires_attestation\": null}'::jsonb"
+        )
+    with pytest.raises(PolicyInvalid):
+        await _admit(db, fence)
+    assert await _intents(db) == 0
 
 
 async def test_a_granted_principal_is_admitted_and_its_intent_recorded(db, fence) -> None:

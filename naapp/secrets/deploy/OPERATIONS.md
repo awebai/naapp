@@ -278,6 +278,15 @@ state. Check readiness and an actual broker/job/delivery/read journey. Record
 the supported upgrade range. Binary downgrade is not a migration rollback;
 there is no exercised rollback procedure in this inventory.
 
+### The release that withdraws principal attestation
+
+Secrets data written by 0.1.0 or 0.2.0 is not readable by this release; a
+deployment starts from an empty Secrets database. Those releases stored
+`requires_attestation` in every policy body, and the field no longer exists
+(aweb's app-manifest contract tells a person from an agent by their ID's
+kind). A stored body of the old shape is refused when it is read, so a grant
+under it admits no use: there is no in-place upgrade from 0.1.0 or 0.2.0.
+
 ### Upgrading to the release with the custody restore ledger
 
 The release that adds the custody restore ledger (aweb-acyp, naapp main

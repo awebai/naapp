@@ -256,6 +256,13 @@ def _refuse(status_code: int, code: str, message: str) -> HTTPException:
     return HTTPException(status_code=status_code, detail={"code": code, "message": message})
 
 
+def _context_denied(tool: DeclaredTool, principal: Principal) -> HTTPException:
+    logger.warning(
+        "Refused %s for team %s: not available to this caller", tool.name, principal.team_id
+    )
+    return _refuse(403, "tool_context_denied", "This operation is not available to this caller")
+
+
 def _is_canonical_target(request: Request, raw_path: str) -> bool:
     raw_segments = raw_path.split("/")
     for segment in raw_segments:
@@ -332,8 +339,8 @@ async def authorize_request(
 
     ``person`` answers whether the caller is a verified person, from the
     registry; it is awaited only for a tool that declares the surface context
-    and not the agent one, and raises the ``503`` refusal when the registry
-    cannot answer. ``action_kind``
+    and not the agent one, after the team's installation grant is found, and
+    raises the ``503`` refusal when the registry cannot answer. ``action_kind``
     resolves the page action a request performs; without it, a surface's
     invoke tool admits nothing. ``on_resolved`` observes the matched tool and
     fresh installation grant before scope/policy admission; it grants no
@@ -348,13 +355,14 @@ async def authorize_request(
         )
     if tool.identity_auth:
         raise _refuse(403, "identity_auth_required", "This operation requires identity-only authentication")
-    if AGENT not in tool.contexts and not (SURFACE in tool.contexts and await person()):
-        logger.warning(
-            "Refused %s for team %s: not available to this caller", tool.name, principal.team_id
-        )
-        raise _refuse(403, "tool_context_denied", "This operation is not available to this caller")
+    persons_only = AGENT not in tool.contexts
+    if persons_only and SURFACE not in tool.contexts:
+        raise _context_denied(tool, principal)
 
     grant = await _current_grant(grants, principal=principal, tool=tool, monotonic=monotonic)
+    # The registry is asked only for a caller whose team installed the app.
+    if persons_only and not await person():
+        raise _context_denied(tool, principal)
     # Data-only admission observation: a complete, authenticated request can
     # now be attributed to an installation even if scope/policy refuses it.
     # This callback grants no authority and performs no effect or DB write.

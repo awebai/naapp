@@ -413,7 +413,8 @@ async def test_a_tool_admits_only_the_callers_it_declares(registry, member, pers
         assert response.status_code == 200, response.text
     else:
         assert detail_code(response) == "tool_context_denied"
-        assert grants.asked == []
+        # Only a surface-only tool reads the installation grant before it asks who calls.
+        assert (grants.asked == []) is ("surface" not in contexts)
 
 
 async def test_an_agent_tool_never_asks_whether_the_caller_is_a_person(registry, member):
@@ -437,4 +438,18 @@ async def test_a_surface_only_tool_is_refused_when_the_registry_cannot_say(regis
     )
     response = await call(registry, member, grants, Policy(), "GET", "/v1/items", tools=tools, person=unavailable)
     assert (response.status_code, detail_code(response)) == (503, "authority_unavailable")
-    assert grants.asked == []
+
+
+async def test_a_surface_only_tool_asks_no_registry_for_a_team_without_the_app(registry, member):
+    async def unasked() -> bool:
+        raise AssertionError("no registry read for a caller whose team has no installation")
+
+    tools = declared(
+        {"name": "list", "method": "GET", "path": "/v1/items", "scopes": ["fixture:read"],
+         "invocation_contexts": ["surface"]},
+        version=2,
+    )
+    response = await call(
+        registry, member, InstalledGrants({}), Policy(), "GET", "/v1/items", tools=tools, person=unasked
+    )
+    assert (response.status_code, detail_code(response)) == (403, "scope_denied")

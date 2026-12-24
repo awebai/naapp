@@ -31,7 +31,7 @@ MANIFEST: dict[str, Any] = {
     "manifest_version": 2,
     "app": {
         "id": "secrets",
-        "version": "0.1.0",
+        "version": "0.2.0",
         "origin": "https://secrets.aweb.ai",
     },
     "app_keys": [

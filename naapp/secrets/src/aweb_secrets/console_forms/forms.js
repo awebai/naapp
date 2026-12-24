@@ -381,10 +381,18 @@
     confirm.disabled = projection.state !== "pending" || (!decided && !pending);
     confirm.hidden = projection.state !== "pending";
     confirm.textContent = decided ? "Apply the approved change" : "Confirm with your passkey";
+    const expires = new Date(change.expires_at).toLocaleString(undefined, {dateStyle: "medium", timeStyle: "short"});
+    // A draft that cannot be confirmed says why; nothing it describes has changed.
     document.querySelector("#approval-instructions").textContent = decided
       ? "Your fresh passkey approval is recorded. Apply this exact change."
       : pending ? "Review the frozen change, then confirm it with your passkey."
       : projection.state === "applied" ? "This change has already been applied."
+      : projection.state === "expired" ? "This draft expired before it was confirmed. Nothing changed; draft it again to make this change."
+      : projection.state === "cancelled" ? "This draft was cancelled. Nothing changed."
+      : projection.own_draft_unconfirmable
+        ? "This is your own draft, but this installation now requires a second owner to approve every change, so you cannot confirm it and no approval link was sent. Nothing changes; it expires on " + expires + ". Ask another owner to draft this change."
+      : ["expired", "rejected", "revoked"].includes(projection.approval_state)
+        ? "This draft's approval is no longer open, so it cannot be confirmed. Nothing changed; draft it again to make this change."
       : "This draft is confirmed from the approval link sent to the owner who must confirm it.";
   }
 

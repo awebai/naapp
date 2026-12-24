@@ -158,3 +158,34 @@ async def test_the_page_needs_the_owners_session(root):
 
     assert refused.status_code in (401, 403)
     assert await _counts(root) == before
+
+
+async def test_an_own_draft_barred_by_four_eyes_says_it_cannot_be_confirmed(root):
+    service, client, configured, member, installed, *_ = root
+    owner = await enrolled_owner(root)
+    headers = {"X-CSRF-Token": owner.csrf_token}
+    drafted = await client.post(_drafts(root), json=_page(), headers=headers)
+    assert drafted.status_code == 201, drafted.text
+    # After the draft, the installation starts requiring a second owner.
+    await service.runtime.db().execute(
+        "INSERT INTO change_set_settings (installation_id, team_id, distinct_approver)"
+        " VALUES ($1, $2, 'required') ON CONFLICT (installation_id, team_id)"
+        " DO UPDATE SET distinct_approver = 'required'",
+        installed["installation_id"],
+        member.team_id,
+    )
+    before = await _counts(root)
+    path = (
+        configured.console_origin
+        + f"/installations/{installed['installation_id']}/change-sets/"
+        + drafted.json()["change_id"]
+    )
+
+    frozen = (await client.get(path, headers=headers)).json()
+    options = await client.post(path + "/approval-options", json={}, headers=headers)
+
+    assert frozen["state"] == "pending"
+    assert frozen["in_place"] is False
+    assert frozen["own_draft_unconfirmable"] is True
+    assert options.status_code >= 400
+    assert await _counts(root) == before

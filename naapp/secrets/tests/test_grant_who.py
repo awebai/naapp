@@ -11,6 +11,8 @@ admission and B2 approvals on PostgreSQL. A per-use approval keeps an admitted
 request at ``awaiting_approval``, so nothing leaves the process.
 """
 
+from aweb_naapp_testing import Member
+
 from aweb_secrets import records
 from aweb_secrets.custody import Custody, LocalKeyFileProvider, encode_value
 from aweb_secrets.secret import SecretRecord
@@ -77,7 +79,21 @@ async def _grant_subjects(root) -> list[tuple]:
         "SELECT subject_principal, subject_role, subject_team FROM grants"
         " WHERE revoked_at IS NULL ORDER BY grant_id"
     )
-    return [tuple(row) for row in rows]
+    return [
+        (row["subject_principal"], row["subject_role"], row["subject_team"]) for row in rows
+    ]
+
+
+async def _permanent(root, name: str) -> Member:
+    """A permanent agent of the installing team: a did:aw registered for its key."""
+    _, client, _, member, *_ = root
+    registry = client.owner_fixture_registry
+    agent = Member(
+        team_id=member.team_id, team_key=member.team_key, certificate_id=name, alias=name
+    )
+    agent.extra_cert_fields = {"member_did_aw": await registry.register_did(agent.member_key)}
+    await registry.add_certificate(agent.certificate(), team_key=agent.team_key)
+    return agent
 
 
 def _billing(request_id: str) -> tuple[str, dict]:
@@ -103,12 +119,14 @@ async def test_the_whole_team_may_send_requests_to_the_declared_host(root):
 
 
 async def test_a_named_permanent_agent_may_use_it_and_no_other_agent(root):
-    member = await _installed(root)
+    await _installed(root)
     owner = await enrolled_owner(root)
-    named = member.extra_cert_fields["member_did_aw"]
+    # Not the owner: the owner approves each use and may not approve its own.
+    deployer = await _permanent(root, "deployer")
+    named = deployer.extra_cert_fields["member_did_aw"]
 
     await _draft_and_confirm(root, owner, _form(who="agents", agents=[named]))
-    used = await _post(root, member, *_billing("b" * 32))
+    used = await _post(root, deployer, *_billing("b" * 32))
     before = await _intent_grants(root)
     other = await _post(root, await _agent(root, "ephemeral-other"), *_billing("c" * 32))
 

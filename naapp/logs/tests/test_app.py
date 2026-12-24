@@ -63,6 +63,7 @@ def _deployment(
         purge_ledger_database_url=purge_ledger_database_url,
         db_schema=db_schema,
         public_origin=ORIGIN,
+        awid_registry_url="https://registry.example.test",
         console_origin=CONSOLE,
         app_id=TEST_APP_ID,
         app_key_files=write_key_files(tmp_path),
@@ -279,6 +280,7 @@ async def test_logs_starts_from_its_environment_and_serves_its_committed_templat
     monkeypatch.setenv("LOGS_PURGE_LEDGER_DATABASE_URL", purge_ledger_database.config.get_dsn())
     monkeypatch.setenv("LOGS_DB_SCHEMA", database.schema or "public")
     monkeypatch.setenv("LOGS_PUBLIC_ORIGIN", ORIGIN)
+    monkeypatch.setenv("LOGS_AWID_REGISTRY_URL", "https://registry.example.test")
     monkeypatch.setenv("LOGS_CONSOLE_ORIGIN", CONSOLE)
     _mail_environment(tmp_path, monkeypatch)
     monkeypatch.setenv("LOGS_APP_ID", TEST_APP_ID)
@@ -295,6 +297,7 @@ def test_logs_does_not_start_without_its_mail_settings(
     monkeypatch.setenv("LOGS_DATABASE_URL", "postgresql://localhost/logs")
     monkeypatch.setenv("LOGS_PURGE_LEDGER_DATABASE_URL", "postgresql://localhost/logs_purges")
     monkeypatch.setenv("LOGS_PUBLIC_ORIGIN", ORIGIN)
+    monkeypatch.setenv("LOGS_AWID_REGISTRY_URL", "https://registry.example.test")
     monkeypatch.setenv("LOGS_CONSOLE_ORIGIN", CONSOLE)
     monkeypatch.setenv("LOGS_APP_ID", TEST_APP_ID)
     key_files = write_key_files(tmp_path)
@@ -311,6 +314,7 @@ def test_logs_reads_its_configuration_from_the_environment_only(
     monkeypatch.setenv("LOGS_DATABASE_URL", "postgresql://localhost/logs")
     monkeypatch.setenv("LOGS_PURGE_LEDGER_DATABASE_URL", "postgresql://localhost/logs_purges")
     monkeypatch.setenv("LOGS_PUBLIC_ORIGIN", ORIGIN)
+    monkeypatch.setenv("LOGS_AWID_REGISTRY_URL", "https://registry.example.test")
     monkeypatch.setenv("LOGS_APP_ID", TEST_APP_ID)
     key_files = write_key_files(tmp_path)
     monkeypatch.setenv("LOGS_APP_KEY_FILES", json.dumps({kid: str(path) for kid, path in key_files.items()}))

@@ -38,16 +38,25 @@ from tests.test_use_approvals import uses as _uses
 uses = _uses
 
 
-async def _next_start(db, ledger_db, configured):
-    """The restore ledger as the production root's next start registers it:
-    composition.reductions, then the approvals store _compose builds on it."""
+async def _next_start_reapply(ledger_db, configured) -> None:
+    """The next start's reapply, as the production root registers it: a
+    process's own raw manager on the content database, composition.reductions,
+    then the approvals store _compose builds on it."""
     from aweb_naapp.runtime.approvals import PgApprovalStore
+    from pgdbm import AsyncDatabaseManager, DatabaseConfig
 
     from aweb_secrets.composition import reductions
 
-    restore_ledger, _, _, approvals = reductions(db, ledger_db, configured)
-    PgApprovalStore(db, reductions=approvals)
-    return restore_ledger
+    content = AsyncDatabaseManager(
+        DatabaseConfig(connection_string=configured.database_url, schema=configured.db_schema)
+    )
+    await content.connect()
+    try:
+        restore_ledger, _, _, approvals = reductions(content, ledger_db, configured)
+        PgApprovalStore(content, reductions=approvals)
+        await restore_ledger.reapply()
+    finally:
+        await content.disconnect()
 
 
 @pytest.fixture
@@ -162,7 +171,7 @@ async def test_a_restore_never_reopens_a_cancelled_request(root, production_ledg
     assert await db.fetch_value("SELECT state FROM {{tables.dispatches}}") == restored_to
     async with _manager(production_ledger, configured.db_schema) as ledger_db:
         # The next start's reapply, with the production root's registrations.
-        await (await _next_start(db, ledger_db, configured)).reapply()
+        await _next_start_reapply(ledger_db, configured)
 
     assert await db.fetch_value("SELECT state FROM {{tables.dispatches}}") == "cancelled"
 
@@ -243,7 +252,7 @@ async def test_a_restore_to_an_earlier_state_never_revives_a_withdrawn_run(
     taken["dispatches"] = [{**row, "state": restored_to} for row in taken["dispatches"]]
     await restore(db, taken)
     async with _manager(production_ledger, configured.db_schema) as ledger_db:
-        await (await _next_start(db, ledger_db, configured)).reapply()
+        await _next_start_reapply(ledger_db, configured)
 
     assert await db.fetch_value("SELECT state FROM {{tables.dispatches}}") == "cancelled"
 
@@ -275,7 +284,7 @@ async def test_the_production_roots_approvals_record_to_the_restore_ledger(root,
     await restore(db, taken)
     assert await db.fetch_value("SELECT state FROM {{tables.approvals}}") == "pending"
     async with _manager(production_ledger, configured.db_schema) as ledger_db:
-        await (await _next_start(db, ledger_db, configured)).reapply()
+        await _next_start_reapply(ledger_db, configured)
 
     assert await db.fetch_value("SELECT state FROM {{tables.approvals}}") == "revoked"
 

@@ -719,25 +719,29 @@ def create_service(
                 runtime.db(), ledger_db, settings
             )
             await restore.migrate()
-            active = await _compose(
-                runtime, settings, provider, mailer, committer, response_key, run_dispatch,
-                previous, custody_ledger, tombstones, approval_reductions,
-            )
-            # Before anything is served: a restored content database holds no
-            # value destroyed, and reissues no version allocated, after its backup.
-            await restore.reapply()
-            stop = asyncio.Event()
-            recovery = asyncio.create_task(
-                _recover(active, stop, settings.sweep_interval_seconds)
-            )
-            try:
-                yield
-            finally:
-                stop.set()
+            # From here every transaction Secrets opens, the runtime's own
+            # and the shared installation fence's included, is a restore
+            # transaction: no path can lose a deferral to a plain one.
+            with runtime.restoring(restore):
+                active = await _compose(
+                    runtime, settings, provider, mailer, committer, response_key, run_dispatch,
+                    previous, custody_ledger, tombstones, approval_reductions,
+                )
+                # Before anything is served: a restored content database holds no
+                # value destroyed, and reissues no version allocated, after its backup.
+                await restore.reapply()
+                stop = asyncio.Event()
+                recovery = asyncio.create_task(
+                    _recover(active, stop, settings.sweep_interval_seconds)
+                )
                 try:
-                    await recovery
+                    yield
                 finally:
-                    active = None
+                    stop.set()
+                    try:
+                        await recovery
+                    finally:
+                        active = None
         finally:
             await ledger_db.disconnect()
 

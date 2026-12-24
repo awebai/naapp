@@ -123,3 +123,19 @@ async def test_components_on_the_restoring_manager_bind_to_its_ledger(test_db_fa
     _, restore, _ = await _ledger(test_db_factory)
     reductions = Reductions(restore, max_backup_age=timedelta(days=1))
     reductions.bind("component", RestoringManager(restore))
+
+
+async def test_a_read_only_transaction_works_and_still_refuses_a_leftover(test_db_factory):
+    """A transaction that deferred nothing, a read-only one included, runs
+    only the leftover check, which writes nothing; C3 still refuses."""
+    content, restore, _ = await _ledger(test_db_factory)
+    db = RestoringManager(restore)
+    async with db.transaction() as tx:
+        await tx.execute("SET TRANSACTION READ ONLY")
+        assert await tx.fetch_value("SELECT count(*) FROM {{tables.rows}}") == 0
+    await content.execute(
+        "INSERT INTO {{tables.restore_deferred}} (kind, key, record) VALUES ('noted', '{}', '{}')"
+    )
+    with pytest.raises(Exception, match="outlived"):
+        async with db.transaction() as tx:
+            await tx.execute("SET TRANSACTION READ ONLY")

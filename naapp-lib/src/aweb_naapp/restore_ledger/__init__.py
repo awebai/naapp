@@ -92,11 +92,16 @@ class RestoreLedger:
     def __init__(
         self, content: AsyncDatabaseManager, ledger: AsyncDatabaseManager, *, name: str
     ) -> None:
+        if isinstance(content, RestoringManager):
+            # Its transactions open this ledger's: as content it would recurse.
+            raise ValueError("a restore ledger's content is the raw manager")
         self.content, self.ledger, self.name = content, ledger, name
         self._lock_name = f"aweb_naapp.restore_ledger:{name}"
         self._reducers: dict[str, tuple[Reducer, Reducer]] = {}
         # The connection of each open ledger transaction's body, by identity.
         self._open: set[Any] = set()
+        # Those of them on which something was deferred.
+        self._deferred: set[Any] = set()
 
     def reducer(self, kind: str, reduce: Reducer, *, unconfirmed: Reducer) -> None:
         """Register ``kind``'s reducers. ``reduce`` applies a confirmed entry.
@@ -148,12 +153,16 @@ class RestoreLedger:
                 finally:
                     # Nothing defers once the body has returned or raised.
                     self._open.discard(connection)
+                deferred = connection in self._deferred
+                self._deferred.discard(connection)
                 # One statement: this transaction's staged rows, deleted, and
                 # whether any other staged row is left. A data-modifying CTE's
                 # outer query sees the table before the DELETE, so a leftover
                 # is a visible row of another transaction id: one that
                 # outlived its transaction, since a live one's rows are
                 # invisible until it commits, and it deletes them first.
+                # A transaction that deferred nothing (a read-only one
+                # included) runs only the leftover check, which writes nothing.
                 rows = await tx.fetch_all(
                     "WITH staged AS ("
                     " DELETE FROM {{tables.restore_deferred}}"
@@ -162,6 +171,9 @@ class RestoreLedger:
                     " SELECT EXISTS (SELECT 1 FROM {{tables.restore_deferred}}"
                     "   WHERE txid IS DISTINCT FROM pg_current_xact_id_if_assigned()) AS leftover,"
                     " staged.* FROM (SELECT 1) AS one LEFT JOIN staged ON TRUE"
+                    if deferred
+                    else "SELECT EXISTS (SELECT 1 FROM {{tables.restore_deferred}}) AS leftover,"
+                    " NULL::bigint AS ord"
                 )
                 if rows[0]["leftover"]:
                     raise RestoreRefused(
@@ -212,6 +224,7 @@ class RestoreLedger:
             raise RuntimeError(
                 f"a reduction on the {self.name} is deferred only in RestoreLedger.transaction()"
             )
+        self._deferred.add(connection)
         await connection.execute(
             self.content.prepare_query(
                 "INSERT INTO {{tables.restore_deferred}} (kind, key, record, recoverable_until)"
@@ -437,6 +450,30 @@ def restorable(transitions: Mapping[str, frozenset[str]], from_state: str) -> fr
     )
 
 
+
+class RestoringManager(AsyncDatabaseManager):
+    """The manager an app's components are handed once the app keeps a restore
+    ledger: every transaction opened through it is a restore transaction
+    (:meth:`RestoreLedger.transaction`), so no path can open a plain one and
+    lose a deferral. It shares the ledger content's pool and schema, and
+    everything else behaves as that manager's.
+
+    Autocommit statements (``execute``/``fetch_*`` outside a transaction) stay
+    plain and are not covered; no reduction can hide there, because
+    :meth:`RestoreLedger.defer` refuses outside an open restore transaction."""
+
+    def __init__(self, restore: RestoreLedger) -> None:
+        pool = getattr(restore.content, "_pool", None)
+        if pool is None:
+            raise ValueError("connect the restore ledger's content database first")
+        super().__init__(pool=pool, schema=restore.content.schema)
+        self._restore = restore
+
+    @asynccontextmanager
+    async def transaction(self) -> AsyncIterator[TransactionManager]:
+        async with self._restore.transaction() as tx:
+            yield TransactionManager(tx.connection, self)
+
 class Reductions:
     """One app's restore ledger, as its components defer reductions to it.
 
@@ -537,6 +574,11 @@ NO_RESTORE_LEDGER: Reductions = _RecordsNothing()
 
 
 def _require_content(content: AsyncDatabaseManager, db: AsyncDatabaseManager) -> None:
+    """The same database: one DSN, or one pool for managers built on a pool,
+    such as a RestoringManager."""
+    pool = getattr(content, "_pool", None)
+    if pool is not None and getattr(db, "_pool", None) is pool:
+        return
     if _dsn(content) != _dsn(db):
         raise ValueError("the restore ledger must reduce this component's content database")
 

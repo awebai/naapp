@@ -23,10 +23,10 @@
       "/manifests/v3.json": "d7fd69f9cd6c973ee7a0b624721d55160024dd6705ad8145a7a6d8f0a8e1d028"
     },
     "tasks": {
-      "/.well-known/aweb-app-versions.json": "69137c084dd78da0a7767176a35c36953bed5693d14ffc7fe0cde3ff22f768c1",
-      "/aweb-app.json": "0bd99212bd34abce1d317867ddc22999d35c27a9c169fafe119590ac6788d125",
-      "/manifests/v2.json": "0bd99212bd34abce1d317867ddc22999d35c27a9c169fafe119590ac6788d125"
+      "/.well-known/aweb-app-versions.json": "0cf0063e58559662448cdd987b6aef017cf5bf04bd1fad1fe5054f1b71a609ee",
+      "/aweb-app.json": "1cd35e3273bd6ab07ad08cafaa6213b9fe327091bdaf47afd9c2e9e1a0d7efa6",
+      "/manifests/v2.json": "1cd35e3273bd6ab07ad08cafaa6213b9fe327091bdaf47afd9c2e9e1a0d7efa6"
     }
   },
-  "recorded_from": "folio: aweb d8ee9ed31ad275da7cab3a3cade0006e06587f02, in its own aweb environment; library: naapp, after its manifest declared the grant-read key (every installation re-pins); logs: naapp, after its app.version became 0.2.1 (every installation re-pins); secrets: naapp, after its app.version became 0.2.0 (every installation re-pins); tasks: naapp, after its app.version became 0.1.1 (every installation re-pins)"
+  "recorded_from": "folio: aweb d8ee9ed31ad275da7cab3a3cade0006e06587f02, in its own aweb environment; library: naapp, after its manifest declared the grant-read key (every installation re-pins); logs: naapp, after its app.version became 0.2.1 (every installation re-pins); secrets: naapp, after its app.version became 0.2.0 (every installation re-pins); tasks: naapp, after its app.version became 0.1.2 (every installation re-pins)"
 }

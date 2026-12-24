@@ -18,12 +18,13 @@ def test_logs_reads_its_own_env_prefix(monkeypatch: pytest.MonkeyPatch) -> None:
     assert settings.app_id == "logs"
 
 
-def test_logs_needs_its_databases_and_both_origins(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_logs_needs_its_databases_both_origins_and_its_registry(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in (
         "LOGS_DATABASE_URL",
         "LOGS_PURGE_LEDGER_DATABASE_URL",
         "LOGS_PUBLIC_ORIGIN",
         "LOGS_CONSOLE_ORIGIN",
+        "LOGS_AWID_REGISTRY_URL",
     ):
         monkeypatch.delenv(name, raising=False)
     with pytest.raises(ValueError) as caught:
@@ -34,6 +35,7 @@ def test_logs_needs_its_databases_and_both_origins(monkeypatch: pytest.MonkeyPat
         "purge_ledger_database_url",
         "public_origin",
         "console_origin",
+        "awid_registry_url",
     }
 
 
@@ -193,9 +195,11 @@ def test_an_env_file_in_the_working_directory_is_not_configuration(tmp_path, mon
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("LOGS_AWID_REGISTRY_URL", raising=False)
 
-    assert LogsSettings(
-        database_url="postgresql://localhost/logs",
-        public_origin="https://logs.test",
-        purge_ledger_database_url="postgresql://localhost/ledger",
-        console_origin="https://console.logs.test",
-    ).awid_registry_url == "https://api.awid.ai"
+    with pytest.raises(ValueError) as caught:
+        LogsSettings(
+            database_url="postgresql://localhost/logs",
+            public_origin="https://logs.test",
+            purge_ledger_database_url="postgresql://localhost/ledger",
+            console_origin="https://console.logs.test",
+        )
+    assert {error["loc"][0] for error in caught.value.errors()} == {"awid_registry_url"}  # type: ignore[attr-defined]

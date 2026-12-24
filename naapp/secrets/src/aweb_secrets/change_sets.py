@@ -286,6 +286,48 @@ async def _require_secret(
         raise records.RecordMissing(f"no secret {secret_id}")
 
 
+async def _check_team_grant(
+    tx: TransactionManager,
+    change: Mapping[str, Any],
+    after: Mapping[str, Any],
+    *,
+    authority: AuthorityRecords | None = None,
+) -> None:
+    """Refuse a grant to the whole team unless it names the change's own team and
+    its policy bounds the credential's uses as a whole: an ephemeral agent's
+    identity is new on each run, so a per-principal bucket alone bounds nothing.
+
+    The policy is the one this change set creates, else the stored one; a policy
+    that is neither is refused where the grant is applied.
+    """
+    if after["subject"]["team"] != change["team_id"]:
+        raise ChangeRefused("a grant to the whole team names the installation's own team")
+    rate = next(
+        (
+            item["after"]["rate"]
+            for item in change["changes"]
+            if item["kind"] == "policy" and item["ref"] == after["policy_digest"]
+        ),
+        None,
+    )
+    if rate is None:
+        stored = await records.policy(
+            tx,
+            change["installation_id"],
+            after["policy_digest"],
+            team_id=change["team_id"],
+            authority=authority,
+        )
+        if stored is None:
+            return
+        rate = stored.body["rate"]
+    if not any(bucket["per"] == "secret" for bucket in rate):
+        raise ChangeRefused(
+            "a grant to the whole team needs a per-secret rate bucket",
+            code="team_grant_needs_secret_bucket",
+        )
+
+
 def _request(value: Any) -> dict[str, Any]:
     return json.loads(value) if isinstance(value, str) else dict(value)
 
@@ -317,6 +359,42 @@ class ChangeSets:
         self._draft_limit = draft_limit
         self._internal_destinations = internal_destinations
         self._integrity_key = integrity_key
+
+    async def _approval_terms(
+        self, tx: TransactionManager, change: Mapping[str, Any], *, confirm_in_aw: bool
+    ) -> tuple[str, str, str | None]:
+        """The policy, requester and in-place confirmer of a draft's approval."""
+        installation_id, team_id = change["installation_id"], change["team_id"]
+        drafter = change["drafter"]
+        if drafter["via"] == "team_auth":
+            return change_policy_ref(installation_id, team_id), drafter["principal"], None
+        owner = await self._directory.owner_of(tx, drafter["scope"])
+        if owner is None:
+            raise ChangeRefused("only an owner drafts on the console", code="owner_required")
+        # A console drafter confirms on the same page (design s.8.2), so their
+        # own link is not mailed; a draft confirmed in aw mails it.
+        return (
+            change_policy_ref(installation_id, team_id, drafter["scope"]),
+            owner.principal_did,
+            None if confirm_in_aw else drafter["subject"],
+        )
+
+    async def require_mail_for(
+        self, tx: TransactionManager, change: Mapping[str, Any], *, confirm_in_aw: bool = False
+    ) -> None:
+        """Refuse a draft that would mail a link while mail is unset, before the
+        caller does work outside the database for it (custody sealing a value).
+        Who would be mailed depends on the drafter, never on the items."""
+        policy_ref, requested_by, in_place = await self._approval_terms(
+            tx, change, confirm_in_aw=confirm_in_aw
+        )
+        await self._approvals.require_mail_for(
+            request=change,
+            policy_ref=policy_ref,
+            requested_by=requested_by,
+            in_place=in_place,
+            tx=tx,
+        )
 
     async def draft(
         self,
@@ -381,6 +459,8 @@ class ChangeSets:
         for item in change["changes"]:
             if item["kind"] == "job":
                 await self._validate_job_sources(tx, change, item)
+            elif item["kind"] == "grant" and "team" in item["after"]["subject"]:
+                await _check_team_grant(tx, change, item["after"])
         for item in change["changes"]:
             if item["kind"] == "secret":
                 await self._check_sealed_shape(
@@ -395,20 +475,19 @@ class ChangeSets:
                 code="base_revision_stale",
             )
         drafter = change["drafter"]
+        policy_ref, requested_by, in_place = await self._approval_terms(
+            tx, change, confirm_in_aw=confirm_in_aw
+        )
+        drafted_by = drafter["principal"] if drafter["via"] == "team_auth" else drafter["scope"]
         if drafter["via"] == "team_auth":
-            drafted_by = requested_by = drafter["principal"]
             await self._within_draft_limit(tx, installation_id, drafted_by)
-            policy_ref = change_policy_ref(installation_id, team_id)
-        else:
-            drafted_by = drafter["scope"]
-            owner = await self._directory.owner_of(tx, drafted_by)
-            if owner is None:
-                raise ChangeRefused("only an owner drafts on the console", code="owner_required")
-            requested_by = owner.principal_did
-            policy_ref = change_policy_ref(installation_id, team_id, drafted_by)
         try:
             pending = await self._approvals.mint(
-                request=change, policy_ref=policy_ref, requested_by=requested_by, tx=tx
+                request=change,
+                policy_ref=policy_ref,
+                requested_by=requested_by,
+                in_place=in_place,
+                tx=tx,
             )
         except ApprovalRefused as refused:
             raise ChangeRefused(str(refused), code="no_owner_to_confirm") from None
@@ -1400,6 +1479,8 @@ class ChangeSets:
             elif kind == "grant":
                 grant = GrantRecord.from_after(after)
                 await _require_secret(tx, installation_id, team_id, grant.secret_id)
+                if grant.subject_team is not None:
+                    await _check_team_grant(tx, change, after, authority=authority)
                 if (
                     await records.policy(
                         tx, installation_id, grant.policy_digest, team_id=team_id, authority=authority

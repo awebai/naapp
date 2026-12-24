@@ -185,7 +185,6 @@ async def test_expiry_during_rate_wait_rolls_back_the_admission(db, fence, expir
                 grant=_grant_source_grant(),
                 principal=BOB,
                 request=_request(secret_ref=child["ref"]),
-                attestation=None,
                 now=NOW,
                 clock=lambda: at,
             )

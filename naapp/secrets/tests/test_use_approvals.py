@@ -158,7 +158,6 @@ POLICY_BODY: dict[str, Any] = {
     "open_request": True,
     "request": {"max_bytes": 65536},
     "result": {"max_bytes": 65536},
-    "requires_attestation": None,
     "distinct_approver": "not_required",
 }
 SECRET: dict[str, Any] = {
@@ -260,7 +259,6 @@ async def request(uses: Uses, request_id: str = "req_1", *, body: bytes = BODY, 
             grant=uses.grant,
             principal=REQUESTER,
             request=use_request(request_id, body),
-            attestation=None,
             now=uses.clock(),
         )
         assert admission.approval_required
@@ -355,7 +353,6 @@ async def test_changed_parameters_after_approval_are_refused(uses):
                 grant=uses.grant,
                 principal=REQUESTER,
                 request=use_request(body=b'{"amount_minor_units":999999}'),
-                attestation=None,
                 now=uses.clock(),
             )
     assert refused.value.code == "idempotency_conflict"
@@ -578,7 +575,6 @@ async def test_a_grant_revoked_before_the_approval_is_requested_is_refused_as_re
             grant=uses.grant,
             principal=REQUESTER,
             request=use_request(),
-            attestation=None,
             now=uses.clock(),
         )
     async with uses.world.db.transaction() as tx:

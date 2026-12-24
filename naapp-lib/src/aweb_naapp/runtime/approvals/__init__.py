@@ -35,6 +35,7 @@ from aweb_naapp.runtime.approvals.model import (
     Purpose,
     Refusal,
     RequesterView,
+    SessionPresentation,
 )
 from aweb_naapp.runtime.approvals.request import (
     RequestNotCanonical,
@@ -83,6 +84,7 @@ __all__ = [
     "Refusal",
     "RequestNotCanonical",
     "RequesterView",
+    "SessionPresentation",
     "canonical_request",
     "challenge_binding",
     "parse_request_json",

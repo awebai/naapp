@@ -3,7 +3,6 @@
 import asyncio
 import json
 from copy import deepcopy
-from urllib.parse import quote
 
 import pytest
 import uvicorn
@@ -97,17 +96,11 @@ async def test_job_runner_controls_reauth_and_invalid_draft(
             await expect(other.locator("#console-reauth")).to_be_visible()
 
 
-async def confirm_from_email(world, page, origin, draft):
-    [token] = [
-        token
-        for approval_id, token in world.inbox.links["alice@acme.com"]
-        if approval_id == draft["approval_id"]
-    ]
+async def confirm_in_place(page, origin, draft):
     try:
-        await page.goto(origin + "/approvals#token=" + quote(token))
+        await page.goto(origin + ROOT + "/" + draft["change_id"] + "/review")
     except BrowserError:
-        raise AssertionError("the canonical approval page could not be opened") from None
-    await wait_for_review(page, origin + ROOT + "/" + draft["change_id"] + "/review")
+        raise AssertionError("the draft's review page could not be opened") from None
     await expect(page.get_by_role("button", name="Confirm with your passkey")).to_be_enabled()
     await page.get_by_role("button", name="Confirm with your passkey").click()
     await expect(page.locator("#form-status")).to_have_attribute("data-state", "applied")
@@ -122,6 +115,24 @@ async def save_form(page, origin):
         "change_id": projection["change"]["change_id"],
         "approval_id": projection["approval_id"],
     }
+
+
+async def test_the_drafting_owner_confirms_on_the_review_page_without_the_link(
+    world, browser, service
+):
+    async with await browser.new_context() as context:
+        page, _, _ = await enrolled_page(world, context, service)
+        await page.goto(service + "/runners/new")
+        await page.get_by_label("Runner name", exact=True).fill("Build runner")
+        await page.get_by_label("Allowed job IDs (comma-separated)", exact=True).fill("deploy")
+        await page.get_by_label("Reason for this change", exact=True).fill("Register a runner")
+        draft = await save_form(page, service)
+        await page.get_by_role("button", name="Confirm with your passkey").click()
+        await expect(page.locator("#form-status")).to_have_attribute("data-state", "applied")
+    state = await world.db.fetch_value(
+        "SELECT state FROM {{tables.change_sets}} WHERE change_id=$1", draft["change_id"]
+    )
+    assert state == "applied"
 
 
 @pytest.mark.parametrize("width", [375, 1440])
@@ -143,7 +154,7 @@ async def test_job_runner_drafts_confirm_through_canonical_writer(
             },
         )
         assert configured.status == 201
-        await confirm_from_email(world, page, service, await configured.json())
+        await confirm_in_place(page, service, await configured.json())
 
         body = after()
         await page.goto(service + "/runners/new")
@@ -157,7 +168,7 @@ async def test_job_runner_drafts_confirm_through_canonical_writer(
         )
         runner_draft = await save_form(page, service)
         assert await world.db.fetch_value("SELECT count(*) FROM {{tables.runners}}") == 0
-        await confirm_from_email(world, page, service, runner_draft)
+        await confirm_in_place(page, service, runner_draft)
         code = await page.locator("#runner-registration-result code").text_content()
         if not code:
             raise AssertionError("runner registration material was not shown after confirmation")
@@ -201,9 +212,9 @@ async def test_job_runner_drafts_confirm_through_canonical_writer(
         job_draft = await save_form(page, service)
         await page.reload()
         assert await world.db.fetch_value("SELECT count(*) FROM {{tables.current_jobs}}") == 0
-        await expect(page.get_by_role("button", name="Confirm with your passkey")).to_be_disabled()
+        await expect(page.get_by_role("button", name="Confirm with your passkey")).to_be_enabled()
         await page.screenshot(path=tmp_path / f"job-pending-review-{width}.png", full_page=True)
-        await confirm_from_email(world, page, service, job_draft)
+        await confirm_in_place(page, service, job_draft)
         async with world.db.transaction() as tx:
             stored = await current_job(tx, INSTALLATION_ID, body["job_id"])
         assert stored.after == body

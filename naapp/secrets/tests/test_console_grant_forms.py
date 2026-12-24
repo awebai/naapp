@@ -5,10 +5,10 @@ HO6's complete vault-backed configuration journey remains separate.
 """
 
 from copy import deepcopy
-from urllib.parse import quote
 
 import pytest
 from aweb_naapp.console import CONSOLE_HEADERS
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.roles import unassign
 from aweb_naapp_testing.owner_acts import INSTALLATION_ID
 from playwright.async_api import expect
@@ -23,7 +23,7 @@ from tests.test_change_records import SECRET
 from tests.test_change_sets import ALICE, TEAM, enrol_owner
 from tests.test_change_sets import world as _world
 from tests.test_console_changes import ROOT, approve, clients, sign_in
-from tests.test_console_forms import enrolled_page, wait_for_review
+from tests.test_console_forms import enrolled_page
 from tests.test_console_forms import service as _service
 from tests.test_console_ui_browser import browser as _browser
 from tests.test_graph_mailbox import MAILBOX, SENDER, graph_secret
@@ -64,9 +64,7 @@ async def test_owner_confirms_a_graph_mailbox_draft_in_the_browser(
         assert response.status == 201
         draft = await response.json()
         assert await world.db.fetch_value("SELECT count(*) FROM {{tables.grants}}") == 0
-        [(_, token)] = world.inbox.links["alice@acme.com"]
-        await page.goto(service + "/approvals#token=" + quote(token, safe=""))
-        await wait_for_review(page, service + ROOT + "/" + draft["change_id"] + "/review")
+        await page.goto(service + ROOT + "/" + draft["change_id"] + "/review")
         await page.get_by_role("button", name="Confirm with your passkey").click()
         await expect(page.locator("#form-status")).to_have_attribute("data-state", "applied")
 
@@ -142,7 +140,11 @@ async def secret(world):
 def configuration(secret):
     return {
         "secret_ref": secret.ref,
+        "who": "role",
+        "agents": [],
         "role": "secrets.role.deployers",
+        "access": "operation",
+        "destinations": [],
         "operation_id": "read-status",
         "method": "GET",
         "url": "https://api.payments.example/v1/status",
@@ -170,7 +172,7 @@ async def test_grant_page_and_draft_require_the_current_owner_session(world, sec
         assert (await agent.post(DRAFT, json=configuration(secret))).status_code == 404
         assert (await human.post(DRAFT, json=configuration(secret))).status_code == 403
         async with world.db.transaction() as tx:
-            await unassign(tx, ALICE, OWNER_ROLE)
+            await unassign(tx, ALICE, OWNER_ROLE, reductions=NO_RESTORE_LEDGER)
         assert (await human.get(PAGE)).status_code == 303
         assert (
             await human.post(DRAFT, json=configuration(secret), headers=headers)
@@ -259,7 +261,9 @@ async def test_owner_creates_and_confirms_role_access_in_browser(
         page, _, _ = await enrolled_page(world, context, service)
         await page.goto(service + PAGE)
         await page.get_by_label("Secret name", exact=True).fill(secret.ref)
+        await page.get_by_role("radio", name="A Secrets role").check()
         await page.get_by_label("Role", exact=True).fill("secrets.role.deployers")
+        await page.get_by_role("radio", name="One exact operation").check()
         await page.get_by_label("Operation name", exact=True).fill("read-status")
         await page.get_by_label("Destination URL", exact=True).fill(
             "https://api.payments.example/v1/status"
@@ -290,9 +294,7 @@ async def test_owner_creates_and_confirms_role_access_in_browser(
         assert response.status == 201
         draft = await response.json()
         assert await world.db.fetch_value("SELECT count(*) FROM {{tables.grants}}") == 0
-        [(_, token)] = world.inbox.links["alice@acme.com"]
-        await page.goto(service + "/approvals#token=" + quote(token, safe=""))
-        await wait_for_review(page, service + ROOT + "/" + draft["change_id"] + "/review")
+        await page.goto(service + ROOT + "/" + draft["change_id"] + "/review")
         await expect(page.get_by_role("button", name="Confirm with your passkey")).to_be_enabled()
         await page.screenshot(path=tmp_path / f"review-{width}-{scheme}.png", full_page=True)
         await page.get_by_role("button", name="Confirm with your passkey").click()
@@ -310,6 +312,8 @@ async def fill_grant(page, secret, *, invalid=None):
         "projection": "/status",
         **(invalid or {}),
     }
+    await page.get_by_role("radio", name="A Secrets role").check()
+    await page.get_by_role("radio", name="One exact operation").check()
     for name, value in values.items():
         await page.locator("#grant-" + name).fill(value)
 

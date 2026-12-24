@@ -3,6 +3,7 @@
 from dataclasses import replace
 
 import pytest
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.roles import assign, principal_key, roles_of, unassign
 
 from aweb_secrets import jobs, records
@@ -192,7 +193,7 @@ async def test_confirmed_candidates_and_real_admission_agree_after_narrowing(
         assert (await _admit(db, fence, request=_named())).grant_id == grant.grant_id
     async with db.transaction() as tx:
         if narrow == "role":
-            await unassign(tx, principal_key(ALICE), role)
+            await unassign(tx, principal_key(ALICE), role, reductions=NO_RESTORE_LEDGER)
         else:
             await records.revoke_grant(tx, INSTALLATION, grant.grant_id)
     assert await candidates(db) == []

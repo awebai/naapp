@@ -11,8 +11,8 @@ transaction, and every step refuses rather than guesses:
    so a replay returns the first intent and is never admitted again;
 4. the secret must be enabled and confirmed, and a grant to the principal or one
    of its secrets roles must cover the request;
-5. that grant's policy must admit it: the action, the time window, the
-   attestation predicates, then one token from each of its rate buckets, taken
+5. that grant's policy must admit it: the action, the time window, then one
+   token from each of its rate buckets, taken
    through the shared :mod:`aweb_naapp.ratelimit`.
 
 Candidate grants are tried in a fixed order, grants to the principal before
@@ -33,7 +33,6 @@ from typing import Any
 from aweb_naapp import ratelimit
 from aweb_naapp.idempotency import IdempotencyConflict, IdempotencyExpired, claim
 from aweb_naapp.roles import PrincipalKey, hold_role, principal_key, roles_of
-from aweb_naapp.runtime.attestation import VerifiedAttestation
 from aweb_naapp.runtime.authorization import Grant
 from aweb_naapp.runtime.installation import (
     AdmittedInstallation,
@@ -134,7 +133,7 @@ def use_coverage_refusal(
 
     The caller supplies an active use-grant candidate, its matching policy,
     and the CURRENT definition for operation_id (or None when missing).
-    Parameters, windows, rates, attestation and live fences remain admission's
+    Parameters, windows, rates and live fences remain admission's
     responsibility; None does not promise a future request will be admitted.
     """
     if operation_id is None:
@@ -241,7 +240,6 @@ async def admit_use(
     grant: Grant,
     principal: Principal,
     request: UseRequest,
-    attestation: VerifiedAttestation | None,
     now: datetime,
     derived_max_ttl_s: int = DEFAULT_MAX_TTL_S,
     clock: Callable[[], datetime] = derived_lineage.utc_now,
@@ -252,8 +250,7 @@ async def admit_use(
     ``clock`` stays live across database waits; it is separate from the policy
     and rate timestamp ``now``. Pass the current deployment's derived TTL cap.
 
-    ``attestation`` is the verified principal attestation that accompanied the
-    request, or None when it carried none. The principal's secrets roles are
+    The principal's secrets roles are
     held until the caller's transaction ends, after the installation fence and
     before anything else, so a role cannot be withdrawn under an admission.
     Everything after that runs in a savepoint: a refusal leaves no claimed
@@ -281,7 +278,6 @@ async def admit_use(
                 roles,
                 principal,
                 request,
-                attestation,
                 now,
                 derived_max_ttl_s,
                 clock,
@@ -338,7 +334,6 @@ async def _admit_once(
     roles: list[str],
     principal: Principal,
     request: UseRequest,
-    attestation: VerifiedAttestation | None,
     now: datetime,
     derived_max_ttl_s: int,
     clock: Callable[[], datetime],
@@ -400,7 +395,7 @@ async def _admit_once(
     )
     candidates = sorted(
         (g for g in grants if g.capability == "use"),
-        key=lambda g: (g.subject_principal is None, g.grant_id),
+        key=lambda g: (g.subject_rank, g.grant_id),
     )
     if stored is None or not candidates:
         raise AdmissionRefused("grant_missing")
@@ -444,8 +439,6 @@ async def _admit_once(
         refusal = _covers(candidate, policy, request, stored.record.sensitivity, operation)
         if refusal is None and not policy.window_open(now):
             refusal = "policy_window_closed"
-        if refusal is None and not policy.attestation_satisfied(attestation):
-            refusal = "attestation_unavailable"
         retry_after_s = 0
         if refusal is None:
             charges = _charges(installation, stored.record.secret_id, key.principal_did, policy)

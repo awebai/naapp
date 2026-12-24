@@ -33,8 +33,7 @@ and secrets signs every assignment it hands the runner.
 
 ## Signed bytes
 
-Both artifacts use the form of
-[principal attestation](principal-attestation.md#signed-bytes):
+Both artifacts use one form:
 
 ```text
 signing bytes = "<type>/1\n" || canonical_json(payload)

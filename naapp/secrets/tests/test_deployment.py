@@ -42,9 +42,12 @@ def inputs():
         "awid_registry_url",
     ],
 )
-def test_customer_identity_and_authority_inputs_are_required(name):
+def test_customer_identity_and_authority_inputs_are_required(name, monkeypatch):
     configured = inputs()
     configured.pop(name)
+    # Missing means missing from the environment too, whatever started the run.
+    for variable in ("SECRETS_" + name.upper(), "SECRETS_" + name.upper() + "_FILE"):
+        monkeypatch.delenv(variable, raising=False)
     with pytest.raises(ValidationError):
         DeploymentSettings(_env_file=None, **configured)
 

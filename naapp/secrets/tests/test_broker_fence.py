@@ -86,7 +86,6 @@ def authority(fence, admission, request, dispatch_id, **options):
         request=request,
         dispatch_id=dispatch_id,
         headers=(),
-        attestation=None,
         clock=options.pop("clock", lambda: NOW),
         derived_max_ttl_s=3600,
         internal_destinations=InternalDestinations.DISABLED,

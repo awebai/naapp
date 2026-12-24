@@ -35,6 +35,7 @@ from aweb_naapp.egress import (
     EgressRefused,
     InternalDestinations,
 )
+from aweb_naapp.email import MailNotConfigured
 from aweb_naapp.hooks.commitment import CommitmentContext
 from aweb_naapp.hooks.producer import HookProducerFactory, RegistrationView
 from aweb_naapp.hooks.strictjson import Refused as HookRefused
@@ -282,8 +283,7 @@ class _RepeatFence:
     """The repeat's authority, re-read from stored rows in one transaction.
 
     BrokerFence compares the original's exact intent: principal, generation,
-    grant, policy, the frozen operation digest and secret version. There is
-    no attestation evidence to replay, so a policy that requires one refuses.
+    grant, policy, the frozen operation digest and secret version.
     """
 
     def __init__(
@@ -467,7 +467,6 @@ class BrokerRequests:
             request=inputs.request,
             dispatch_id=dispatch_id,
             headers=inputs.headers,
-            attestation=submission.authorization.attestation,
             clock=self._clock,
             derived_max_ttl_s=self._derived_max_ttl_s,
             internal_destinations=self._internal_destinations,
@@ -678,7 +677,6 @@ class BrokerRequests:
                         grant=auth.grant,
                         principal=auth.principal,
                         request=inputs.request,
-                        attestation=auth.attestation,
                         now=self._clock(),
                         clock=self._clock,
                         derived_max_ttl_s=self._derived_max_ttl_s,
@@ -821,6 +819,10 @@ class BrokerRequests:
                     await fence.check_authority(
                         attempt, await self._machine(view).get(attempt, dispatch_id)
                     )
+            except MailNotConfigured as exc:
+                # The use waits for an approver's mailed link. The attempt's
+                # savepoint has unwound: no context, audit or dispatch remains.
+                refused = AdmissionRefused(exc.code)
             except (AdmissionRefused, UseApprovalRefused, HookRefused, UseAuditUnavailable) as exc:
                 refused = (
                     exc
@@ -1355,7 +1357,6 @@ class BrokerRequests:
                 request=inputs.request,
                 dispatch_id=continuation_id,
                 headers=inputs.headers,
-                attestation=None,
                 clock=self._clock,
                 derived_max_ttl_s=self._derived_max_ttl_s,
                 internal_destinations=self._internal_destinations,

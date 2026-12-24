@@ -16,9 +16,6 @@ class LogsSettings(NaappSettings):
     model_config = SettingsConfigDict(env_prefix="LOGS_", env_file=None, extra="ignore")
 
     app_id: str = Field(default="logs")
-    # The registry the deployment's teams are registered at: no default, so a
-    # deployment never trusts a registry it did not name.
-    awid_registry_url: str = Field(min_length=1)
     # The purge ledger's database (design §B6): one tombstone per purged event,
     # reapplied before Logs serves. It must be a database of its own, never
     # restored from a backup of the content database.

@@ -11,7 +11,6 @@ from typing import Any
 import pytest
 
 from aweb_naapp.manifest import (
-    Attestation,
     Manifest,
     ManifestError,
     check_v1_variant,
@@ -92,19 +91,6 @@ def test_load(case: dict[str, Any]) -> None:
 @pytest.mark.parametrize("case", V2["raw_cases"], ids=lambda c: c["name"])
 def test_load_raw_bytes(case: dict[str, Any]) -> None:
     _assert_outcome(case["bytes"].encode("utf-8"), case["expected"])
-
-
-@pytest.mark.parametrize("case", V2["call_cases"], ids=lambda c: c["name"])
-def test_invocation_context(case: dict[str, Any]) -> None:
-    manifest = load_manifest(_manifest_bytes(case), reserved_names=RESERVED)
-    raw = case["attestation"]
-    attestation = None if raw is None else Attestation(verified=raw["verified"], payload=raw.get("payload"))
-    try:
-        manifest.check_invocation_context(case["tool"], attestation)
-        got = "context_allowed"
-    except ManifestError as refused:
-        got = refused.code
-    assert got == case["expected"]
 
 
 @pytest.mark.parametrize("case", V2["answer_payload_cases"], ids=lambda c: c["name"])

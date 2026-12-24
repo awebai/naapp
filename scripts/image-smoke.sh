@@ -94,7 +94,7 @@ case "$app" in
     content=$(url_of "${databases[0]}")
     ledger=$(url_of "${databases[1]}")
     if [ "$app" = secrets ]; then
-      operator='{"SECRETS_MAX_BACKUP_AGE_SECONDS": "2592000", "SECRETS_EMAIL_SMTP_HOST": "smtp.image-smoke.test", "SECRETS_EMAIL_FROM": "secrets@image-smoke.test"}'
+      operator='{"SECRETS_MAX_BACKUP_AGE_SECONDS": "2592000"}'
       ledger_file=secrets-custody-ledger-database-url
     else
       operator='{"LOGS_EMAIL_SMTP_HOST": "smtp.image-smoke.test", "LOGS_EMAIL_FROM": "logs@image-smoke.test"}'
@@ -123,7 +123,8 @@ esac
 chmod 0755 "$keys"
 chmod 0644 "$keys"/*
 if [ "${#run_env[@]}" -eq 0 ]; then
-  run_env=(--env "${prefix}_DATABASE_URL=$database_url" --env "${prefix}_APP_KEY_FILES=$key_files")
+  run_env=(--env "${prefix}_DATABASE_URL=$database_url" --env "${prefix}_APP_KEY_FILES=$key_files"
+    --env "${prefix}_AWID_REGISTRY_URL=https://registry.image-smoke.test")
 fi
 
 # serve <image> <expected deployment JSON> <docker run options...>: starts the

@@ -14,7 +14,13 @@ from aweb_secrets import records
 from aweb_secrets.change import MAX_REASON_CHARS
 from aweb_secrets.client_assertion import MAX_PEM_BYTES
 from aweb_secrets.console_changes import ConsoleChanges, _errors
-from aweb_secrets.console_forms.grants import grant_forms_router
+from aweb_secrets.console_forms.grants import (
+    grant_forms_router,
+    policy_fields,
+    where_fields,
+    who_fields,
+)
+from aweb_secrets.principal_display import SeenAgent, permanent_agents
 from aweb_secrets.secret import (
     ASSERTION_ALGORITHMS,
     KINDS,
@@ -112,17 +118,21 @@ def _kind_fields(prefix: str, *, fixed_kind: str | None = None) -> str:
             identity = f"{prefix}-{kind}-{name}-field"
             label = name.replace("_", " ").capitalize()
             if reference:
-                label += " field ID"
+                label += " field"
             if name in optional:
                 label += " (optional)"
-            attributes = (
-                'data-field="' + name + '" pattern="[A-Za-z0-9_-]{1,128}" maxlength="128"'
-                if reference else 'data-value="' + name + '" type="password"'
-            )
+            if reference:
+                # Filled with the chosen item's fields; a value never reaches the page.
+                fields.append(
+                    f'<label for="{identity}">{label}</label><select id="{identity}" '
+                    f'data-field="{name}"' + (" required" if name in required else "") + ">"
+                    '<option value="">Choose an item first</option></select>'
+                )
+                continue
             fields.append(
                 f'<label for="{identity}">{label}</label><input id="{identity}" '
-                f'{attributes} autocomplete="off" spellcheck="false"'
-                + (" required" if name in required and (reference or name != "username") else "")
+                f'data-value="{name}" type="password" autocomplete="off" spellcheck="false"'
+                + (" required" if name in required and name != "username" else "")
                 + ">"
             )
         fields.append("</fieldset>")
@@ -153,23 +163,91 @@ def _secret_fields(prefix: str) -> str:
 
 def _reference_form(installation_id: str, credential_version: int) -> str:
     action = "/installations/" + installation_id + "/onepassword/references"
+    browse = "/installations/" + installation_id + "/onepassword/browse"
     return (
-        "<p>Select the item and field IDs from your connected vault. Enter references here; "
-        "the field values stay in 1Password. Review and confirm the draft before agents can use it.</p>"
+        "<p>Pick the vault, item and fields from your team’s 1Password. Only their names "
+        "are shown here; the values stay in 1Password and are read at each use. "
+        "Review and confirm the draft before agents can use it.</p>"
+        "<p>Keep a vault only for your agents’ credentials: the service account can read "
+        "every item in the vaults it is given.</p>"
         f'<form id="onepassword-reference" method="post" action="{escape(action, quote=True)}" '
-        f'data-installation="{escape(installation_id, quote=True)}">'
+        f'data-installation="{escape(installation_id, quote=True)}" '
+        f'data-browse="{escape(browse, quote=True)}">'
         f'<input type="hidden" name="credential_version" value="{credential_version}">'
         + _secret_fields("reference")
-        + '<label for="reference-vault">Vault ID</label>'
-        '<input id="reference-vault" name="vault_id" autocomplete="off" spellcheck="false" '
-        'pattern="[a-z0-9]{26}" minlength="26" maxlength="26" required>'
-        '<label for="reference-item">Item ID</label>'
-        '<input id="reference-item" name="item_id" autocomplete="off" spellcheck="false" '
-        'pattern="[a-z0-9]{26}" minlength="26" maxlength="26" required>'
+        + '<label for="reference-vault">Vault</label>'
+        '<select id="reference-vault" name="vault_id" required>'
+        '<option value="">Loading your vaults…</option></select>'
+        '<label for="reference-item">Item</label>'
+        '<select id="reference-item" name="item_id" required disabled>'
+        '<option value="">Choose a vault first</option></select>'
         + _kind_fields("reference")
         + '<label for="reference-reason">Reason for this change (optional)</label>'
         '<input id="reference-reason" name="reason" autocomplete="off">'
         '<button type="submit">Save a reference draft</button></form>'
+    )
+
+
+def _credential_page(
+    installation_id: str, team_id: str, agents: list[SeenAgent], credential_version: int | None
+) -> str:
+    """The one page (design s.8.2): name and kind, where the value lives, where
+    it may be used, who, approval; then the frozen change, confirmed here."""
+    root = "/installations/" + installation_id
+    connected = credential_version is not None
+    onepassword = (
+        '<fieldset data-backend="onepassword">'
+        "<p>Pick the vault, item and fields; only their names are shown here, and the "
+        "values stay in 1Password, read at each use. Keep a vault only for your agents’ "
+        "credentials: the service account can read every item in the vaults it is given.</p>"
+        '<label for="reference-vault">Vault</label>'
+        '<select id="reference-vault" name="vault_id" required>'
+        '<option value="">Loading your vaults…</option></select>'
+        '<label for="reference-item">Item</label>'
+        '<select id="reference-item" name="item_id" required disabled>'
+        '<option value="">Choose a vault first</option></select>'
+        + _kind_fields("reference")
+        + "</fieldset>"
+        if connected
+        else "<p>Your team has not connected 1Password. "
+        '<a href="/backend-credentials/onepassword/new">Connect 1Password</a> '
+        "to keep values there, or type the value here.</p>"
+    )
+    return (
+        "<h1>Add a credential</h1>"
+        "<p>Your agents use it without seeing its value. Nothing changes until you review "
+        "this one change and confirm it with your passkey, on this page.</p>"
+        f'<form id="credential-page" class="form" data-installation="{escape(installation_id, quote=True)}" '
+        f'data-draft="{escape(root + "/credentials/drafts", quote=True)}" '
+        f'data-reference="{escape(root + "/onepassword/references", quote=True)}" '
+        f'data-browse="{escape(root + "/onepassword/browse", quote=True)}" '
+        f'data-credential-version="{credential_version or ""}">'
+        '<fieldset class="card"><legend>The credential</legend>'
+        + _secret_fields("native")
+        + '</fieldset><fieldset class="card"><legend>Where the value lives</legend>'
+        '<p><label><input type="radio" name="backend" value="onepassword"'
+        + (" checked" if connected else " disabled")
+        + "> In your team’s 1Password</label></p>"
+        + onepassword
+        + '<p><label><input type="radio" name="backend" value="native"'
+        + ("" if connected else " checked")
+        + "> Typed in here, sealed by Secrets</label></p>"
+        '<fieldset data-backend="native">'
+        + _kind_fields("native")
+        + "</fieldset></fieldset>"
+        + where_fields()
+        + who_fields(team_id, agents, roles=False)
+        + policy_fields()
+        + '<p><label for="credential-reason">Reason for this change (optional)</label><br>'
+        f'<textarea id="credential-reason" name="reason" rows="2" maxlength="{MAX_REASON_CHARS}">'
+        "</textarea></p>"
+        '<button class="btn primary" type="submit">Review this change</button></form>'
+        + _STATUS
+        + '<section id="credential-review" hidden>'
+        + _REVIEW.replace("<h1>Review changes</h1>", "<h2>Review and confirm</h2>")
+        + "</section>"
+        '<script src="/console-forms/grants.js" defer></script>'
+        + _SCRIPT
     )
 
 
@@ -180,7 +258,8 @@ def _native_form(installation_id: str, record: SecretRecord | None = None) -> st
     return (
         '<p>Your value is sealed when you save the draft. Confirm it with your passkey '
         'before agents can use it.</p>'
-        f'<form id="native-secret" method="post" action="{escape(action, quote=True)}">'
+        f'<form id="native-secret" method="post" action="{escape(action, quote=True)}" '
+        f'data-installation="{escape(installation_id, quote=True)}">'
         + (_secret_fields("native") if record is None else "")
         + _kind_fields("native", fixed_kind=record.kind if record else None)
         + '<label for="native-reason">Reason for this change (optional)</label>'
@@ -246,6 +325,32 @@ def console_forms_router(*, changes: ConsoleChanges) -> APIRouter:
         return shell.console_page(
             title="Create a secret" if include_native else "Link a 1Password secret",
             session=current, body_html=body + _STATUS + _SCRIPT,
+        )
+
+    @router.get("/credentials/new", response_class=HTMLResponse)
+    async def credential_page(request: Request) -> Response:
+        try:
+            current = await session(request)
+        except HTTPException as refused:
+            return shell.refused_page(refused)
+        async with _errors(changes.console, current):
+            installation_id = await changes.installation_for_session(current)
+            admitted = await changes._installation(current, installation_id)
+            async with changes.console.db.transaction() as tx:
+                await changes._owner(tx, current, admitted)
+                version = await tx.fetch_value(
+                    "SELECT active_version FROM {{tables.onepassword_credentials}} "
+                    "WHERE installation_id=$1 AND team_id=$2",
+                    admitted.installation_id,
+                    admitted.team_id,
+                )
+                agents = await permanent_agents(tx, team_id=admitted.team_id)
+                await changes.console.fence.check(tx, admitted)
+                changes._unexpired(current)
+        return shell.console_page(
+            title="Add a credential",
+            session=current,
+            body_html=_credential_page(installation_id, admitted.team_id, agents, version),
         )
 
     @router.get("/secrets/new", response_class=HTMLResponse)

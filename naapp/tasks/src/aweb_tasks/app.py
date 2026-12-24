@@ -18,6 +18,7 @@ from aweb_naapp.runtime.health import mount_health
 from aweb_naapp.runtime.installation import InstallationRefused, apply_installation_migrations
 from aweb_naapp.runtime.operator_egress import OperatorEgress
 from aweb_naapp.runtime.team_auth import refusal
+from awid.dns_verify import DomainVerifier
 from awid.external_authority import TXTOutcomeResolver
 from awid.standing_clock import TimeInterval
 from fastapi import Body, Depends, FastAPI, HTTPException, Request
@@ -30,6 +31,9 @@ from aweb_tasks.decisions import Code, TaskStatus
 from aweb_tasks.store import Clock, Fields, TaskRefused, TaskStore, utc_now
 
 MIGRATIONS_PATH = Path(__file__).resolve().parent / "migrations"
+HOSTED_ORIGINS = frozenset({
+    "https://tasks.aweb.ai",
+})
 
 # The HTTP status of each refusal: a missing task is not found; every other
 # refusal is the task's or lease's state conflicting with the request.
@@ -126,6 +130,7 @@ def create_app(
     *,
     awid_transport: httpx.AsyncBaseTransport | None = None,
     awid_txt_resolver: TXTOutcomeResolver | None = None,
+    awid_domain_verifier: DomainVerifier | None = None,
     resolver: Resolver | None = None,
     clock: Clock = utc_now,
     standing_clock: Callable[[], TimeInterval | None] | None = None,
@@ -139,9 +144,11 @@ def create_app(
         module_name="tasks",
         migrations_path=MIGRATIONS_PATH,
         manifest_path=MANIFEST_PATH,
+        hosted_origins=HOSTED_ORIGINS,
         stores=(apply_installation_migrations,),
         awid_transport=awid_transport,
         awid_txt_resolver=awid_txt_resolver,
+        awid_domain_verifier=awid_domain_verifier,
         egress=OperatorEgress.from_settings(resolved, resolver=resolver),
         standing_clock=standing_clock,
     )

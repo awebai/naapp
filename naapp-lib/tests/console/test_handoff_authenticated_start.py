@@ -7,12 +7,14 @@ import httpx
 import pytest
 from aweb_naapp_testing import REGISTRY_URL, SERVICE_TOKEN, Member
 from awid.did import stable_id_from_did_key
+from awid.registry import RegistryClient
 from fastapi import FastAPI, Request
 
 from aweb_naapp.console import ClientIdentity, LoginLimiter
 from aweb_naapp.console.handoff_store import HandoffStore, handoff_start_router
 from aweb_naapp.runtime.origins import split_origins
 from aweb_naapp.runtime.team_auth import AWIDTeamCache, authenticate_request
+from aweb_naapp.runtime.team_server import TeamServerDirectory
 from tests.console.test_handoff_store import ORIGIN, handoff_db, start_body
 
 __all__ = ["handoff_db"]
@@ -32,15 +34,19 @@ async def signed_start(handoff_db, registry, request):
         service_token=SERVICE_TOKEN,
         transport=registry.transport,
     )
+    identity = RegistryClient(REGISTRY_URL, transport=registry.transport)
 
     async def principal(request: Request):
-        return await authenticate_request(request, public_origin=API, team_cache=cache)
+        return await authenticate_request(
+            request, public_origin=API, team_cache=cache, identity_registry=identity
+        )
 
     api = FastAPI()
     api.include_router(
         handoff_start_router(
             store=HandoffStore(handoff_db),
             principal=principal,
+            team_servers=TeamServerDirectory(team_cache=cache, transport=registry.transport),
             limiter=LoginLimiter(
                 handoff_db,
                 client_identity=ClientIdentity(),

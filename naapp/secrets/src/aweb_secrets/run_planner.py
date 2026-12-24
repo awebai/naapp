@@ -21,7 +21,6 @@ from uuid import UUID
 
 from aweb_naapp.egress import InternalDestinations
 from aweb_naapp.roles import hold_role, principal_key, roles_of
-from aweb_naapp.runtime.attestation import VerifiedAttestation
 from aweb_naapp.runtime.authorization import Grant
 from aweb_naapp.runtime.installation import (
     AdmittedInstallation,
@@ -86,9 +85,8 @@ async def _runner(tx, installation: AdmittedInstallation, job: jobs.JobDefinitio
     return runner
 
 
-def _policy_valid(policy: Policy, now: datetime, attestation: VerifiedAttestation | None) -> None:
+def _policy_valid(policy: Policy, now: datetime) -> None:
     _require(policy.window_open(now), "policy_window_closed")
-    _require(policy.attestation_satisfied(attestation), "attestation_unavailable")
 
 
 async def _mint(
@@ -187,7 +185,6 @@ class RunPlanner:
         candidate_job: jobs.JobDefinition,
         runner_id: str,
         params: Mapping[str, Any],
-        attestation: VerifiedAttestation | None = None,
         selected_ref: str | None = None,
     ) -> PreparedRun:
         """Prepare a fresh fixed-selector or ordinary-child run, without admitting or enabling it.
@@ -225,7 +222,7 @@ class RunPlanner:
                 candidates.append(
                     sorted(
                         (g for g in grants if g.capability == "run"),
-                        key=lambda g: (g.subject_principal is None, g.grant_id),
+                        key=lambda g: (g.subject_rank, g.grant_id),
                     )
                 )
             if selected_ref is not None:
@@ -235,7 +232,8 @@ class RunPlanner:
                     revoked = await tx.fetch_value(
                         "SELECT EXISTS(SELECT 1 FROM {{tables.grants}} WHERE installation_id=$1"
                         " AND team_id=$2 AND secret_id=$3 AND capability='run' AND revoked_at IS NOT NULL"
-                        " AND (subject_principal=$4 OR subject_role=ANY($5::text[])))",
+                        " AND (subject_principal=$4 OR subject_role=ANY($5::text[])"
+                        " OR subject_team=team_id))",
                         installation.installation_id,
                         installation.team_id,
                         path[-1].secret.record.secret_id,
@@ -278,7 +276,7 @@ class RunPlanner:
                     if policy is None:
                         raise RunPlanRefused("job_not_allowed")
                     try:
-                        _policy_valid(policy, self.clock(), attestation)
+                        _policy_valid(policy, self.clock())
                     except RunPlanRefused as refused:
                         first = first or refused
                         continue
@@ -312,7 +310,7 @@ class RunPlanner:
                 params=params,
                 slots=slots,
             )
-            prepared = await self._bind(tx, installation, principal, roles, attestation, plan)
+            prepared = await self._bind(tx, installation, principal, roles, plan)
             await prepared.recheck(tx)
             return prepared
         except _REFUSALS as refused:
@@ -325,7 +323,6 @@ class RunPlanner:
         grant: Grant,
         principal: Principal,
         plan: FrozenRunPlan,
-        attestation: VerifiedAttestation | None = None,
     ) -> PreparedRun:
         """Prelock a persisted S12 plan; retain normal-use refusals for retrieval.
 
@@ -344,7 +341,7 @@ class RunPlanner:
             and expected["certificate_id"] == principal.certificate_id,
             "grant_missing",
         )
-        prepared = await self._bind(tx, installation, principal, roles, attestation, plan)
+        prepared = await self._bind(tx, installation, principal, roles, plan)
         try:
             # Prime every authority row reachable by this frozen plan before
             # coverage/B2. A permanent refusal cannot grant send authority; the
@@ -354,8 +351,8 @@ class RunPlanner:
             pass
         return prepared
 
-    async def _bind(self, tx, installation, principal, roles, attestation, plan):
-        authority = _RunAuthority(self, installation, principal, roles, attestation, plan)
+    async def _bind(self, tx, installation, principal, roles, plan):
+        authority = _RunAuthority(self, installation, principal, roles, plan)
         return await PreparedRun.bind(
             tx,
             plan=plan,
@@ -371,7 +368,6 @@ class _RunAuthority:
     installation: AdmittedInstallation
     principal: Principal
     held_roles: tuple[str, ...]
-    attestation: VerifiedAttestation | None
     plan: FrozenRunPlan
     refusal: RunPlanRefused | None = field(default=None, init=False)
 
@@ -461,7 +457,7 @@ class _RunAuthority:
         _require(all(slot.parent_grant.grant_id in alive for slot in slots), "grant_revoked")
         now = clock()
         for policy in policies:
-            _policy_valid(policy, now, self.attestation)
+            _policy_valid(policy, now)
         rebuilt = FrozenRunPlan.freeze(
             run_id=body["run_id"],
             intent_id=body["intent_id"],

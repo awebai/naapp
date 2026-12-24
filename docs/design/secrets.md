@@ -208,7 +208,6 @@ packaging seam.
 | Envelope sealing with bound context and a KMS or local key-file provider | app-local, under Q16 (`aweb_secrets.custody`) | No second consumer exists. Other naapps could seal their own operational credentials this way, and it moves to `aweb_naapp` when one does. |
 | Rate-limit buckets and time windows | `aweb_naapp.ratelimit` | Shared under decision 58: Postgres token buckets taken in the caller's transaction. secrets admission and the console login limiter both use them. |
 | Role assignments keyed by stable principal | `aweb_naapp.roles` | Pages resolves role targets the same way (D1 §4). secrets only names its roles. |
-| Principal-attestation verifier (§4.6) | `aweb_naapp.runtime.attestation`, under [principal-attestation.md](../principal-attestation.md) | Any relying app could require it. |
 | Secret, version, destination, operation, grant and policy records and their evaluation | app-local | They are secrets' domain model. They call the shared pieces above and contain no generic mechanism. |
 | Custody backend interface and the 1Password adapter | app-local | Concentrating customer-credential custody in one app is itself the security property. Another naapp that needs a customer credential should use secrets, not open a vault itself. The sealing underneath is app-local too (row above). |
 | Token-issuing result handling and derived secrets (§8.3) | app-local | They depend on secrets' custody and grants. |
@@ -336,7 +335,6 @@ audit event carries its digest. It holds the following fields:
 | `open_request` | boolean. Never true for `sensitive` secrets. |
 | `request` | `{max_bytes}`: the request body bound, 1 B to 1 MiB (§7.3). |
 | `result` | `{max_bytes}`: the response bound (§7.3, §7.6). |
-| `requires_attestation` | `null`, or a non-empty set of predicates over the attestation (§4.6). |
 | `distinct_approver` | `required` or `not_required`. When required, the approver's linked principal must differ from the requesting principal: a four-eyes rule between humans (§10.2, Q7). |
 
 Policy is evaluated at admission and again at the dispatch fence (§11.3). Rate
@@ -358,60 +356,18 @@ signs as the member (D1 L2, aweb-abzo). secrets cannot see that a request came
 through L2, because what it verifies is the member's own signature. Exposure through L2 is
 therefore a host listing, not an authorization. secrets applies its grant table to
 every call exactly as it does for a CLI call. An owner who wants MCP agents to
-have less authority grants their principals less. An owner who wants the
-distinction enforced needs the attestation of §4.6.
+have less authority grants their principals less.
 
-### 4.6 Custody and principal attestation contract
+### 4.6 Who the caller is
 
 Team-auth v2 tells secrets *which member signed*. It does not tell secrets who
-holds that key, or which human, if any, initiated the call
-(`docs/product-authority-sot.md`, "Identity custody"). secrets consumes a
-generic, optional companion artifact, `aweb.principal-attestation/1`:
-
-- **Issuer.** The custodian that signed the request: the custodial deployment,
-  for its custodial members and for its L2 endpoint.
-- **Issuer key.** It is registered as a custodian of that member in AWID, by a
-  controller-signed record. A custodian's say-so alone is not enough.
-- **Claims.**
-  - `member_did_key`, `certificate_id`, and `team_id`.
-  - `custody: custodial`, with the custodian ID.
-  - `channel`: `mcp_l2`, `dashboard` or `api`.
-  - An optional `human_principal`: an opaque, issuer-scoped OAuth subject handle.
-    It is never an email address.
-  - A session ID, `iat` and `exp`.
-  - `request_binding`: the SHA-256 of the exact team-auth signed-payload bytes
-    that it accompanies.
-- **Transport.** A header `X-AWEB-Principal-Attestation`, carrying canonical JSON
-  with the domain prefix `aweb.principal-attestation/1\n` and an Ed25519
-  signature.
-
-What this artifact can and cannot prove:
-
-- It proves positive custodial facts that the registered custodian asserts.
-- It can never prove self-custody. A member's key can be copied, and the absence
-  of an attestation is not proof. Policy therefore expresses only these
-  predicates: `custodial_via: <custodian>`, `channels: [...]` (an allow-list
-  over `mcp_l2`, `dashboard` and `api`) and `human_principal: true`. It never
-  expresses "is self-custodial".
-- An unknown issuer, an expired artifact or a binding mismatch makes a policy
-  that requires the attestation refuse.
-
-**Requirement on a custodial deployment.** The deployment issues this
-attestation for every request it signs as a custodial member, covering both L2
-MCP calls (`channel: mcp_l2`, with the OAuth human handle) and dashboard calls.
-It registers its issuer key as custodian through the AWID record above. The
-artifact format, the AWID custodian record and the verifier are generic AWID, OSS
-and `aweb_naapp` work. Issuing the artifact is the custodial deployment's work.
-secrets only consumes it.
-
-The frozen contract is [principal-attestation.md](../principal-attestation.md),
-which adds the controller-signed custody and custodian records this section
-describes, and the verifier is `aweb_naapp.runtime.attestation`.
-
-**Until custodial deployments issue the artifact, any policy with
-`requires_attestation` refuses every request without one.** Owners can configure
-the field, and until then it is honestly inert. The artifact is a launch
-requirement (Q5, decided).
+holds that key. A person and their agents have separate IDs and keys, so a
+person is told from an agent by their ID's kind at the registry (aweb's
+app-manifest contract, "Tool invocation contexts"): the runtime asks only for
+a tool that declares the surface context and not the agent one. A person whose
+key a hosted service holds calls as any other member; a policy has no custody
+predicate, and every decision secrets requires of a person is a fresh passkey
+assertion on the console, which a held key never stands in for.
 
 
 ## 5. Custody backends
@@ -2069,8 +2025,7 @@ How it is built:
   installation fence, the original's broker authority rebuilt from its stored
   intent (principal, generation, grant, policy, frozen operation digest,
   secret version) and, for an approved original, the continuation of its one
-  consumed approval (`Approvals.prepare_continuation`). No attestation
-  evidence is kept, so a policy that requires one refuses the repeat. An
+  consumed approval (`Approvals.prepare_continuation`). An
   unavailable dependency (503) leaves the repeat for a later pass; any other
   refusal is final.
 - **The settlement.** The upstream honours the original key, so the repeat's
@@ -2529,10 +2484,11 @@ There is **no** value tool in any context: no `get-value`, no `set-value`, no
 `export` (secrets SOT §6, §8 item 4). Value ingress and every confirmation happen
 on the console (§6).
 
-`invocation_contexts` decides where a host *exposes* a tool. It does not
-authorize. A member who signs a request directly reaches the endpoint anyway.
-Authority always comes from secrets' role, grant and passkey checks. That is why
-`propose-change` stays inert without a passkey.
+`invocation_contexts` decides where a host *exposes* a tool, and a tool that
+declares `surface` and not `agent` admits only a person (§4.6). It does not
+authorize otherwise: any member who signs a request reaches a tool that
+declares `agent`. Authority always comes from secrets' role, grant and passkey
+checks. That is why `propose-change` stays inert without a passkey.
 
 ### 13.2 How it looks to users
 
@@ -2607,7 +2563,7 @@ Q8 decided that neither `--unsafe-inject` nor `result_handling: return` exists.
 | --- | --- | --- | --- |
 | T1 | Requesting agent, including a prompt-injected one | nothing | secrets authorizes it for the grants of the member key it signs with, within policy, and limits *what* it can do, not *why*. Grants contain it only where its execution and signing keys are separated from other members' (for example, a separate OS user). Agents that share an OS user or can reach each other's keys are one trust boundary: a compromised one can use the grants of every member key it can reach. |
 | T2 | Model provider (MCP) | nothing | Responses enter its context. Hence projection, redaction and default-deny (§7.6). |
-| T3 | Custodial deployment and its L2 endpoint | custody of its custodial members' keys | It can sign as those members and so exercise their grants. It sees their parameters and responses in transit. It cannot read values, approve, widen policy or reach the console. **Consequence: an MCP agent's grants are only as strong as the operator's custody.** Grant MCP-used principals narrowly. secrets can require attested predicates (§4.6) only once the custodial deployment issues attestations; until then such a policy refuses. |
+| T3 | Custodial deployment and its L2 endpoint | custody of its custodial members' keys | It can sign as those members and so exercise their grants. It sees their parameters and responses in transit. It cannot read values, approve, widen policy or reach the console. **Consequence: an MCP agent's grants are only as strong as the operator's custody.** Grant MCP-used principals narrowly. |
 | T4 | secrets service and its production operators | executing policy; transient plaintext | An operator able to run code as the service, with KMS decrypt, the local key file or the 1Password token, can read values. Reading the local key file and stored ciphertext bypasses app policy for every value sealed with it. Mitigations: a separate service account and agent-unreadable key material; KMS policy and independent logs when KMS is used; 1Password independent logs; Make-only operations (§15). Not zero-knowledge. |
 | T5 | KMS provider, when configured | key custody | as for any KMS user |
 | T6 | 1Password | custody for that backend | the vault's own model |
@@ -2856,7 +2812,7 @@ boundary):
 | Runner | pinned job with valid parameters; a declared `option_value` slot taking `-x` | job digest not in the local config; executable hash changed; writable config; parameter outside the schema; a leading `-` in a positional slot; a job definition targeting `LD_PRELOAD`, `PATH`, `GIT_SSH_COMMAND` or `NODE_OPTIONS`; an inherited runner environment variable visible to the job; assignment for another runner; replayed assignment |
 | Containment | each action takes effect at admission and at the fence | revocation racing dispatch: committed revocation before the fence stops it; team-auth revoking the last owner's passkey or contact refused; bootstrap or re-designation by admin or member signature refused (`owner_required`); a valid owner act starts the cooling-off |
 | Ingress | value set on the console with a passkey | no tool in any context accepts a value; `propose-change` without a passkey stays inert |
-| L2 | MCP member with a grant succeeds | MCP member without a grant is refused although the tool is listed; `requires_attestation` refuses |
+| L2 | MCP member with a grant succeeds | MCP member without a grant is refused although the tool is listed |
 
 Each harness states whether it was shown to fail for the fault it targets.
 
@@ -2879,19 +2835,16 @@ others own.
 | Hook envelope, catalog, provenance purpose, producer outbox, delivery | hooks seat; B4 for the shared code | §11.5. secrets owns its payload fields and its enqueue points. |
 | Usage reporting `aweb.usage/1` | D1 C5 | **After the first release (aweb-acgh.18.19, decision 88):** secrets reports `uses_admitted`, `dispatches`, `approvals_requested` and `job_runs` under the same rules. |
 | The shared `aweb_naapp` components in §3.1 | `aweb_naapp` (`naapp-lib/`) | Under Q16: the egress guard, dispatch state machine, idempotency store, console session and role assignments keyed by stable principal are built there, each with pages as its second consumer (D1's A2 adapter, approval pages, and role-target resolution in D1 §4). Rate buckets are shared under decision 58 and HPKE under decision 81. |
-| Principal attestation (§4.6) | generic AWID/OSS work ([principal-attestation.md](../principal-attestation.md), `aweb_naapp.runtime.attestation`), with the custodial deployment as issuer | Q5. Policy that requires it refuses every request without an attestation from a registered custodian. |
 
 
 **Requirements on a hosted operator or custodial deployment.** These are stated
 generically. Any deployment that hosts custodial members, an L2 endpoint or a
 surface host must meet them:
 
-1. **Issue principal attestations** (§4.6) for L2 and dashboard calls signed under
-   its custody, and register its custodian key.
-2. **Make L2 exposure follow manifest v2 `invocation_contexts`.** Expose only
-   `agent` tools, never list `surface`-only tools to MCP clients, and attach the
-   attestation from item 1. Exposure still grants nothing (§4.5).
-3. **Render the secrets surface through D1's generic surface host.** That covers
+1. **Make L2 exposure follow manifest v2 `invocation_contexts`.** Expose only
+   `agent` tools, and never list `surface`-only tools to MCP clients. Exposure
+   still grants nothing (§4.5).
+2. **Render the secrets surface through D1's generic surface host.** That covers
    the read-only views, containment and `propose-change` forms, and the link-out
    to the console (§6.1, §13.2).
 4. **Sign the team owner act only after a live exact-act approval.** The
@@ -2925,9 +2878,9 @@ each where one exists.
 3. **Q3. Delegated vault mediation (decision 13).** Not at launch. The
    interface keeps room for it (§5.5).
 4. **Q4. 1Password read caching.** None at launch.
-5. **Q5. Principal attestation (decision 2).** A launch requirement. Policy
-   that requires it refuses until it is issued (§4.6). Hosted issuance (HO2)
-   gates the launch.
+5. **Q5. Principal attestation (decision 2).** Withdrawn: a person is told
+   from an agent by their ID's kind, and a policy has no custody predicate
+   (§4.6).
 6. **Q6. Launch auth schemes (decisions 14 and 36).** bearer, basic, header,
    query, OAuth2 client credentials and SigV4. The secret's kind is its auth
    scheme, a closed v1 set. Named operations are required for `sensitive` and

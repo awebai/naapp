@@ -111,7 +111,6 @@ def configure_use(secret_id, owner, member, subnet):
             "open_request": True,
             "request": {"max_bytes": 65536},
             "result": {"max_bytes": 65536},
-            "requires_attestation": None,
             "distinct_approver": "not_required",
         }
     )
@@ -326,28 +325,23 @@ def back_up_customer(lane: ComposeLane, destination: Path) -> None:
     shutil.copytree(lane.runtime / "logs", destination / "logs-keys")
 
 
-def confirm_native_bearer(lane, controller, holder, origin, scope, installation_id, contact, value):
+def add_native_bearer(lane, controller, holder, origin, scope, installation_id, contact, value):
+    """The owner types a bearer value into the console and confirms that draft
+    on its review page. Their own draft is theirs to confirm: no link is mailed."""
     before = approval_messages(lane, controller, contact)
-    staged = chromium(
+    added = chromium(
         lane,
         holder,
         origin,
         scope,
-        "enter-native",
+        "add-native",
         path=f"/installations/{installation_id}/native-values",
         ref=SECRET_REF,
         value=value,
     )
-    chromium(
-        lane,
-        holder,
-        origin,
-        scope,
-        "approve-change",
-        path=f"/installations/{installation_id}/change-sets",
-        link=new_approval_link(lane, controller, contact, origin, before),
-    )
-    return staged["secret_id"]
+    assert added["state"] == "applied"
+    assert approval_messages(lane, controller, contact) == before
+    return added["secret_id"]
 
 
 def exercise_customer_use(
@@ -380,17 +374,17 @@ def exercise_customer_use(
         body=configure_use(secret_id, owner_principal, agent_principal, lane.subnet),
     )
     assert draft["state"] == "pending"
-    link = new_approval_link(lane, controller, contact, console, messages)
+    # The owner's own draft again: confirmed on its review page, no link mailed.
     chromium(
         lane,
         holder,
         console,
         owner_scope,
-        "approve-change",
-        link=link,
+        "confirm-change",
         path=change_sets,
         change_id=draft["change_id"],
     )
+    assert approval_messages(lane, controller, contact) == messages
 
     before_use = audit_watermark(lane)
     messages = approval_messages(lane, controller, contact)

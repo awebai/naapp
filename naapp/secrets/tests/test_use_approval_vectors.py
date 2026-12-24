@@ -170,6 +170,8 @@ class _Directory:
 
 
 class _Mailbox:
+    configured = True
+
     async def deliver_approval_link(self, approver, link_token, approval) -> DeliveryStatus:
         return DeliveryStatus.DELIVERED
 

@@ -17,6 +17,7 @@ import pytest
 from aweb_naapp.restore_ledger import RestoreLedger
 
 from aweb_secrets.custody.restore import CustodyLedger
+from tests.human_owner import canonical_actor
 from tests.restore_support import backup, restore
 from tests.test_change_sets import (
     ALICE,
@@ -90,6 +91,52 @@ async def test_a_restore_never_serves_a_revoked_grant(uses):
     await uses.world.restore.reapply()
 
     assert await db.fetch_value(revoked, grant_id)
+
+
+async def test_a_restore_never_serves_a_revoked_team_grant(uses):
+    # aweb-aejx: a grant to the whole team is revoked by the same act and
+    # tombstoned by grant_id, so a restore cannot bring it back either.
+    from aweb_secrets import records
+    from aweb_secrets.grant import GrantRecord
+    from tests.test_use_approval_lineage import INSTALLATION_ID, SECRET_ID, TEAM
+
+    db = uses.world.db
+    seeded = await seed(uses)
+    async with db.transaction() as tx:
+        policy_digest = await tx.fetch_value(
+            "SELECT policy_digest FROM {{tables.grants}} WHERE grant_id=$1", seeded
+        )
+        team_id = await tx.fetch_value(
+            "SELECT team_id FROM {{tables.grants}} WHERE grant_id=$1", seeded
+        )
+        await records.create_grant(
+            tx,
+            INSTALLATION_ID,
+            TEAM,
+            GrantRecord.from_after(
+                {
+                    "v": 1,
+                    "grant_id": "grt_wholeteam",
+                    "secret_id": SECRET_ID,
+                    "subject": {"team": team_id},
+                    "capability": "use",
+                    "operations": [],
+                    "open_request": True,
+                    "jobs": [],
+                    "policy_digest": policy_digest,
+                }
+            ),
+        )
+    svc = await service(uses)
+    taken = await backup(db, "grants")
+    await act(svc, uses, "revoke-grant", "grt_wholeteam")
+
+    await restore(db, taken)
+    revoked = "SELECT revoked_at IS NOT NULL FROM {{tables.grants}} WHERE grant_id = $1"
+    assert not await db.fetch_value(revoked, "grt_wholeteam")
+    await uses.world.restore.reapply()
+
+    assert await db.fetch_value(revoked, "grt_wholeteam")
 
 
 @pytest.mark.parametrize("closing", ["expired", "cancelled"])
@@ -409,3 +456,143 @@ async def test_every_manager_the_production_root_hands_out_restores(root):
     db = service.runtime.db()
     assert isinstance(db, RestoringManager)
     assert service.runtime.installation_fence().db is db
+
+
+# aweb-acyp head 5c: removals named by a never-reused row identity.
+
+APPROVER_PRESENT = "SELECT EXISTS(SELECT 1 FROM {{tables.approvers}} WHERE approver_ref='finance')"
+
+
+async def test_a_restore_never_serves_a_removed_approver(uses):
+    db = uses.world.db
+    await seed(uses)
+    svc = await service(uses)
+    taken = await backup(db, "approvers")
+    await act(svc, uses, "revoke-approver", "finance")
+
+    await restore(db, taken)
+    assert await db.fetch_value(APPROVER_PRESENT)
+    await uses.world.restore.reapply()
+
+    assert not await db.fetch_value(APPROVER_PRESENT)
+
+
+async def test_an_approver_designated_again_after_its_removal_survives_every_start(uses):
+    from tests.test_use_approvals import designate
+
+    db = uses.world.db
+    await seed(uses)
+    svc = await service(uses)
+    await act(svc, uses, "revoke-approver", "finance")
+    await designate(uses, "finance", "finance@acme.com")
+
+    await uses.world.restore.reapply()
+    await uses.world.restore.reapply()
+
+    assert await db.fetch_value(APPROVER_PRESENT)
+
+
+async def test_a_restore_never_serves_a_removed_role_member(uses):
+    from aweb_naapp.roles import assign, has_role, principal_key
+
+    from tests.test_use_approvals import _member
+
+    member = principal_key(_member(8))
+    role = "secrets.role.deployers"
+    db = uses.world.db
+    await seed(uses)
+    async with db.transaction() as tx:
+        await assign(tx, member, role)
+    svc = await service(uses)
+    taken = await backup(db, "role_assignments")
+    await svc.by_member(
+        grant=uses.grant,
+        principal=canonical_actor(uses.world, ALICE),
+        request_id="remove-member-1",
+        action="remove-role-member",
+        target=role,
+        member_principal=member.principal_did,
+    )
+
+    await restore(db, taken)
+    assert await has_role(db, member, role)
+    await uses.world.restore.reapply()
+
+    assert not await has_role(db, member, role)
+
+
+async def test_an_approver_removed_after_a_backup_older_than_its_identity_stays_removed(uses):
+    """naapp-review 83d1b853 (1): the record existed before migration 003, the
+    backup was taken then, and the removal came after. The restored record,
+    migrated again, gets the id the tombstone names. Reapplying before the
+    migration refuses; the start migrates first (see
+    test_a_start_migrates_content_before_it_reapplies)."""
+    import asyncpg
+
+    from aweb_secrets.change_sets import apply_change_set_migrations
+
+    db = uses.world.db
+    await seed(uses)
+    svc = await service(uses)
+
+    async def before_approver_ids() -> None:
+        async with db.transaction() as tx:
+            await tx.execute("ALTER TABLE {{tables.approvers}} DROP COLUMN approver_id")
+            await tx.execute(
+                "DELETE FROM {{tables.schema_migrations}} WHERE filename = $1",
+                "003_approver_id.sql",
+            )
+
+    await before_approver_ids()
+    taken = await backup(db, "approvers")
+    await apply_change_set_migrations(db)  # the deploy
+    await act(svc, uses, "revoke-approver", "finance")
+
+    await restore(db, taken)
+    await before_approver_ids()
+    with pytest.raises(asyncpg.UndefinedColumnError):
+        await uses.world.restore.reapply()
+    await apply_change_set_migrations(db)  # the next start: migrations, then reapply
+    await uses.world.restore.reapply()
+
+    assert not await db.fetch_value(APPROVER_PRESENT)
+
+
+@pytest.fixture
+def start_order(monkeypatch) -> list[str]:
+    """What a Secrets start runs, in order: the content stores (role
+    assignments among them), the change-set migrations, and the ledger's
+    reapply."""
+    from aweb_naapp.runtime.db import NaappDatabase
+
+    from aweb_secrets import composition
+
+    ran: list[str] = []
+
+    def recorded(name, original):
+        async def run(*args, **kwargs):
+            result = await original(*args, **kwargs)
+            ran.append(name)
+            return result
+
+        return run
+
+    monkeypatch.setattr(NaappDatabase, "connect", recorded("stores", NaappDatabase.connect))
+    monkeypatch.setattr(
+        composition,
+        "apply_change_set_migrations",
+        recorded("change sets", composition.apply_change_set_migrations),
+    )
+    monkeypatch.setattr(RestoreLedger, "reapply", recorded("reapply", RestoreLedger.reapply))
+    return ran
+
+
+async def test_a_start_migrates_content_before_it_reapplies(start_order, root):
+    """naapp-review 83d1b853 (1): a reducer names a column a migration adds, so
+    the production start migrates the content database before it reapplies."""
+    from aweb_naapp.roles import apply_roles_migrations
+
+    from aweb_secrets.app import STORES
+
+    assert apply_roles_migrations in STORES
+    assert start_order == ["stores", "change sets", "reapply"]

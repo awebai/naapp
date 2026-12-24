@@ -1,6 +1,31 @@
 "use strict";
 (() => {
   const api = window.awebConsole;
+  // Who may use a credential and where, from the grant form's fields; the one
+  // credential page sends the same body.
+  function access(form, data) {
+    const lines = (value = "") => value.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+    // Picked agents and entered ids both name permanent agents; the page
+    // keeps them apart so the owner sees which ids were typed.
+    const picked = [...form.querySelectorAll('input[name="agents"]:checked')].map(box => box.value);
+    data.agents = [...picked, ...lines(data.agent_entered)];
+    delete data.agent_entered;
+    const methods = new FormData(form).getAll("destination_methods");
+    delete data.destination_methods;
+    data.destinations = lines(data.destinations).map(url => ({url, methods}));
+    data.role = data.role || null;
+    if (data.access === "requests") {
+      for (const name of ["operation_id", "method", "url", "projection", "max_bytes", "side_effect"]) {
+        data[name] = null;
+      }
+    } else {
+      data.projection = lines(data.projection);
+      data.max_bytes = Number(data.max_bytes);
+    }
+    for (const name of ["capacity", "window_s"]) data[name] = Number(data[name]);
+    return data;
+  }
+  window.awebGrantAccess = Object.freeze(access);
   const form = document.querySelector("#role-grant, #graph-mailbox");
   if (!form) return;
   const status = document.querySelector("#form-status");
@@ -46,25 +71,7 @@
       data.include_writes = form.elements.include_writes.checked;
       data.include_archive = form.elements.include_archive.checked;
     } else {
-      const lines = value => value.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
-      // Picked agents and entered ids both name permanent agents; the page
-      // keeps them apart so the owner sees which ids were typed.
-      const picked = [...form.querySelectorAll('input[name="agents"]:checked')].map(box => box.value);
-      data.agents = [...picked, ...lines(data.agent_entered)];
-      delete data.agent_entered;
-      const methods = new FormData(form).getAll("destination_methods");
-      delete data.destination_methods;
-      data.destinations = lines(data.destinations).map(url => ({url, methods}));
-      data.role = data.role || null;
-      if (data.access === "requests") {
-        for (const name of ["operation_id", "method", "url", "projection", "max_bytes", "side_effect"]) {
-          data[name] = null;
-        }
-      } else {
-        data.projection = lines(data.projection);
-        data.max_bytes = Number(data.max_bytes);
-      }
-      for (const name of ["capacity", "window_s"]) data[name] = Number(data[name]);
+      access(form, data);
     }
     try {
       const drafted = await api.post(form.action, data);

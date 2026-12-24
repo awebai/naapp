@@ -23,6 +23,7 @@ from aweb_secrets import records
 from aweb_secrets.client_assertion import generate_certificate_value
 from aweb_secrets.console import OwnerConsole, _body, _require_json, _text
 from aweb_secrets.console_changes import ConsoleChanges, _errors
+from aweb_secrets.console_forms.grants import ACCESS_FIELDS, access_changes, access_invalid
 from aweb_secrets.custody import (
     Custody,
     CustodyUnavailable,
@@ -100,7 +101,10 @@ class ConsoleValues:
         ref: str,
         value: Any,
         reason: str,
+        access: dict[str, Any] | None = None,
     ) -> dict[str, int | datetime | str]:
+        """Seal a native value and draft it, with ``access`` (the grant form's
+        who and where) in the same change set when the one page sends it."""
         admitted = await changes._installation(current, installation_id)
         registration: dict[str, str] = {}
         async with self.console.db.transaction() as tx:
@@ -122,6 +126,15 @@ class ConsoleValues:
                     raise HTTPException(409, "secret_exists")
                 record = initial
                 items.append({"kind": "secret", "op": "create", "ref": ref, "after": record.after})
+            granted: list[dict[str, Any]] = []
+            if access is not None:
+                # Built before the value is sealed; a refusal rolls back nothing sealed.
+                owner = await self.console.directory.owner_of(tx, current.scope)
+                if owner is None:
+                    raise HTTPException(403, "owner_required")
+                granted = access_changes(
+                    access, secret=record, team_id=admitted.team_id, owner=owner.principal_did
+                )
             if isinstance(value, dict) and "generate_certificate" in value:
                 required = {"generate_certificate", "client_id"}
                 if (
@@ -157,6 +170,7 @@ class ConsoleValues:
                 "kind": "secret_value", "op": "create", "ref": ref,
                 "after": {"v": 1, "secret_ref": ref, "version": version},
             })
+            items.extend(granted)
             change_id, pending = await changes._record_draft(
                 tx, current, admitted, change, sealed=[context]
             )
@@ -417,6 +431,85 @@ def console_values_router(services: ConsoleValues, *, prefix: str = "") -> APIRo
             "credential_id": context.secret_id,
             "version": context.version,
         }
+
+    return router
+
+
+_CREDENTIAL_FIELDS = ACCESS_FIELDS | {"secret", "value", "binding", "reason"}
+
+
+def console_credential_router(services: ConsoleValues, *, changes: ConsoleChanges) -> APIRouter:
+    """The one page (design s.8.2): a credential, its value, where and who, in
+    one change set the owner confirms in place with their passkey."""
+    router = APIRouter(route_class=ConsoleRoute)
+
+    async def _access_for(current, installation_id: str, record: SecretRecord, body) -> list:
+        admitted = await changes._installation(current, installation_id)
+        async with services.console.db.transaction() as tx:
+            await changes._owner(tx, current, admitted)
+            owner = await services.console.directory.owner_of(tx, current.scope)
+            if owner is None:
+                raise HTTPException(403, "owner_required")
+            return access_changes(
+                body, secret=record, team_id=admitted.team_id, owner=owner.principal_did
+            )
+
+    @router.post(
+        "/installations/{installation_id}/credentials/drafts",
+        status_code=201,
+        dependencies=[Depends(_require_json)],
+    )
+    async def draft_credential(installation_id: str, request: Request) -> dict[str, Any]:
+        current = await services.console.sessions.current(request)
+        body = await _body(request, _CREDENTIAL_FIELDS)
+        async with _errors(services.console, current):
+            try:
+                record = SecretRecord.from_after(body["secret"])
+            except SecretInvalid:
+                raise access_invalid("secret") from None
+            reason = _text(body, "reason")
+            if record.backend == "native":
+                if body["binding"] is not None:
+                    raise access_invalid("binding")
+                try:
+                    return await services.draft_native_value(
+                        current, changes=changes, installation_id=installation_id,
+                        initial=record, ref=record.ref, value=body["value"], reason=reason,
+                        access=body,
+                    )
+                except ValueInvalid:
+                    raise access_invalid("value") from None
+                except CustodyUnavailable:
+                    raise HTTPException(503, "custody_unavailable") from None
+            if record.backend != "onepassword":
+                raise access_invalid("secret")
+            # A 1Password value was observed and staged inert by the reference
+            # route; this page binds it and grants access in one change set.
+            binding = body["binding"]
+            if (
+                body["value"] is not None
+                or not isinstance(binding, dict)
+                or binding.get("secret_id") != record.secret_id
+                or type(binding.get("version")) is not int
+            ):
+                raise access_invalid("binding")
+            granted = await _access_for(current, installation_id, record, body)
+            return await changes.draft(
+                current,
+                installation_id,
+                {
+                    "changes": [
+                        {"kind": "secret", "op": "create", "ref": record.ref, "after": record.after},
+                        {
+                            "kind": "onepassword_binding", "op": "create",
+                            "ref": record.secret_id, "after": binding,
+                        },
+                        *granted,
+                    ],
+                    "sealed": [{"secret_id": record.secret_id, "version": binding["version"]}],
+                    "reason": reason,
+                },
+            )
 
     return router
 

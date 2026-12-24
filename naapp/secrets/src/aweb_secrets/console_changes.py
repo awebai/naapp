@@ -50,6 +50,7 @@ from fastapi.responses import JSONResponse
 from pgdbm import TransactionManager
 
 from aweb_secrets.change import ChangeRefused
+from aweb_secrets.change_policy import four_eyes
 from aweb_secrets.change_sets import (
     AUDITED_CREATE_KINDS,
     ChangeSets,
@@ -292,18 +293,31 @@ class ConsoleChanges:
         async with self.console.db.transaction() as tx:
             await self._owner(tx, current, admitted)
             row = await self._row(tx, admitted, change_id)
+            requester_may_approve = (
+                await four_eyes(tx, admitted.installation_id, team_id=admitted.team_id)
+                == "not_required"
+            )
         # This is the persisted frozen projection, not a reconstruction from live records.
         change = (
             json.loads(row["request"]) if isinstance(row["request"], str) else dict(row["request"])
         )
         approval = await self.approvals.get(row["approval_id"])
+        now = self.approvals.now()
         return {
             "change": change,
             "approval_id": row["approval_id"],
             "state": row["state"],
             "approval_state": approval.state_at(self.approvals.now()).value if approval else None,
             # The signed-in owner drafted it and may confirm it here, with no mailed link.
-            "in_place": _in_place(approval, current, self.approvals.now()),
+            "in_place": requester_may_approve and _in_place(approval, current, now),
+            # Their own draft, but four-eyes now bars its requester: no link was
+            # mailed and nobody can confirm it before it expires. It fails closed;
+            # the page says so instead of offering a confirmation that is refused.
+            "own_draft_unconfirmable": (
+                not requester_may_approve
+                and row["state"] == "pending"
+                and _in_place(approval, current, now)
+            ),
             "can_confirm": bool(
                 approval
                 and approval.state_at(self.approvals.now()) is ApprovalState.APPROVED

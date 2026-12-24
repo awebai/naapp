@@ -22,8 +22,8 @@ from aweb_secrets.principal_display import SeenAgent, permanent_agents, principa
 from aweb_secrets.response_limits import DEFAULT_RESPONSE_BYTES
 from aweb_secrets.secret import SecretRecord
 
-_FIELDS = {
-    "secret_ref",
+# Who may use a credential and where: shared by this form and the one page.
+ACCESS_FIELDS = frozenset({
     "who",
     "agents",
     "role",
@@ -38,8 +38,8 @@ _FIELDS = {
     "approval",
     "capacity",
     "window_s",
-    "reason",
-}
+})
+_FIELDS = ACCESS_FIELDS | {"secret_ref", "reason"}
 _MAX_AGENTS = 32
 _MAX_DESTINATIONS = 16
 _GRAPH_FIELDS = {
@@ -48,7 +48,7 @@ _GRAPH_FIELDS = {
 }
 
 
-def _invalid(field: str, status: int = 400) -> HTTPException:
+def access_invalid(field: str, status: int = 400) -> HTTPException:
     # Only emitted before the sole writer is called, never after a commit or delivery.
     return HTTPException(
         status, {"code": "grant_form_invalid", "field": field, "draft_created": False}
@@ -68,7 +68,7 @@ def _subjects(body: dict[str, Any], *, team_id: str) -> list[dict[str, str]]:
             or not all(is_did_aw(agent) for agent in agents)
             or len(set(agents)) != len(agents)
         ):
-            raise _invalid("agents")
+            raise access_invalid("agents")
         return [{"principal": agent} for agent in agents]
     if who == "role":
         role = body["role"]
@@ -77,18 +77,18 @@ def _subjects(body: dict[str, Any], *, team_id: str) -> list[dict[str, str]]:
             or not role.startswith("secrets.role.")
             or not is_secrets_role(role)
         ):
-            raise _invalid("role")
+            raise access_invalid("role")
         return [{"role": role}]
-    raise _invalid("who")
+    raise access_invalid("who")
 
 
 def _url(value: Any, field: str) -> CanonicalURL:
     try:
         url = canonical_url(value)
     except (ValueError, TypeError, EgressRefused):
-        raise _invalid(field) from None
+        raise access_invalid(field) from None
     if url.query or "*" in url.path:
-        raise _invalid(field)
+        raise access_invalid(field)
     return url
 
 
@@ -116,7 +116,7 @@ def _destination(
             destination, internal_destinations=InternalDestinations.ALLOWED
         )
     except DestinationInvalid:
-        raise _invalid(field) from None
+        raise access_invalid(field) from None
     return destination
 
 
@@ -125,11 +125,11 @@ def _open_destinations(body: dict[str, Any], *, secret_id: str) -> list[dict[str
     covers everything below it."""
     entries = body["destinations"]
     if not isinstance(entries, list) or not 1 <= len(entries) <= _MAX_DESTINATIONS:
-        raise _invalid("destinations")
+        raise access_invalid("destinations")
     destinations = []
     for entry in entries:
         if not isinstance(entry, dict) or set(entry) != {"url", "methods"}:
-            raise _invalid("destinations")
+            raise access_invalid("destinations")
         methods = entry["methods"]
         if (
             not isinstance(methods, list)
@@ -137,7 +137,7 @@ def _open_destinations(body: dict[str, Any], *, secret_id: str) -> list[dict[str
             or not all(method in METHODS for method in methods)
             or len(set(methods)) != len(methods)
         ):
-            raise _invalid("destinations")
+            raise access_invalid("destinations")
         value = entry["url"]
         below = isinstance(value, str) and value.endswith("/**")
         url = _url(value[: -len("/**")] if below else value, "destinations")
@@ -151,7 +151,7 @@ def _open_destinations(body: dict[str, Any], *, secret_id: str) -> list[dict[str
     return destinations
 
 
-def _configuration(
+def access_changes(
     body: dict[str, Any], *, secret: SecretRecord, team_id: str, owner: str
 ) -> list[dict[str, Any]]:
     """Translate the form into existing, validated creation projections.
@@ -164,14 +164,14 @@ def _configuration(
     subjects = _subjects(body, team_id=team_id)
     access = body["access"]
     if access not in ("requests", "operation"):
-        raise _invalid("access")
+        raise access_invalid("access")
     if access == "requests" and secret.sensitivity == "sensitive":
-        raise _invalid("access")
+        raise access_invalid("access")
     if body["approval"] not in APPROVALS:
-        raise _invalid("approval")
+        raise access_invalid("approval")
     for field in ("capacity", "window_s"):
         if type(body[field]) is not int or body[field] < 1:
-            raise _invalid(field)
+            raise access_invalid(field)
     secret_id = secret.secret_id
     operation = None
     if access == "requests":
@@ -183,15 +183,15 @@ def _configuration(
         if not isinstance(body["operation_id"], str) or not IDENTIFIER.fullmatch(
             body["operation_id"]
         ):
-            raise _invalid("operation_id")
+            raise access_invalid("operation_id")
         if body["method"] not in METHODS:
-            raise _invalid("method")
+            raise access_invalid("method")
         if body["side_effect"] not in SIDE_EFFECTS:
-            raise _invalid("side_effect")
+            raise access_invalid("side_effect")
         if type(body["max_bytes"]) is not int or not 1 <= body["max_bytes"] <= MAX_RESPONSE_BYTES:
-            raise _invalid("max_bytes")
+            raise access_invalid("max_bytes")
         if not isinstance(body["projection"], list):
-            raise _invalid("projection")
+            raise access_invalid("projection")
         try:
             operation = OperationTemplate.from_after(
                 {
@@ -218,7 +218,7 @@ def _configuration(
                 }
             )
         except (ValueError, TypeError):
-            raise _invalid("projection") from None
+            raise access_invalid("projection") from None
         pins = [{"operation_id": operation.operation_id, "digest": operation.digest}]
         result_bytes = body["max_bytes"]
         destinations = [
@@ -266,7 +266,7 @@ def _configuration(
             for subject in subjects
         ]
     except (ValueError, TypeError):
-        raise _invalid("projection") from None
+        raise access_invalid("projection") from None
     return (
         [
             {"kind": "destination", "op": "create", "ref": d["destination_id"], "after": d}
@@ -316,8 +316,23 @@ def _picked(agent: SeenAgent, team_id: str) -> str:
     )
 
 
-def _form(installation_id: str, team_id: str, agents: list[SeenAgent]) -> str:
-    action = "/installations/" + installation_id + "/grants/drafts"
+def _role_fields() -> str:
+    return (
+        _radio("who", "role", "A Secrets role")
+        + _input(
+            "role",
+            "Role",
+            required=False,
+            extra='pattern="secrets\\.role\\.[a-z0-9][a-z0-9_-]*" '
+            'placeholder="secrets.role.deployers" autocomplete="off"',
+        )
+        + "<p>Every member of the role receives this grant. Role membership is managed separately.</p>"
+    )
+
+
+def who_fields(team_id: str, agents: list[SeenAgent], *, roles: bool) -> str:
+    """Who may use it: the whole team (the default), named permanent agents, and,
+    on the grant form only, a Secrets role."""
     seen = (
         '<ul class="agents" aria-label="Agents seen by this installation">'
         + "".join(_picked(agent, team_id) for agent in agents)
@@ -326,15 +341,7 @@ def _form(installation_id: str, team_id: str, agents: list[SeenAgent]) -> str:
         else "<p>No permanent agent of this team has used Secrets yet.</p>"
     )
     return (
-        "<h1>Grant access to a credential</h1>"
-        '<p><a href="/grants/graph-mailbox/new">Grant access to a Microsoft 365 mailbox</a></p>'
-        "<p>Choose an existing credential, who may use it and where. "
-        "Access stays unchanged until you review the draft and confirm with your passkey.</p>"
-        f'<form id="role-grant" class="form" method="post" action="{escape(action, quote=True)}" '
-        f'data-installation="{escape(installation_id, quote=True)}">'
-        '<fieldset class="card"><legend>Credential</legend>'
-        + _input("secret_ref", "Secret name", extra='maxlength="64" autocomplete="off"')
-        + '</fieldset><fieldset class="card"><legend>Who may use it</legend>'
+        '<fieldset class="card"><legend>Who may use it</legend>'
         + _radio("who", "team", "The whole team", checked=True)
         + f"<p>Any agent of {escape(team_id)} with a current certificate, "
         "including agents started for a single task. It can be used from every machine "
@@ -350,16 +357,15 @@ def _form(installation_id: str, team_id: str, agents: list[SeenAgent]) -> str:
         "</textarea></p>"
         + '<p id="grant-agent-entered-help">An entered id names an agent this installation '
         "has not seen yet; check it before you confirm.</p>"
-        + _radio("who", "role", "A Secrets role")
-        + _input(
-            "role",
-            "Role",
-            required=False,
-            extra='pattern="secrets\\.role\\.[a-z0-9][a-z0-9_-]*" '
-            'placeholder="secrets.role.deployers" autocomplete="off"',
-        )
-        + "<p>Every member of the role receives this grant. Role membership is managed separately.</p>"
-        '</fieldset><fieldset class="card"><legend>Where it may be used</legend>'
+        + (_role_fields() if roles else "")
+        + "</fieldset>"
+    )
+
+
+def where_fields() -> str:
+    """Where it may be used: hosts and paths (the default), or one exact operation."""
+    return (
+        '<fieldset class="card"><legend>Where it may be used</legend>'
         + _radio("access", "requests", "Any request to these hosts and paths", checked=True)
         + '<p><label for="grant-destinations">Hosts and paths, one per line</label><br>'
         '<textarea id="grant-destinations" name="destinations" cols="24" rows="3" '
@@ -410,7 +416,13 @@ def _form(installation_id: str, team_id: str, agents: list[SeenAgent]) -> str:
         '<select id="grant-side-effect" name="side_effect">'
         '<option value="none">None</option><option value="reversible">Reversible change</option>'
         '<option value="irreversible">Irreversible change</option></select></p>'
-        "<p>Requests are not automatically repeated after an uncertain outcome.</p></fieldset>"
+        + "<p>Requests are not automatically repeated after an uncertain outcome.</p></fieldset>"
+    )
+
+
+def policy_fields() -> str:
+    """Whether a person approves each use, and the use rate."""
+    return (
         '<fieldset class="card"><legend>Use policy</legend>'
         '<p><label for="grant-approval">Approval</label><br><select id="grant-approval" name="approval">'
         '<option value="none">No additional approval</option>'
@@ -420,7 +432,26 @@ def _form(installation_id: str, team_id: str, agents: list[SeenAgent]) -> str:
         + "<p>For the whole team, this bounds all its agents’ uses together; "
         "otherwise each agent’s own.</p>"
         + _input("window_s", "Rate window in seconds", kind="number", extra='min="1" value="3600"')
-        + '</fieldset><p><label for="grant-reason">Reason for this change (optional)</label><br>'
+        + "</fieldset>"
+    )
+
+
+def _form(installation_id: str, team_id: str, agents: list[SeenAgent]) -> str:
+    action = "/installations/" + installation_id + "/grants/drafts"
+    return (
+        "<h1>Grant access to a credential</h1>"
+        '<p><a href="/grants/graph-mailbox/new">Grant access to a Microsoft 365 mailbox</a></p>'
+        "<p>Choose an existing credential, who may use it and where. "
+        "Access stays unchanged until you review the draft and confirm with your passkey.</p>"
+        f'<form id="role-grant" class="form" method="post" action="{escape(action, quote=True)}" '
+        f'data-installation="{escape(installation_id, quote=True)}">'
+        '<fieldset class="card"><legend>Credential</legend>'
+        + _input("secret_ref", "Secret name", extra='maxlength="64" autocomplete="off"')
+        + "</fieldset>"
+        + who_fields(team_id, agents, roles=True)
+        + where_fields()
+        + policy_fields()
+        + '<p><label for="grant-reason">Reason for this change (optional)</label><br>'
         '<textarea id="grant-reason" name="reason" cols="24" rows="2" maxlength="512"></textarea></p>'
         '<button class="btn primary" type="submit">Save a draft for review</button></form>'
         '<p id="form-status" role="status" aria-live="polite"></p>'
@@ -500,16 +531,16 @@ def grant_forms_router(*, changes: ConsoleChanges) -> APIRouter:
                     tx, installation_id, admitted.team_id, _text(body, "secret_ref"), lock=False
                 )
                 if stored is None or stored.state != "active":
-                    raise _invalid("secret_ref", 404)
+                    raise access_invalid("secret_ref", 404)
                 owner = await changes.console.directory.owner_of(tx, current.scope)
                 if owner is None:
                     raise HTTPException(403, "owner_required")
                 if graph:
                     if not isinstance(body["vault_agents"], list):
-                        raise _invalid("vault_agents")
+                        raise access_invalid("vault_agents")
                     for field in ("include_writes", "include_archive"):
                         if type(body[field]) is not bool:
-                            raise _invalid(field)
+                            raise access_invalid(field)
                     try:
                         items = mailbox_changes(
                             stored.record,
@@ -521,9 +552,9 @@ def grant_forms_router(*, changes: ConsoleChanges) -> APIRouter:
                             include_archive=body["include_archive"],
                         )
                     except ValueError:
-                        raise _invalid("mailbox") from None
+                        raise access_invalid("mailbox") from None
                 else:
-                    items = _configuration(
+                    items = access_changes(
                         body, secret=stored.record, team_id=admitted.team_id,
                         owner=owner.principal_did,
                     )

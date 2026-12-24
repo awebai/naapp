@@ -238,14 +238,12 @@
     });
   }
 
-  const referenceForm = document.querySelector("#onepassword-reference");
-  if (referenceForm) {
-    const {read, selected, record} = secretControls(referenceForm);
-    // Pick vault, item and fields by name; only names and IDs are ever returned.
-    const vault = referenceForm.elements.namedItem("vault_id");
-    const item = referenceForm.elements.namedItem("item_id");
-    const fieldSelects = () => referenceForm.querySelectorAll("select[data-field]");
-    const browse = body => api.post(referenceForm.dataset.browse, body);
+  // Pick vault, item and fields by name; only names and IDs are ever returned.
+  function onePasswordPicker(form) {
+    const vault = form.elements.namedItem("vault_id");
+    const item = form.elements.namedItem("item_id");
+    const fieldSelects = () => form.querySelectorAll("select[data-field]");
+    const browse = body => api.post(form.dataset.browse, body);
     function fill(select, choices, empty) {
       select.replaceChildren(new Option(empty, ""));
       for (const choice of choices) select.append(new Option(choice.title, choice.id));
@@ -284,6 +282,12 @@
         unreadable();
       }
     });
+  }
+
+  const referenceForm = document.querySelector("#onepassword-reference");
+  if (referenceForm) {
+    const {read, selected, record} = secretControls(referenceForm);
+    onePasswordPicker(referenceForm);
     let submitted = false;
     referenceForm.addEventListener("submit", async event => {
       event.preventDefault();
@@ -325,8 +329,110 @@
     });
   }
 
+  // The one page: a credential, its value, where and who, drafted as one change
+  // and shown frozen below, to be confirmed here with the owner's passkey.
+  const credentialPage = document.querySelector("#credential-page");
+  if (credentialPage) {
+    const page = credentialPage;
+    const {control, read, record} = secretControls(page);
+    const backend = () => page.querySelector('input[name="backend"]:checked').value;
+    function selectBackend() {
+      for (const area of page.querySelectorAll("fieldset[data-backend]")) {
+        area.hidden = area.disabled = area.dataset.backend !== backend();
+      }
+    }
+    for (const choice of page.querySelectorAll('input[name="backend"]')) {
+      choice.addEventListener("change", selectBackend);
+    }
+    selectBackend();
+    if (page.dataset.credentialVersion) onePasswordPicker(page);
+    // A sensitive credential takes exact operations, is offered to named agents
+    // first and suggests a person approves each use (design s.4).
+    control("sensitivity").addEventListener("change", () => {
+      const sensitive = read("sensitivity") === "sensitive";
+      page.querySelector(`input[name="access"][value="${sensitive ? "operation" : "requests"}"]`).checked = true;
+      page.querySelector(`input[name="who"][value="${sensitive ? "agents" : "team"}"]`).checked = true;
+      control("approval").value = sensitive ? "per_use" : "none";
+    });
+    const active = () => page.querySelector(
+      `fieldset[data-backend="${backend()}"] fieldset[data-kind="${read("kind")}"]`
+    );
+    let submitted = false;
+    page.addEventListener("submit", async event => {
+      event.preventDefault();
+      if (submitted) return;
+      submitted = true;
+      const button = page.querySelector('button[type="submit"]');
+      button.disabled = true;
+      status.removeAttribute("data-state");
+      const onePassword = backend() === "onepassword";
+      const section = active();
+      const secret = record(onePassword ? "onepassword" : "native");
+      secret.kind_params = Object.fromEntries(
+        [...section.querySelectorAll("[data-param]")].map(input => [input.dataset.param, input.value])
+      );
+      const data = window.awebGrantAccess(page, Object.fromEntries(new FormData(page)));
+      const body = {
+        secret, value: null, binding: null, reason: read("reason") || "Add the " + secret.ref + " credential",
+      };
+      for (const name of [
+        "who", "agents", "role", "access", "destinations", "operation_id", "method", "url",
+        "projection", "max_bytes", "side_effect", "approval", "capacity", "window_s",
+      ]) body[name] = data[name];
+      try {
+        if (onePassword) {
+          status.textContent = "Checking the 1Password item…";
+          const fields = Object.fromEntries(
+            [...section.querySelectorAll("[data-field]")].filter(input => input.value)
+              .map(input => [input.dataset.field, input.value])
+          );
+          body.binding = await api.post(page.dataset.reference, {
+            secret, reference: {vault_id: read("vault_id"), item_id: read("item_id"), fields},
+            credential_version: Number(page.dataset.credentialVersion),
+          });
+        } else {
+          body.value = Object.fromEntries(
+            [...section.querySelectorAll("[data-value]")]
+              .map(input => [input.dataset.value, input.value])
+              .filter(([name, entry]) => entry || name === "username")
+          );
+        }
+        for (const input of page.querySelectorAll("[data-value]")) input.value = "";
+        status.textContent = "Saving your change…";
+        const drafted = await api.post(page.dataset.draft, body);
+        body.value = null;
+        const path = "/installations/" + encodeURIComponent(page.dataset.installation)
+          + "/change-sets/" + encodeURIComponent(drafted.change_id);
+        const frozen = await fetch(path, {credentials: "same-origin", headers: {Accept: "application/json"}});
+        if (!frozen.ok) throw new Error("unreadable draft");
+        page.hidden = true;
+        status.textContent = "";
+        document.querySelector("#credential-review").hidden = false;
+        document.dispatchEvent(new CustomEvent("aweb:frozen", {detail: await frozen.json()}));
+      } catch (error) {
+        body.value = null;
+        const detail = error.detail;
+        if (error.status === 400 && detail && detail.field) {
+          const control = page.querySelector(`[name="${detail.field === "agents" ? "agent_entered" : detail.field}"]`);
+          status.dataset.state = "invalid";
+          status.textContent = "Check this field: " + (control?.labels?.[0]?.textContent || detail.field) + ".";
+          control?.setAttribute("aria-invalid", "true");
+          control?.focus();
+          submitted = false;
+          button.disabled = false;
+          return;
+        }
+        // A lost response may follow a committed draft. Never replay automatically.
+        status.dataset.state = "uncertain";
+        status.textContent = "We couldn't confirm whether the change was saved. Reload the page before trying again.";
+      }
+    });
+  }
+
   const confirm = document.querySelector("#confirm-change");
   if (!confirm) return;
+  // The one page hands the review its frozen change once it is drafted.
+  document.addEventListener("aweb:frozen", event => render(event.detail));
   let frozen;
   let decided = false;
   let inPlace = false;
@@ -381,10 +487,18 @@
     confirm.disabled = projection.state !== "pending" || (!decided && !pending);
     confirm.hidden = projection.state !== "pending";
     confirm.textContent = decided ? "Apply the approved change" : "Confirm with your passkey";
+    const expires = new Date(change.expires_at).toLocaleString(undefined, {dateStyle: "medium", timeStyle: "short"});
+    // A draft that cannot be confirmed says why; nothing it describes has changed.
     document.querySelector("#approval-instructions").textContent = decided
       ? "Your fresh passkey approval is recorded. Apply this exact change."
       : pending ? "Review the frozen change, then confirm it with your passkey."
       : projection.state === "applied" ? "This change has already been applied."
+      : projection.state === "expired" ? "This draft expired before it was confirmed. Nothing changed; draft it again to make this change."
+      : projection.state === "cancelled" ? "This draft was cancelled. Nothing changed."
+      : projection.own_draft_unconfirmable
+        ? "This is your own draft, but this installation now requires a second owner to approve every change, so you cannot confirm it and no approval link was sent. Nothing changes; it expires on " + expires + ". Ask another owner to draft this change."
+      : ["expired", "rejected", "revoked"].includes(projection.approval_state)
+        ? "This draft's approval is no longer open, so it cannot be confirmed. Nothing changed; draft it again to make this change."
       : "This draft is confirmed from the approval link sent to the owner who must confirm it.";
   }
 

@@ -11,7 +11,8 @@ The build refuses a `SOURCE_COMMIT` that is not a full 40-character commit; the
 image reports it as `LOGS_GIT_SHA` in `/health` and as its
 `org.opencontainers.image.revision` label. The image runs `aweb_logs.app:serve`
 as UID 10001. One listener on port 8765 (`PORT`) serves the public origin and
-the reader console by Host. Put it behind a TLS reverse proxy, preserve Host,
+the reader console by Host; `GET /live` alone answers on any Host, for a
+platform's health check. Put it behind a TLS reverse proxy, preserve Host,
 and route both hostnames to that listener. The image contains code and
 dependencies, never deployment keys or credentials.
 

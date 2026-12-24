@@ -65,7 +65,7 @@ locked syncs, the test browsers and the page renderer's packages, `make lint`
 released-migration check, Library's AATK check, the PyPI release files (built
 twice, identical, each lane installed and imported), `make test` (with the
 browser tests), the page renderer's tests, the Secrets mailbox rehearsal with
-the pinned aw, Library's developer targets, the Folio, Library and Tasks image
+the pinned aw, Library's developer targets, the Folio, Library, Tasks, Secrets and Logs image
 smokes, and the Folio, Library, Secrets and Tasks real-stack journeys. `SHA`
 names the commit for the image smokes, and `DATABASE_URL` the PostgreSQL the
 image smokes and Library's dev server start against. The host needs

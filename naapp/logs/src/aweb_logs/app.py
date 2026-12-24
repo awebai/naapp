@@ -186,6 +186,8 @@ def create_app(
     )
     ingestor = Ingestor(runtime, signer, packaged_catalog(), settings.client_quota, purges)
     console = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    # A platform health check names any of the service's hosts, the console's too.
+    mount_health(console, settings, checks=runtime.health_checks())
 
     @asynccontextmanager
     async def lifespan(api: FastAPI) -> AsyncIterator[None]:

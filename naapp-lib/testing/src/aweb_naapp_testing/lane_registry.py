@@ -1,6 +1,6 @@
 """A team founded on a lane's AWID through the SDK's signed registration.
 
-The lane's AWID is built from the aweb commit the naapp projects pin. It
+The lane's AWID is built from the commit of the locked AWID release. It
 verifies a create_team act over ``{name, team_did_key}`` and records that act as
 the team's key act in the same write. The lane's pinned aw release signs
 create_team over ``{name}`` alone, so the registry refuses its create with

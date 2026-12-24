@@ -17,7 +17,7 @@ classifiers = [
 ]
 dependencies = [
   "aweb-naapp[runtime,outbox]",
-  "awid-service",
+  "awid-service>=0.5.44",
   "fastapi>=0.116.1",
   "httpx>=0.28.1",
   "markdown>=3.8.2",
@@ -47,7 +47,6 @@ packages = ["src/folio"]
 # the repository root as its context (see Dockerfile). awid-service and pgdbm resolve
 # from PyPI.
 [tool.uv.sources]
-awid-service = { git = "https://github.com/awebai/aweb", rev = "14d887f31047953a16704db12e73ad56741d13bd", subdirectory = "awid" }
 aweb-naapp = { path = "../../naapp-lib", editable = true }
 aweb-naapp-testing = { path = "../../naapp-lib/testing", editable = true }
 

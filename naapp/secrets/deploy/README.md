@@ -8,9 +8,10 @@ docker build --build-arg SOURCE_COMMIT="$(git rev-parse HEAD)" \
 ```
 
 The image runs the existing production root as UID 10001, without a runner or
-supervisor. One listener on port 8770 serves the agent API and human console by
-Host. Put it behind a TLS reverse proxy, preserve Host, and route both public
-hostnames to that listener. The console hostname is its passkey relying party;
+supervisor. One listener on `PORT` (8770 when unset) serves the agent API and
+human console by Host; `GET /live` alone answers on any Host, for a platform's
+health check. Put it behind a TLS reverse proxy, preserve Host, and route both
+public hostnames to that listener. The console hostname is its passkey relying party;
 use a separate hostname from the agent API. Proxy headers are disabled. The
 image contains code and dependencies, never deployment keys or credentials.
 

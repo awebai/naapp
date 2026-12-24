@@ -5,6 +5,7 @@ from dataclasses import replace
 
 import httpx
 import pytest
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.roles import PrincipalKey, assign, unassign
 from aweb_naapp.runtime.installation import InstallationFence
 from aweb_naapp_testing import Member
@@ -36,7 +37,7 @@ async def serving(registry, database_url, tmp_path):
             MetadataServices(
                 catalog=lambda: Catalog(
                     runtime.db(),
-                    fence=InstallationFence(runtime.db(), app_id="secrets-test", grants=grants),
+                    fence=InstallationFence(runtime.db(), app_id="secrets-test", grants=grants, reductions=NO_RESTORE_LEDGER),
                 )
             ),
             authorized=authorized,

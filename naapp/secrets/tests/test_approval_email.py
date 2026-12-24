@@ -12,6 +12,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from aweb_naapp.email import EmailSettings, Mailer
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.runtime.approvals import (
     Approvals,
     ApprovalState,
@@ -70,7 +71,7 @@ def mailer(smtp: SmtpServer, tmp_path: Path) -> Mailer:
 def use_email(context, delivery: ApprovalEmailDelivery) -> None:
     w = context.world
     context.approvals = Approvals(
-        store=PgApprovalStore(w.db),
+        store=PgApprovalStore(w.db, reductions=NO_RESTORE_LEDGER),
         policies=UsePolicies(w.db),
         approvers=UseApprovers(w.db, w.passkeys, w.directory),
         delivery=delivery,

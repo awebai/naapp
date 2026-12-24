@@ -173,7 +173,12 @@ class DelayedFence(InstallationFence):
     tail_checks = 0
 
     def __init__(self, original, clock, expired):
-        super().__init__(original.db, app_id=original.app_id, grants=original.grants)
+        super().__init__(
+            original.db,
+            app_id=original.app_id,
+            grants=original.grants,
+            reductions=original._reductions,
+        )
         self.clock, self.expired = clock, expired
 
     async def _check_locked(self, tx, admitted):

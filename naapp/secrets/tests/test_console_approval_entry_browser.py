@@ -11,6 +11,7 @@ import uvicorn
 from aweb_naapp.console import apply_console_migrations
 from aweb_naapp.idempotency import apply_idempotency_migrations
 from aweb_naapp.ratelimit import apply_ratelimit_migrations
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.runtime.approvals import ApprovalState
 from aweb_naapp.runtime.origins import split_origins
 from aweb_naapp.runtime.passkeys import RelyingParty
@@ -83,6 +84,7 @@ async def entry_service(world, tmp_path, request, script_delivery, console_tls, 
 
     console = OwnerConsole(
         db=w.db,
+        reductions=NO_RESTORE_LEDGER,
         member=fixture_member_admission(w),
         passkeys=w.passkeys,
         credential_audit=w.credential_audit,

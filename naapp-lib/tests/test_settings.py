@@ -16,6 +16,7 @@ from aweb_naapp.runtime.team_auth import (
 
 class ExampleSettings(NaappSettings):
     model_config = SettingsConfigDict(env_prefix="EXAMPLE_")
+    awid_registry_url: str = Field(default="https://registry.example.test")
 
     database_url: str = Field(default="postgresql://localhost/example")
     public_origin: str = Field(default="https://example.test")
@@ -31,7 +32,6 @@ def test_app_subclass_supplies_its_own_defaults() -> None:
     assert settings.app_id == "example"
     assert settings.database_url == "postgresql://localhost/example"
     assert settings.public_origin == "https://example.test"
-    assert settings.awid_registry_url == "https://api.awid.ai"
 
 
 def test_app_subclass_reads_its_own_env_prefix(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -48,12 +48,14 @@ def test_app_subclass_reads_its_own_env_prefix(monkeypatch: pytest.MonkeyPatch) 
 
 def test_shared_settings_need_the_app_specific_values(monkeypatch: pytest.MonkeyPatch) -> None:
     # The base has no env_prefix, so it would read these bare names.
-    for name in ("DATABASE_URL", "PUBLIC_ORIGIN", "APP_ID"):
+    for name in ("DATABASE_URL", "PUBLIC_ORIGIN", "APP_ID", "AWID_REGISTRY_URL"):
         monkeypatch.delenv(name, raising=False)
     with pytest.raises(ValidationError) as caught:
         NaappSettings(_env_file=None)
     missing = {error["loc"][0] for error in caught.value.errors()}
-    assert missing == {"database_url", "public_origin", "app_id"}
+    # No default registry: an app that names none would silently trust one it
+    # never chose.
+    assert missing == {"database_url", "public_origin", "app_id", "awid_registry_url"}
 
 
 def test_the_did_aw_current_key_is_required_unless_the_app_observes(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -120,6 +122,16 @@ def test_timestamp_skew_cannot_exceed_the_verifier_limit() -> None:
         _settings(timestamp_skew_seconds=MAX_TIMESTAMP_SKEW_SECONDS + 1)
 
 
+def test_signed_body_bound_defaults_to_eight_mib() -> None:
+    assert _settings().team_auth_max_request_bytes == 8 << 20
+
+
+@pytest.mark.parametrize("bound", [0, -1])
+def test_signed_body_bound_must_be_positive(bound: int) -> None:
+    with pytest.raises(ValidationError):
+        _settings(team_auth_max_request_bytes=bound)
+
+
 def test_an_env_file_in_the_working_directory_is_not_an_apps_configuration(
     tmp_path, monkeypatch
 ) -> None:
@@ -136,8 +148,7 @@ def test_an_env_file_in_the_working_directory_is_not_an_apps_configuration(
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("PROBE_AWID_REGISTRY_URL", raising=False)
 
-    settings = ProbeSettings(
-        database_url="postgresql://localhost/probe", public_origin="https://probe.test", app_id="probe"
-    )
+    with pytest.raises(ValidationError) as caught:
+        ProbeSettings(database_url="postgresql://localhost/probe", public_origin="https://probe.test", app_id="probe")
 
-    assert settings.awid_registry_url == "https://api.awid.ai"
+    assert {error["loc"][0] for error in caught.value.errors()} == {"awid_registry_url"}

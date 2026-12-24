@@ -1,10 +1,17 @@
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
+
 import pytest
 from aweb_naapp.runtime.settings import NaappSettings
 from aweb_naapp.runtime.team_auth import DidAwProfile
 
 from folio.config import Settings
+
+# folio.api builds its app when imported, as the image's uvicorn does.
+ENTRY = "import folio.api"
 
 
 def test_folio_observes_did_aw_unless_configured(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -92,3 +99,14 @@ def test_an_unrelated_env_file_in_the_working_directory_is_not_configuration(tmp
 
     assert started.returncode == 0, started.stderr
     assert started.stdout.split() == ["http://127.0.0.1:8765", "86400"]
+
+
+def test_the_shipped_entry_point_refuses_to_start_without_a_registry() -> None:
+    # The image's own start, in a process whose environment names no registry.
+    environment = {k: v for k, v in os.environ.items() if not k.endswith("AWID_REGISTRY_URL")}
+    started = subprocess.run(
+        [sys.executable, "-c", ENTRY], env=environment, capture_output=True, text=True, timeout=120
+    )
+
+    assert started.returncode != 0
+    assert "awid_registry_url" in started.stderr

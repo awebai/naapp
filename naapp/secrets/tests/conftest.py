@@ -1,6 +1,7 @@
 """Real PostgreSQL databases for the tests (pgdbm's test_db_factory), each in
 its own schema, and real AWID routes on one of them."""
 
+import os
 from collections.abc import AsyncIterator
 from functools import partial
 from typing import Any
@@ -9,6 +10,9 @@ import pytest
 import pytest_asyncio
 from aweb_naapp_testing.databases import SchemaDatabases
 from awid_service.testing import Registry, running_registry
+
+# The tests' deployment names its registry: the app has no default one.
+os.environ.setdefault("SECRETS_AWID_REGISTRY_URL", "https://registry.example.test")
 
 pytest_plugins = (
     "pgdbm.fixtures.conftest",

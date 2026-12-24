@@ -93,7 +93,9 @@ class NaappSettings(BaseSettings, OperatorNetworkSettings):
     db_schema: str = Field(default="public", pattern=r"^[a-zA-Z_][a-zA-Z0-9_]{0,62}$")
     public_origin: str
     app_id: str
-    awid_registry_url: str = Field(default="https://api.awid.ai")
+    # The registry the app's teams are registered at. No default: an app that
+    # names none would silently trust a registry it never chose.
+    awid_registry_url: str = Field(min_length=1)
     awid_service_token: str | None = Field(default=None, repr=False)
     # A customer-hosted app's own member certificate per team, with which it
     # path-signs that team's gated AWID reads; the service token, when set,
@@ -153,7 +155,7 @@ class NaappSettings(BaseSettings, OperatorNetworkSettings):
     manifest_request_key_file: Path | None = None
     manifest_hook_max_request_bytes: int = Field(default=1 << 20, ge=1, le=16 << 20)
     # A signed request's body is read up to this bound before its signature is checked.
-    team_auth_max_request_bytes: int = Field(default=8 << 20, ge=1, le=16 << 20)
+    team_auth_max_request_bytes: int = Field(default=8 << 20, ge=1)
     # Tools whose effects belong to a specific hook never emit the generic one.
     hook_tool_effects: dict[str, str] = Field(default_factory=dict)
 

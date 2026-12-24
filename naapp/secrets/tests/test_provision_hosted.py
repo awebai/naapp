@@ -170,6 +170,7 @@ def test_pending_intent_survives_restart_and_refuses_replay(tmp_path: Path, step
 def test_private_state_rejects_shared_directory(tmp_path: Path):
     directory = tmp_path / "state"
     directory.mkdir(mode=0o755)
+    directory.chmod(0o755)
     with pytest.raises(ProvisioningError, match="^state_directory_invalid$"):
         with StateStore(directory):
             pass

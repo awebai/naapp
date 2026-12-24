@@ -19,7 +19,7 @@ import json
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -92,10 +92,16 @@ class RestoreLedger:
     def __init__(
         self, content: AsyncDatabaseManager, ledger: AsyncDatabaseManager, *, name: str
     ) -> None:
+        if isinstance(content, RestoringManager):
+            # Its transactions open this ledger's: as content it would recurse.
+            raise ValueError("a restore ledger's content is the raw manager")
         self.content, self.ledger, self.name = content, ledger, name
         self._lock_name = f"aweb_naapp.restore_ledger:{name}"
         self._reducers: dict[str, tuple[Reducer, Reducer]] = {}
-        self._pending: dict[int, list[tuple[str, dict[str, Any], dict[str, Any], datetime | None]]] = {}
+        # The connection of each open ledger transaction's body, by identity.
+        self._open: set[Any] = set()
+        # Those of them on which something was deferred.
+        self._deferred: set[Any] = set()
 
     def reducer(self, kind: str, reduce: Reducer, *, unconfirmed: Reducer) -> None:
         """Register ``kind``'s reducers. ``reduce`` applies a confirmed entry.
@@ -121,38 +127,75 @@ class RestoreLedger:
     @asynccontextmanager
     async def transaction(self) -> AsyncIterator[TransactionManager]:
         """A top-level content transaction whose deferred reductions reach the
-        ledger only if its body completes.
+        ledger only if the act that deferred them survives.
 
         It always opens its own transaction on the content database: no caller
         can hand it one, so a savepoint, whose release is not a commit, can
-        never be confirmed. A flow's outermost opener uses it; code below
-        that receives its transaction and defers on it. After the
-        body's last step, before the commit, every reduction :meth:`defer`
-        collected is recorded to the ledger in one ledger transaction, all or
-        none, and marked seen in this transaction. A body that raises records
-        nothing, so a refused act leaves no reduction for a restart to apply.
-        If the content commit fails after the ledger commit, its entries stay
-        pending and, with no marker, are settled unconfirmed: the next start
-        applies each kind's unconfirmed reducer, never the reducer."""
+        never be confirmed. Code below the opener receives the transaction,
+        or a savepoint of it, and defers there (:meth:`defer`). A deferral is
+        staged in the content database in that transaction or savepoint, so
+        one rolled back takes its deferral with it. After the body's last
+        step, before the commit, every staged reduction is recorded to the
+        ledger in one ledger transaction, all or none, in the order of the
+        acts, deleted from the staging table and marked seen in this
+        transaction. A body that raises records nothing. If the content commit
+        fails after the ledger commit, its entries stay pending and, with no
+        marker, are settled unconfirmed: the next start applies each kind's
+        unconfirmed reducer, never the reducer."""
         recorded: list[int] = []
         committing = False
         try:
             async with self.content.transaction() as tx:
-                pending: list[tuple[str, dict[str, Any], dict[str, Any], datetime | None]] = []
-                self._pending[id(tx)] = pending
+                connection = tx.connection
+                self._open.add(connection)
                 try:
                     yield tx
-                    if pending:
-                        # Held until this transaction ends: reapply settles
-                        # pending entries only when no writer is in flight.
-                        await tx.execute(
-                            "SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))",
-                            self._lock_name,
-                        )
-                        recorded = await self._record_all(pending)
-                        await self._applied(tx, recorded)
                 finally:
-                    del self._pending[id(tx)]
+                    # Nothing defers once the body has returned or raised, and
+                    # the connection is forgotten either way.
+                    self._open.discard(connection)
+                    deferred = connection in self._deferred
+                    self._deferred.discard(connection)
+                # One statement: this transaction's staged rows, deleted, and
+                # whether any other staged row is left. A data-modifying CTE's
+                # outer query sees the table before the DELETE, so a leftover
+                # is a visible row of another transaction id: one that
+                # outlived its transaction, since a live one's rows are
+                # invisible until it commits, and it deletes them first.
+                # A transaction that deferred nothing (a read-only one
+                # included) runs only the leftover check, which writes nothing.
+                rows = await tx.fetch_all(
+                    "WITH staged AS ("
+                    " DELETE FROM {{tables.restore_deferred}}"
+                    " WHERE txid = pg_current_xact_id_if_assigned()"
+                    " RETURNING ord, kind, key, record, recoverable_until)"
+                    " SELECT EXISTS (SELECT 1 FROM {{tables.restore_deferred}}"
+                    "   WHERE txid IS DISTINCT FROM pg_current_xact_id_if_assigned()) AS leftover,"
+                    " staged.* FROM (SELECT 1) AS one LEFT JOIN staged ON TRUE"
+                    if deferred
+                    else "SELECT EXISTS (SELECT 1 FROM {{tables.restore_deferred}}) AS leftover,"
+                    " NULL::bigint AS ord"
+                )
+                if rows[0]["leftover"]:
+                    raise RestoreRefused(
+                        f"staged reductions of the {self.name} outlived their transaction"
+                    )
+                staged = [row for row in rows if row["ord"] is not None]
+                if staged:
+                    # Held until this transaction ends: reapply settles
+                    # pending entries only when no writer is in flight.
+                    await tx.execute(
+                        "SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))",
+                        self._lock_name,
+                    )
+                    recorded = await self._record_all(
+                        [
+                            (row["kind"], dict(_json(row["key"])), dict(_json(row["record"])),
+                             row["recoverable_until"])
+                            for row in sorted(staged, key=lambda row: row["ord"])
+                        ]
+                    )
+                    await self._applied(tx, recorded)
                 committing = True
         except BaseException:
             # Abandon only what this transaction failed before its commit. A
@@ -164,7 +207,7 @@ class RestoreLedger:
         if recorded:
             await self._settle(recorded, "confirmed")
 
-    def defer(
+    async def defer(
         self,
         tx: TransactionManager,
         kind: str,
@@ -173,15 +216,26 @@ class RestoreLedger:
         *,
         recoverable_until: datetime | None = None,
     ) -> None:
-        """Collect a reduction made in ``tx``, which must be the transaction
-        :meth:`transaction` opened, not a savepoint inside it: a savepoint can
-        roll back while the transaction goes on."""
-        pending = self._pending.get(id(tx))
-        if pending is None:
+        """Stage a reduction made in ``tx``: the body of an open
+        :meth:`transaction`, or a savepoint of it, through any manager's view
+        of its connection. The staged row is written in this ledger's content
+        schema, whatever schema ``tx`` renders."""
+        connection = tx.connection
+        if connection not in self._open or not connection.is_in_transaction():
             raise RuntimeError(
                 f"a reduction on the {self.name} is deferred only in RestoreLedger.transaction()"
             )
-        pending.append((kind, dict(key), dict(record), recoverable_until))
+        self._deferred.add(connection)
+        await connection.execute(
+            self.content.prepare_query(
+                "INSERT INTO {{tables.restore_deferred}} (kind, key, record, recoverable_until)"
+                " VALUES ($1, $2::jsonb, $3::jsonb, $4)"
+            ),
+            kind,
+            json.dumps(dict(key), sort_keys=True),
+            json.dumps(dict(record), sort_keys=True),
+            recoverable_until,
+        )
 
     async def record(
         self,
@@ -255,11 +309,15 @@ class RestoreLedger:
             )
 
     async def seen(self, tx: TransactionManager, seq: int) -> None:
-        """Mark ``seq`` applied, in the content transaction that applied it."""
-        await tx.execute(
-            "INSERT INTO {{tables.restore_high_water}} (singleton, seq) VALUES (TRUE, $1)"
-            " ON CONFLICT (singleton) DO UPDATE"
-            " SET seq = greatest({{tables.restore_high_water}}.seq, EXCLUDED.seq)",
+        """Mark ``seq`` applied, in the content transaction that applied it,
+        in this ledger's content schema whatever schema ``tx`` renders: a
+        component may hand its own manager's view of the connection."""
+        await tx.connection.execute(
+            self.content.prepare_query(
+                "INSERT INTO {{tables.restore_high_water}} (singleton, seq) VALUES (TRUE, $1)"
+                " ON CONFLICT (singleton) DO UPDATE"
+                " SET seq = greatest({{tables.restore_high_water}}.seq, EXCLUDED.seq)"
+            ),
             seq,
         )
 
@@ -286,6 +344,11 @@ class RestoreLedger:
         return len(pruned)
 
     async def reapply(self) -> None:
+        if await self.content.fetch_value("SELECT EXISTS (SELECT 1 FROM {{tables.restore_deferred}})"):
+            raise RestoreRefused(
+                f"the content database holds staged reductions of the {self.name}:"
+                " it is not a backup of a committed state"
+            )
         seen = await self.content.fetch_value("SELECT seq FROM {{tables.restore_high_water}}")
         pruned = await self.ledger.fetch_value("SELECT through FROM {{tables.restore_pruned}}")
         latest = await self.ledger.fetch_value(
@@ -362,3 +425,172 @@ class RestoreLedger:
 
 def _json(value: Any) -> Mapping[str, Any]:
     return json.loads(value) if isinstance(value, str) else dict(value)
+
+
+def restorable(transitions: Mapping[str, frozenset[str]], from_state: str) -> frozenset[str]:
+    """The states a restored row may hold when an act moved it from
+    ``from_state``: that state, or one that can precede it and cannot follow
+    it in ``transitions``. A restore puts a row back to an earlier state,
+    never a later one; live, a row never returns to a predecessor, so a guard
+    on this set matches only ``from_state`` until a restore. States that can
+    follow it are excluded, so a reduction whose transaction failed never
+    lands on a later live attempt."""
+
+    def reachable(state: str) -> frozenset[str]:
+        seen: set[str] = set()
+        frontier = set(transitions.get(state, ()))
+        while frontier:
+            seen |= frontier
+            frontier = {after for s in frontier for after in transitions.get(s, ())} - seen
+        return frozenset(seen)
+
+    states = set(transitions) | {s for after in transitions.values() for s in after}
+    after = reachable(from_state)
+    return frozenset(
+        {from_state} | {s for s in states if from_state in reachable(s) and s not in after}
+    )
+
+
+
+class RestoringManager(AsyncDatabaseManager):
+    """The manager an app's components are handed once the app keeps a restore
+    ledger: every transaction opened through it is a restore transaction
+    (:meth:`RestoreLedger.transaction`), so no path can open a plain one and
+    lose a deferral. It shares the ledger content's pool and schema, and
+    everything else behaves as that manager's.
+
+    Autocommit statements (``execute``/``fetch_*`` outside a transaction) stay
+    plain and are not covered; no reduction can hide there, because
+    :meth:`RestoreLedger.defer` refuses outside an open restore transaction."""
+
+    def __init__(self, restore: RestoreLedger) -> None:
+        pool = getattr(restore.content, "_pool", None)
+        if pool is None:
+            raise ValueError("connect the restore ledger's content database first")
+        super().__init__(pool=pool, schema=restore.content.schema)
+        self._restore = restore
+
+    @asynccontextmanager
+    async def transaction(self) -> AsyncIterator[TransactionManager]:
+        async with self._restore.transaction() as tx:
+            yield TransactionManager(tx.connection, self)
+
+class Reductions:
+    """One app's restore ledger, as its components defer reductions to it.
+
+    A component takes one as a required argument and registers its kinds. An
+    act that reduces authority opens :meth:`transaction` and its components
+    defer in it, or in a savepoint of it: a reduction reaches the ledger only
+    if its act's body completes, and a kind's unconfirmed reducer says what an
+    entry whose commit was never confirmed does. :data:`NO_RESTORE_LEDGER` is
+    the named value for an app that keeps no restore ledger: it records
+    nothing."""
+
+    def __init__(self, restore: RestoreLedger, *, max_backup_age: timedelta) -> None:
+        if max_backup_age <= timedelta(0):
+            raise ValueError("max_backup_age must be positive")
+        self.restore, self._age = restore, max_backup_age
+        self._registered: dict[str, tuple[str, str]] = {}
+        self._managers: dict[tuple[str, str], AsyncDatabaseManager] = {}
+
+    def bind(self, component: str, manager: AsyncDatabaseManager) -> None:
+        """Make ``manager`` the one that renders ``component``'s reductions
+        recorded from its schema. It must be on this ledger's content
+        database."""
+        _require_content(self.content, manager)
+        self._managers[(component, manager.schema or "public")] = manager
+
+    @asynccontextmanager
+    async def transaction(self, db: AsyncDatabaseManager) -> AsyncIterator[TransactionManager]:
+        """A top-level content transaction (:meth:`RestoreLedger.transaction`)
+        rendered by ``db``, a manager on the content database: an act whose
+        components defer reductions runs in one."""
+        _require_content(self.content, db)
+        async with self.restore.transaction() as tx:
+            yield TransactionManager(tx.connection, db)
+
+    def manager(self, component: str, schema: str) -> AsyncDatabaseManager:
+        """The manager that renders ``component``'s reductions recorded from
+        ``schema``. None bound for it refuses: reapply cannot reduce a schema
+        no component of this start serves."""
+        try:
+            return self._managers[(component, schema)]
+        except KeyError:
+            raise RestoreRefused(
+                f"no {component} store in schema {schema} to reduce its recorded entries"
+            ) from None
+
+    @property
+    def content(self) -> AsyncDatabaseManager:
+        return self.restore.content
+
+    def register(self, kind: str, reduce: Reducer, *, unconfirmed: Reducer) -> None:
+        """Register ``kind`` once. A second component instance registering the
+        same module-level functions for it is the same registration."""
+        names = (_name(reduce), _name(unconfirmed))
+        if kind in self._registered:
+            if self._registered[kind] != names:
+                raise ValueError(f"{kind} is already registered with other reducers")
+            return
+        self.restore.reducer(kind, reduce, unconfirmed=unconfirmed)
+        self._registered[kind] = names
+
+    async def defer(
+        self, tx: TransactionManager, kind: str, key: Mapping[str, Any], record: Mapping[str, Any]
+    ) -> None:
+        """Stage a reduction in ``tx``, a :meth:`transaction` or a savepoint of
+        one; the record carries the from-state the act verified under lock."""
+        await self.restore.defer(tx, kind, key, record, recoverable_until=self._horizon())
+
+    def _horizon(self) -> datetime:
+        return datetime.now(UTC) + self._age
+
+
+class _RecordsNothing(Reductions):
+    def __init__(self) -> None:
+        self._registered = {}
+        self._managers = {}
+
+    def bind(self, component: str, manager: AsyncDatabaseManager) -> None:
+        return None
+
+    @asynccontextmanager
+    async def transaction(self, db: AsyncDatabaseManager) -> AsyncIterator[TransactionManager]:
+        async with db.transaction() as tx:
+            yield tx
+
+    @property
+    def content(self) -> AsyncDatabaseManager:
+        raise AttributeError("NO_RESTORE_LEDGER has no content database")
+
+    def register(self, kind: str, reduce: Reducer, *, unconfirmed: Reducer) -> None:
+        return None
+
+    async def defer(self, tx, kind, key, record) -> None:  # type: ignore[no-untyped-def]
+        return None
+
+
+#: For an app that keeps no restore ledger: its components record nothing.
+NO_RESTORE_LEDGER: Reductions = _RecordsNothing()
+
+
+def _require_content(content: AsyncDatabaseManager, db: AsyncDatabaseManager) -> None:
+    """The same database: one DSN, or one pool for managers built on a pool,
+    such as a RestoringManager."""
+    pool = getattr(content, "_pool", None)
+    if pool is not None and getattr(db, "_pool", None) is pool:
+        return
+    if _dsn(content) != _dsn(db):
+        raise ValueError("the restore ledger must reduce this component's content database")
+
+
+def _dsn(db: AsyncDatabaseManager) -> str | None:
+    return db.config.get_dsn() if db.config is not None else None
+
+
+def _name(function: Any) -> str:
+    """A reducer's identity, in memory only: its module-level function. A
+    component binds its manager per schema with :meth:`Reductions.bind`, and its
+    reducers find the one for each entry's recorded schema."""
+    inner = getattr(function, "func", function)
+    return f"{inner.__module__}.{inner.__qualname__}"

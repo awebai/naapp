@@ -19,6 +19,7 @@ from aweb_naapp.egress import InternalDestinations
 from aweb_naapp.hooks.envelope import KID_PATTERN, verify
 from aweb_naapp.hooks.owner_act import HUMAN_ROLE_ACTS
 from aweb_naapp.hooks.owner_act_nonces import OwnerActVerifier
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.roles import PrincipalKey, unassign
 from aweb_naapp.runtime.settings import AWIDMemberCredentialFiles
 from aweb_naapp_testing import Member
@@ -232,6 +233,8 @@ def production_team_owner(service, settings, member):
         return (await service.runtime.team_cache().get(team_id)).team_did_key
 
     verifier = OwnerActVerifier(
+        reductions=NO_RESTORE_LEDGER,
+        nonces=None,
         scope=settings.app_id,
         audience=settings.console_origin,
         acts=HUMAN_ROLE_ACTS,

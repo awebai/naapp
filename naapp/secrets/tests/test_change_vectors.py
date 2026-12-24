@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 from aweb_naapp.egress import InternalDestinations
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.runtime.approvals import (
     ActionPolicy,
     Approvals,
@@ -218,7 +219,7 @@ class _Audit:
 
 async def test_b2_mint_records_the_vector_digest(test_db_factory) -> None:
     db = await test_db_factory.create_db(suffix="change_vectors", schema="secrets")
-    store = PgApprovalStore(db)
+    store = PgApprovalStore(db, reductions=NO_RESTORE_LEDGER)
     await store.migrate()
     await db.execute("CREATE TABLE {{tables.audit_events}} (kind TEXT NOT NULL, approval_id TEXT)")
     policy = POSITIVE[0]["policy"]

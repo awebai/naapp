@@ -24,6 +24,7 @@ from aweb_naapp.console import (
     apply_console_migrations,
 )
 from aweb_naapp.hooks.owner_act_nonces import apply_owner_act_migrations
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER, Reductions
 from aweb_naapp.runtime.approvals import ApprovalRevocation, PgApprovalStore
 from aweb_naapp.runtime.passkeys import (
     PasskeyInstallationContext,
@@ -70,9 +71,12 @@ class Console:
         """Every scope here is an owner-designated contact's enrolment."""
         return ContactEnrolment()
 
-    def sessions(self, ttl: timedelta = MAX_SESSION) -> ConsoleSessions:
+    def sessions(
+        self, ttl: timedelta = MAX_SESSION, reductions: Reductions = NO_RESTORE_LEDGER
+    ) -> ConsoleSessions:
         return ConsoleSessions(
             self.db,
+            reductions=reductions,
             passkeys=self.passkeys,
             scopes=self.admits,
             member=self.member,
@@ -150,7 +154,7 @@ class Console:
 
 async def migrate_console_world(db: AsyncDatabaseManager) -> None:
     await AuditOutbox(db).create()
-    await PgApprovalStore(db).migrate()
+    await PgApprovalStore(db, reductions=NO_RESTORE_LEDGER).migrate()
     await migrate_passkeys(db)
     await apply_owner_act_migrations(db)
     await apply_console_migrations(db)
@@ -160,7 +164,7 @@ async def console_world(
     db: AsyncDatabaseManager, registry: Registry, origin: str = HUMAN
 ) -> Console:
     audit = AuditOutbox(db)
-    store = PgApprovalStore(db)
+    store = PgApprovalStore(db, reductions=NO_RESTORE_LEDGER)
     contacts = Contacts()
 
     async def resolve_context(scope, *, tx):
@@ -177,6 +181,7 @@ async def console_world(
 
     passkeys = Passkeys(
         db,
+        reductions=NO_RESTORE_LEDGER,
         rp=RelyingParty(origin=origin, name="Console"),
         delivery=contacts,
         audit=audit,

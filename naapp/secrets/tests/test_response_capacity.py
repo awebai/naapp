@@ -7,6 +7,7 @@ import time
 import pytest
 from aweb_naapp.egress import InternalDestinations
 from aweb_naapp.hooks.commitment import RequestBytes
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from fastapi import Request, Response
 from upstream.app import _ResetResponse
 
@@ -252,7 +253,7 @@ async def test_one_team_cannot_take_the_whole_response_budget(db, tmp_path):
                 await release.wait()
             return Response(b'{"ok":true}', media_type="application/json")
 
-        fence = InstallationFence(db, app_id="secrets", grants=TwoTeams())
+        fence = InstallationFence(db, app_id="secrets", grants=TwoTeams(), reductions=NO_RESTORE_LEDGER)
         service = await setup(
             db,
             fence,

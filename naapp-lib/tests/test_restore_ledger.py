@@ -319,7 +319,7 @@ async def _crash_mid_commit(
             await actor.wait()
     await content.execute(
         "SELECT pg_terminate_backend(pid) FROM pg_stat_activity"
-        " WHERE application_name = 'restore-crash-actor'"
+        " WHERE datname = current_database() AND application_name = 'restore-crash-actor'"
     )
 
     async def gone() -> bool:
@@ -343,13 +343,13 @@ async def _actor(content, ledger, row_id: int, kind: str):
 async def _held(content) -> bool:
     return bool(await content.fetch_value(
         "SELECT count(*) FROM pg_stat_activity"
-        " WHERE application_name = 'restore-crash-actor' AND wait_event = 'PgSleep'"
+        " WHERE datname = current_database() AND application_name = 'restore-crash-actor' AND wait_event = 'PgSleep'"
     ))
 
 
 async def held_any(content) -> bool:
     return bool(await content.fetch_value(
-        "SELECT count(*) FROM pg_stat_activity WHERE application_name = 'restore-crash-actor'"
+        "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND application_name = 'restore-crash-actor'"
     ))
 
 

@@ -151,7 +151,7 @@ async def test_a_crash_mid_replacement_keeps_the_value_that_was_live(
     async def held() -> bool:
         return bool(await db.fetch_value(
             "SELECT count(*) FROM pg_stat_activity"
-            " WHERE application_name = 'custody-crash-actor' AND wait_event = 'PgSleep'"
+            " WHERE datname = current_database() AND application_name = 'custody-crash-actor' AND wait_event = 'PgSleep'"
         ))
 
     try:
@@ -161,12 +161,12 @@ async def test_a_crash_mid_replacement_keeps_the_value_that_was_live(
         await actor.wait()
     await db.execute(
         "SELECT pg_terminate_backend(pid) FROM pg_stat_activity"
-        " WHERE application_name = 'custody-crash-actor'"
+        " WHERE datname = current_database() AND application_name = 'custody-crash-actor'"
     )
 
     async def gone() -> bool:
         return not await db.fetch_value(
-            "SELECT count(*) FROM pg_stat_activity WHERE application_name = 'custody-crash-actor'"
+            "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND application_name = 'custody-crash-actor'"
         )
 
     await _until(gone)
@@ -195,7 +195,7 @@ async def test_a_crash_mid_rebinding_keeps_the_binding_that_was_live(
     async def held() -> bool:
         return bool(await db.fetch_value(
             "SELECT count(*) FROM pg_stat_activity"
-            " WHERE application_name = 'binding-crash-actor' AND wait_event = 'PgSleep'"
+            " WHERE datname = current_database() AND application_name = 'binding-crash-actor' AND wait_event = 'PgSleep'"
         ))
 
     try:
@@ -205,12 +205,12 @@ async def test_a_crash_mid_rebinding_keeps_the_binding_that_was_live(
         await actor.wait()
     await db.execute(
         "SELECT pg_terminate_backend(pid) FROM pg_stat_activity"
-        " WHERE application_name = 'binding-crash-actor'"
+        " WHERE datname = current_database() AND application_name = 'binding-crash-actor'"
     )
 
     async def gone() -> bool:
         return not await db.fetch_value(
-            "SELECT count(*) FROM pg_stat_activity WHERE application_name = 'binding-crash-actor'"
+            "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND application_name = 'binding-crash-actor'"
         )
 
     await _until(gone)

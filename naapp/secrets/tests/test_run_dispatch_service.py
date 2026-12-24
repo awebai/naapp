@@ -21,6 +21,7 @@ from aweb_secrets.custody import decode_value
 from aweb_secrets.run_service import RunDispatch
 from aweb_secrets.runner_protocol import RunnerRefused, canonical
 from aweb_secrets.secret import SecretRecord
+from aweb_secrets.tombstones import Tombstones
 from tests.harness import oauth_certificate
 from tests.run_world import RunWorld
 from tests.run_world import setup as setup_world
@@ -229,7 +230,7 @@ async def test_result_preflight_releases_locks_and_final_check_rejects_key_rotat
     async def rotate():
         async with uses.world.db.transaction() as tx:
             code = await runners.replace_runner(
-                tx, uses.world.admitted.installation_id, TEAM, context.runner, now=uses.clock()
+                tx, uses.world.admitted.installation_id, TEAM, context.runner, now=uses.clock(), tombstones=Tombstones.recording_nothing()
             )
             await runners.register_runner(
                 tx,

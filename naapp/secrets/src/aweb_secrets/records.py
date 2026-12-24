@@ -27,6 +27,7 @@ from aweb_secrets.operation import OperationTemplate
 from aweb_secrets.policy import Policy
 from aweb_secrets.revisions import bump_config_revision
 from aweb_secrets.secret import SecretRecord
+from aweb_secrets.tombstones import Tombstones
 
 
 class RecordMissing(LookupError):
@@ -156,16 +157,26 @@ async def set_active_version(
 
 
 async def disable_secret(
-    tx: TransactionManager, installation_id: str, team_id: str, secret_id: str
+    tx: TransactionManager,
+    installation_id: str,
+    team_id: str,
+    secret_id: str,
+    *,
+    tombstones: Tombstones,
 ) -> None:
-    """Disable a secret and withdraw its active-state evidence under the caller's lock."""
-    await tx.execute(
+    """Disable a secret and withdraw its active-state evidence under the
+    caller's lock, in a transaction of ``tombstones``, which records the
+    enabled period the disable ended."""
+    ended = await tx.fetch_value(
         "UPDATE {{tables.secrets}} SET state='disabled', updated_at=NOW()"
-        " WHERE installation_id=$1 AND team_id=$2 AND secret_id=$3 AND state<>'disabled'",
+        " WHERE installation_id=$1 AND team_id=$2 AND secret_id=$3 AND state<>'disabled'"
+        " RETURNING enabled_id",
         installation_id,
         team_id,
         secret_id,
     )
+    if ended is not None:
+        await tombstones.secret_disabled(tx, installation_id, team_id, secret_id, ended)
     await invalidate_authority(tx, installation_id, team_id, "secret_state", (secret_id,))
 
 

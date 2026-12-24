@@ -21,6 +21,7 @@ from aweb_secrets import runners
 from aweb_secrets.app import create_app
 from aweb_secrets.run_service import RunDispatch
 from aweb_secrets.runner_routes import runner_dispatch_router
+from aweb_secrets.tombstones import Tombstones
 from tests.test_app import CONSOLE, InstalledTeams, _settings, allow_all, kms_check
 from tests.test_run_dispatch_service import report, setup
 from tests.test_run_runner_routes import headers
@@ -206,7 +207,7 @@ async def test_mounted_stream_key_rotation_rechecks_authority_and_rolls_back_rep
                         uses.world.admitted.installation_id,
                         TEAM,
                         context.runner,
-                        now=uses.clock(),
+                        now=uses.clock(), tombstones=Tombstones.recording_nothing(),
                     )
                     signing, encryption = SigningKey.generate(), X25519PrivateKey.generate()
                     await runners.register_runner(

@@ -10,6 +10,7 @@ from aweb_naapp_testing.owner_acts import INSTALLATION_ID
 from aweb_secrets import containment, derived_lineage, records
 from aweb_secrets.custody import CustodyUnavailable, SealContext, encode_value
 from aweb_secrets.owners import hold_owner
+from aweb_secrets.tombstones import Tombstones
 from tests.human_owner import canonical_actor
 from tests.test_change_sets import ALICE, TEAM, world  # noqa: F401
 from tests.test_use_approval_lineage import child, request_child, seed
@@ -42,7 +43,7 @@ async def disable(context, tx, secret_id=SECRET_ID):
         installation_id=INSTALLATION_ID,
         team_id=TEAM,
         secret_id=secret_id,
-        revoked_by="containment-owner",
+        revoked_by="containment-owner", tombstones=Tombstones.recording_nothing(),
     )
 
 
@@ -143,7 +144,7 @@ async def test_replacement_voids_old_version_approvals_and_disables_children_onl
             team_id=TEAM,
             secret_id=SECRET_ID,
             current_version=5,
-            revoked_by="confirming-owner",
+            revoked_by="confirming-owner", tombstones=Tombstones.recording_nothing(),
         )
         await records.set_active_version(tx, INSTALLATION_ID, TEAM, SECRET_ID, 5)
     assert set(affected) == {SECRET_ID, first.secret_id}
@@ -166,7 +167,7 @@ async def test_kill_switch_is_installation_scoped_and_survives_authority_refresh
             uses.world.custody,
             installation_id=INSTALLATION_ID,
             team_id=TEAM,
-            revoked_by="owner",
+            revoked_by="owner", tombstones=Tombstones.recording_nothing(),
         )
     assert set(affected) == {SECRET_ID, first.secret_id}
     await uses.world.fence.refresh(TEAM)
@@ -191,7 +192,7 @@ async def test_kill_switch_refuses_new_admission_and_replay(uses):  # noqa: F811
             uses.world.custody,
             installation_id=INSTALLATION_ID,
             team_id=TEAM,
-            revoked_by="owner",
+            revoked_by="owner", tombstones=Tombstones.recording_nothing(),
         )
     for request_id in ("before-kill", "after-kill"):
         with pytest.raises(AdmissionRefused) as refused:

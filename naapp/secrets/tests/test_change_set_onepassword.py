@@ -18,6 +18,7 @@ from aweb_secrets.custody.onepassword import project_item
 from aweb_secrets.custody.opening import active_binding
 from aweb_secrets.owners import OWNER_ROLE
 from aweb_secrets.revisions import config_revision
+from aweb_secrets.tombstones import Tombstones
 from tests.custody.test_onepassword import field, reference, sdk_item
 from tests.custody.test_onepassword_staging import candidate
 from tests.governance import view
@@ -395,7 +396,7 @@ async def test_token_rotation_preserves_a_dependency_disabled_marker(world):
             installation_id=INSTALLATION_ID,
             team_id=TEAM,
             secret_id=record.secret_id,
-            revoked_by="owner",
+            revoked_by="owner", tombstones=Tombstones.recording_nothing(),
         )
     async with w.db.transaction() as tx:
         await w.fence.check(tx, w.admitted)
@@ -461,7 +462,7 @@ async def test_rotated_disabled_root_recovers_only_through_confirmed_reenable_an
             installation_id=INSTALLATION_ID,
             team_id=TEAM,
             secret_id=record.secret_id,
-            revoked_by="owner",
+            revoked_by="owner", tombstones=Tombstones.recording_nothing(),
         )
         token = await w.custody.stage_backend_credential(
             tx,

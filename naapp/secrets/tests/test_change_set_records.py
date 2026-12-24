@@ -35,6 +35,7 @@ from aweb_secrets.grant import GrantRecord
 from aweb_secrets.operation import OperationTemplate
 from aweb_secrets.policy import Policy
 from aweb_secrets.secret import SecretRecord
+from aweb_secrets.tombstones import Tombstones
 from tests.governance import view
 from tests.test_change_sets import (  # noqa: F401
     ALICE,
@@ -299,7 +300,7 @@ async def test_narrowing_withdraws_previously_published_authority(published_auth
                 installation_id=INSTALLATION_ID,
                 team_id=TEAM,
                 secret_id=SECRET_ID,
-                revoked_by=ALICE.principal_did,
+                revoked_by=ALICE.principal_did, tombstones=Tombstones.recording_nothing(),
             )
     async with world.db.transaction() as tx:
         with pytest.raises(AuthorityEvidenceInvalid):
@@ -319,7 +320,7 @@ async def test_secret_reenable_publishes_new_active_state(published_authority):
             installation_id=INSTALLATION_ID,
             team_id=TEAM,
             secret_id=SECRET_ID,
-            revoked_by=ALICE.principal_did,
+            revoked_by=ALICE.principal_did, tombstones=Tombstones.recording_nothing(),
         )
         with pytest.raises(AuthorityEvidenceInvalid):
             await authority.require(tx, "secret_state", identity, body)

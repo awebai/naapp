@@ -319,7 +319,7 @@ async def _crash_mid_commit(
             await actor.wait()
     await content.execute(
         "SELECT pg_terminate_backend(pid) FROM pg_stat_activity"
-        " WHERE application_name = 'restore-crash-actor'"
+        " WHERE datname = current_database() AND application_name = 'restore-crash-actor'"
     )
 
     async def gone() -> bool:
@@ -343,13 +343,13 @@ async def _actor(content, ledger, row_id: int, kind: str):
 async def _held(content) -> bool:
     return bool(await content.fetch_value(
         "SELECT count(*) FROM pg_stat_activity"
-        " WHERE application_name = 'restore-crash-actor' AND wait_event = 'PgSleep'"
+        " WHERE datname = current_database() AND application_name = 'restore-crash-actor' AND wait_event = 'PgSleep'"
     ))
 
 
 async def held_any(content) -> bool:
     return bool(await content.fetch_value(
-        "SELECT count(*) FROM pg_stat_activity WHERE application_name = 'restore-crash-actor'"
+        "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND application_name = 'restore-crash-actor'"
     ))
 
 
@@ -722,3 +722,19 @@ async def test_a_ledger_transaction_refuses_to_commit_around_a_leftover_staged_r
             await _delete_row(tx, {"id": 1}, {})
     assert await ledger.fetch_value(f"SELECT count(*) FROM {ENTRIES}") == 0
     assert await _rows(content) == [1]
+
+
+async def test_the_crash_cleanup_never_touches_another_databases_backends(test_db_factory):
+    """A backend of another database that happens to carry the actor's
+    application name survives the crash test's cleanup and waits: the shared
+    server's other runs are never terminated (secrets dc12d693)."""
+    other = await test_db_factory.create_db(suffix="bystander")
+    import asyncpg
+
+    bystander = await asyncpg.connect(other.config.get_dsn())
+    try:
+        await bystander.execute("SET application_name = 'restore-crash-actor'")
+        await test_a_crash_in_the_commit_window_is_settled_unconfirmed(test_db_factory)
+        assert await bystander.fetchval("SELECT 1") == 1
+    finally:
+        await bystander.close()

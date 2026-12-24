@@ -24,7 +24,14 @@ from fastapi import HTTPException
 from nacl.signing import SigningKey
 from pgdbm import AsyncDatabaseManager
 
-from aweb_naapp.hooks.owner_act import CORE_ACTS, PREFIX, Refused, VerifiedOwnerAct
+from aweb_naapp.hooks.owner_act import (
+    CORE_ACTS,
+    CORE_SET_ACTS,
+    PREFIX,
+    Refused,
+    VerifiedOwnerAct,
+    hook_binding_set_subject,
+)
 from aweb_naapp.hooks.owner_act_nonces import (
     OwnerActVerifier,
     PreparedOwnerAct,
@@ -55,15 +62,21 @@ SUBJECT = {
 }
 
 
-def owner_act(team_key: SigningKey, *, issued: datetime) -> tuple[bytes, str]:
+def owner_act(
+    team_key: SigningKey,
+    *,
+    issued: datetime,
+    act: str = "hook-binding.activate",
+    subject: dict | None = None,
+) -> tuple[bytes, str]:
     act = {
         "v": 1,
         "type": "aweb.owner-act",
-        "act": "hook-binding.activate",
+        "act": act,
         "team_id": TEAM_ID,
         "aud": AUDIENCE,
         "team_key_did": did_key(team_key),
-        "subject": SUBJECT,
+        "subject": SUBJECT if subject is None else subject,
         "issued_at": issued.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "expires_at": (issued + timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "nonce": secrets.token_hex(16),
@@ -91,7 +104,7 @@ async def team_key(registry) -> SigningKey:
 NAMESPACE_KEY = SigningKey.generate()
 
 
-def verifier(registry, *, clock=None) -> OwnerActVerifier:
+def verifier(registry, *, clock=None, acts=CORE_ACTS) -> OwnerActVerifier:
     cache = AWIDTeamCache(
         registry_url=REGISTRY_URL,
         ttl_seconds=0,
@@ -109,7 +122,7 @@ def verifier(registry, *, clock=None) -> OwnerActVerifier:
         nonces=None,
         scope="core",
         audience=AUDIENCE,
-        acts=CORE_ACTS,
+        acts=acts,
         team_key_for=current_team_key,
         clock=clock or (lambda: datetime.now(UTC)),
     )
@@ -261,6 +274,54 @@ async def test_a_prepared_act_is_not_authority(registry, team_key) -> None:
     assert prepared.act_name == "hook-binding.activate"
     for name in ("subject", "nonce", "team_id", "fields", "audience"):
         assert not hasattr(prepared, name)
+
+
+SECOND = {**SUBJECT, "binding_id": "c5e7a9b1-3d5f-4a7c-9e1b-2d4f6a8c0e2a"}
+OTHER_INSTALLATION = {
+    **SUBJECT,
+    "binding_id": "d5e7a9b1-3d5f-4a7c-9e1b-2d4f6a8c0e2a",
+    "installation_id": "9a1c3e5f-2b4d-4f60-8a1b-c2d3e4f5a6b7",
+}
+
+
+async def test_a_set_act_is_consumed_against_the_subject_of_its_stored_rows(
+    db, registry, team_key
+) -> None:
+    verify = verifier(registry, acts=CORE_ACTS + CORE_SET_ACTS)
+    shown = hook_binding_set_subject([SUBJECT, SECOND, OTHER_INSTALLATION])
+    signing, signature = owner_act(
+        team_key, issued=datetime.now(UTC), act="hook-binding.activate-set", subject=shown
+    )
+    prepared = await verify.prepare(signing, signature, team_id=TEAM_ID)
+    assert prepared.claimed_installation_ids == (
+        "1b4e28ba-2fa1-4d3b-a3f5-ef19b5a7633b",
+        "9a1c3e5f-2b4d-4f60-8a1b-c2d3e4f5a6b7",
+    )
+    stored = hook_binding_set_subject([SUBJECT, OTHER_INSTALLATION])
+    async with db.transaction() as tx:
+        with pytest.raises(Refused) as refused:
+            await verify.consume_in(tx, prepared, expected_subject=stored)
+    assert refused.value.code == "subject_mismatch"
+    async with db.transaction() as tx:
+        act = await verify.consume_in(tx, prepared, expected_subject=shown)
+    assert act.act == "hook-binding.activate-set"
+
+
+async def test_a_core_verifier_without_the_set_acts_refuses_a_set_act(registry, team_key) -> None:
+    subject = hook_binding_set_subject([SUBJECT])
+    signing, signature = owner_act(
+        team_key, issued=datetime.now(UTC), act="hook-binding.activate-set", subject=subject
+    )
+    with pytest.raises(Refused) as refused:
+        await verifier(registry).prepare(signing, signature, team_id=TEAM_ID)
+    assert refused.value.code == "act_not_allowed"
+
+
+async def test_a_single_act_claims_no_set_of_installations(registry, team_key) -> None:
+    signing, signature = owner_act(team_key, issued=datetime.now(UTC))
+    prepared = await verifier(registry).prepare(signing, signature, team_id=TEAM_ID)
+    with pytest.raises(ValueError):
+        _ = prepared.claimed_installation_ids
 
 
 async def test_an_act_prepared_by_another_verifier_is_refused(db, registry, team_key) -> None:

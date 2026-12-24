@@ -22,6 +22,7 @@ from aweb_naapp.console import ClientIdentity, LoginLimiter
 from aweb_naapp.console.handoff_requester import CHAIN_HEADER, requester_parent
 from aweb_naapp.console.handoff_store import HandoffStore, handoff_start_router
 from aweb_naapp.runtime.team_auth import AWIDTeamCache, authenticate_request
+from aweb_naapp.runtime.team_server import TeamServerDirectory
 from tests.console.test_handoff_store import handoff_db, start_body
 
 __all__ = ["handoff_db"]
@@ -94,6 +95,9 @@ async def test_direct_child_handoff_distinguishes_unusable_status_from_failed_re
             app.include_router(handoff_start_router(
                 store=store, principal=principal, session_start=start_session,
                 requester_parent=requester_parent(cache),
+                team_servers=TeamServerDirectory(
+                    team_cache=team_cache, transport=registry.transport
+                ),
                 limiter=LoginLimiter(
                     handoff_db, client_identity=ClientIdentity(),
                     limit=50, window=timedelta(minutes=1),

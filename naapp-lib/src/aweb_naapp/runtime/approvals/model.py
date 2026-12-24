@@ -264,6 +264,20 @@ class PendingApproval:
 
 
 @dataclass(frozen=True)
+class SessionPresentation:
+    """The second way to present a decision: the app has authenticated a
+    current session on its own origin for this approver scope and subject.
+    It locates only the requester's own candidate; the fresh assertion over
+    the frozen request is still the authority, and no link is used.
+
+    The app builds it only from a session it authenticated itself on its own
+    human origin, never from request content: this library cannot check that."""
+
+    scope: str
+    subject: str
+
+
+@dataclass(frozen=True)
 class LinkedApproval:
     """The approver-facing read behind an approval link; it consumes nothing.
     `request` is None until the approver authenticates, unless the policy lets
@@ -338,6 +352,12 @@ class ApprovalDelivery(Protocol):
     The app turns the token into a URL on its own origin. The token goes nowhere
     else: not to the requester, not into logs, audit or task text.
     """
+
+    @property
+    def configured(self) -> bool:
+        """Whether links can be sent at all: an approval that owes one
+        refuses before it is recorded when they cannot."""
+        ...
 
     async def deliver_approval_link(
         self, approver: Approver, link_token: str, approval: Approval

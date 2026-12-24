@@ -117,12 +117,14 @@ def test_only_the_verified_type_the_signing_bytes_and_constants_are_public() -> 
     assert set(owner_act.__all__) == {
         "APP_ACTS",
         "CORE_ACTS",
+        "CORE_SET_ACTS",
         "HUMAN_ROLE_ACTS",
         "HumanCredential",
         "LOGS_ACTS",
         "PREFIX",
         "Refused",
         "VerifiedOwnerAct",
+        "hook_binding_set_subject",
         "hook_binding_subject",
         "owner_act_signing_bytes",
     }

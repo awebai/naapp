@@ -24,7 +24,9 @@ from manifest_config import TEST_GRANT_SEED_HEX
 from pgdbm import AsyncDatabaseManager, AsyncMigrationManager, DatabaseConfig
 from pgdbm.testing import AsyncTestDatabase, DatabaseTestConfig
 
-# The tests' deployment names its registry: the app has no default one.
+# The tests' deployment names its registry: the app has no default one. This
+# one is process-wide because library.api builds the served app at import. A test
+# of the missing setting starts its own process without it.
 os.environ.setdefault("LIBRARY_AWID_REGISTRY_URL", "https://registry.example.test")
 
 

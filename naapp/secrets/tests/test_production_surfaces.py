@@ -3,9 +3,7 @@
 import json
 import secrets
 from html.parser import HTMLParser
-from urllib.parse import parse_qs, urlsplit
 
-from tests.test_console_bootstrap import delivered_url
 from tests.test_production_bootstrap import enrolled_owner, signed_in_owner
 from tests.test_production_bootstrap import root as root
 
@@ -129,17 +127,13 @@ async def test_public_entry_reaches_sealed_ingress_and_fresh_passkey_activation(
         raise AssertionError("entered backend credential appeared in draft response")
     path = changes + "/" + drafted.json()["change_id"]
     assert (await client.post(path + "/confirm", json={}, headers=headers)).status_code == 409
-    link = delivered_url(smtp.received, contact=owner.body["contact"], path="/approvals")
-    [token] = parse_qs(urlsplit(link).fragment)["token"]
-    options = await client.post(path + "/approval-options", json={"token": token}, headers=headers)
+    # The drafting owner confirms in place: no link is mailed for their own draft.
+    options = await client.post(path + "/approval-options", json={}, headers=headers)
     assert options.status_code == 200
     approved = await client.post(
         path + "/approve",
         headers=headers,
-        json={
-            "token": token,
-            "assertion": owner.device.get(options.json()),
-        },
+        json={"assertion": owner.device.get(options.json())},
     )
     assert approved.status_code == 200
     assert await db.fetch_value("SELECT active_version FROM onepassword_credentials") is None

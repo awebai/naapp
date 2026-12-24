@@ -65,8 +65,9 @@ class PreparedOwnerAct:
     """An owner act checked up to its signature, waiting for ``consume_in``.
 
     It is NOT authority: its nonce is unconsumed and its subject unchecked, so
-    nothing may be applied on the strength of it. It exposes only the act's
-    name, for logging.
+    nothing may be applied on the strength of it. It exposes the act's name,
+    for logging, and a set act's claimed installations, for loading the rows
+    its expected subject is built from.
     """
 
     __slots__ = ("_checked", "_prepared_at", "_signing", "_verifier")
@@ -86,6 +87,19 @@ class PreparedOwnerAct:
     @property
     def act_name(self) -> str:
         return self._checked.act
+
+    @property
+    def claimed_installation_ids(self) -> tuple[str, ...]:
+        """The installations a ``hook-binding.activate-set`` act names.
+
+        They are claimed, not authority: a verifier loads every pending binding
+        of these installations, builds the expected subject from its own rows
+        with ``hook_binding_set_subject``, and ``consume_in`` compares the whole
+        subject. Any other act has no such list.
+        """
+        if self._checked.act != "hook-binding.activate-set":
+            raise ValueError(f"{self._checked.act} names no set of installations")
+        return tuple(self._checked.subject["installation_ids"])
 
     def __repr__(self) -> str:
         return f"PreparedOwnerAct({self._checked.act!r})"

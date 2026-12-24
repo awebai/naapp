@@ -87,6 +87,7 @@ check-migrations:
 test-scripts:
 	cd scripts && uv run --frozen --project ../naapp-lib python -m unittest -q $(SCRIPT_TESTS)
 	cd scripts/test-egress && python3 -m unittest -q test_native test_pgdg_key
+	cd naapp/ops/egress-echo && python3 -I -m unittest discover -q -s . -p test_echo.py
 
 # The Chromium each package's browser tests drive, through its own lock.
 browsers:

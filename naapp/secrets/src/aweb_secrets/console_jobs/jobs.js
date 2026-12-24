@@ -39,7 +39,7 @@
       });
       status.dataset.state = "pending";
       status.dataset.changeId = result.change_id;
-      status.textContent = "Draft saved. Open your approval email to confirm it.";
+      status.textContent = "Draft saved. Review it and confirm it with your passkey.";
       const link = document.createElement("a");
       link.href = form.action + "/" + encodeURIComponent(result.change_id) + "/review";
       link.textContent = "Review this draft";
@@ -50,7 +50,7 @@
     } catch {
       // Draft creation may have committed before a response was lost. Do not
       // submit it again automatically or persist the definition in storage.
-      status.textContent = "The draft could not be confirmed. Check your approval email before submitting another draft.";
+      status.textContent = "The draft could not be confirmed. Reload the page before submitting another draft.";
     }
   });
 })();

@@ -27,5 +27,14 @@ class NaappImageUsers(unittest.TestCase):
                 )
 
 
+    def test_tasks_image_uses_renders_secret_group_and_compose_keeps_its_user(self):
+        tasks = ROOT / "naapp/tasks"
+        dockerfile = (tasks / "Dockerfile").read_text()
+        users = re.findall(r"^USER\s+(\S+)\s*$", dockerfile, re.MULTILINE)
+        self.assertEqual(users[-1], "10001:1000")
+        compose = (tasks / "compose.tasks.yaml").read_text()
+        self.assertRegex(compose, r'(?m)^    user: "10001:10001"$')
+
+
 if __name__ == "__main__":
     unittest.main()

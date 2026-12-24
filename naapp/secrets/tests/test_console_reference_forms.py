@@ -4,29 +4,64 @@ External-vault success remains the provisioned HO6 journey.
 """
 
 import os
-from urllib.parse import quote
 
 import pytest
 from aweb_naapp.console import CONSOLE_HEADERS
 from aweb_naapp.roles import unassign
 from aweb_naapp_testing.owner_acts import INSTALLATION_ID
+from onepassword import Client, ItemField, ItemFieldType
 from playwright.async_api import expect
 
 from aweb_secrets.operation import CAPTURE_FIELDS
 from aweb_secrets.owners import OWNER_ROLE
 from aweb_secrets.secret import SecretRecord
+from tests.custody.test_onepassword import ITEM, VAULT, sdk_item
 from tests.test_change_sets import ALICE, enrol_owner
 from tests.test_change_sets import world as _world
 from tests.test_console_changes import ROOT, approve, clients, sign_in, token_draft
-from tests.test_console_forms import FORM, enrolled_page, wait_for_review
+from tests.test_console_forms import FORM, enrolled_page
 from tests.test_console_forms import service as _service
 from tests.test_console_ui import Elements
 from tests.test_console_ui_browser import browser as _browser
+from tests.test_onepassword_picker import _item, _vault
 
 world = _world
 service = _service
 browser = _browser
 REFERENCE = "/onepassword/references/new"
+
+
+class Picker:
+    """1Password's Client boundary for the pickers: one vault, one item whose
+    fields are named after every capture field. The stage itself never runs here."""
+
+    def __init__(self):
+        self.vaults = self
+        self.items = self
+
+    async def authenticate(self, *, auth, integration_name, integration_version):
+        if not auth:
+            raise AssertionError("the picker read without the team's token")
+        return self
+
+    async def list(self, vault_id=None, *filters):
+        if vault_id is None:
+            return [_vault(VAULT, "Agents")]
+        assert vault_id == VAULT
+        return [_item(ITEM, "Deployment")]
+
+    async def get(self, vault_id, item_id):
+        assert (vault_id, item_id) == (VAULT, ITEM)
+        names = sorted({name for pair in CAPTURE_FIELDS.values() for name in pair[0] | pair[1]})
+        return sdk_item(
+            [
+                ItemField(
+                    id=name + "-id", title=name.replace("_", " "),
+                    field_type=ItemFieldType.CONCEALED, value="unread",
+                )
+                for name in names
+            ]
+        )
 INGRESS = f"/installations/{INSTALLATION_ID}/onepassword/references"
 
 
@@ -88,13 +123,7 @@ async def connect_backend(world, page, origin):
     async with page.expect_response(origin + ROOT) as response:
         await page.get_by_role("button", name="Save a draft", exact=True).click()
     drafted = await (await response.value).json()
-    [token] = [
-        token
-        for approval, token in world.inbox.links["alice@acme.com"]
-        if approval == drafted["approval_id"]
-    ]
-    await page.goto(origin + "/approvals#token=" + quote(token))
-    await wait_for_review(page, origin + ROOT + "/" + drafted["change_id"] + "/review")
+    await page.goto(origin + ROOT + "/" + drafted["change_id"] + "/review")
     await page.get_by_role("button", name="Confirm with your passkey").click()
     await expect(page.locator("#form-status")).to_have_attribute("data-state", "applied")
 
@@ -103,19 +132,23 @@ async def connect_backend(world, page, origin):
     "kind,width", [(kind, 375 if index % 2 == 0 else 1440) for index, kind in enumerate(CAPTURE_FIELDS)]
 )
 async def test_reference_browser_builds_kind_specific_metadata_and_stops_after_session_loss(
-    world, browser, service, kind, width, tmp_path
+    world, browser, service, kind, width, tmp_path, monkeypatch
 ):
+    monkeypatch.setattr(Client, "authenticate", Picker().authenticate)
     async with await browser.new_context(viewport={"width": width, "height": 1000}) as context:
         page, _, _ = await enrolled_page(world, context, service)
         await connect_backend(world, page, service)
         await page.goto(service + REFERENCE)
         await page.get_by_label("Secret name", exact=True).fill("deployment-credential")
         await page.get_by_label("Authentication kind").select_option(kind)
-        await page.get_by_label("Vault ID", exact=True).fill("a" * 26)
-        await page.get_by_label("Item ID", exact=True).fill("b" * 26)
+        # The owner picks by name; the form sends the IDs behind those names.
+        await page.get_by_label("Vault", exact=True).select_option(label="Agents")
+        await page.get_by_label("Item", exact=True).select_option(label="Deployment")
         required, optional = CAPTURE_FIELDS[kind]
         for name in sorted(required | optional):
-            await page.locator(f'[data-kind="{kind}"] [data-field="{name}"]').fill(name + "-id")
+            await page.locator(f'[data-kind="{kind}"] [data-field="{name}"]').select_option(
+                label=name.replace("_", " ")
+            )
         params = {
             "header": {"name": "X-Api-Key", "prefix": "Key "},
             "query": {"param": "api_key"},

@@ -48,7 +48,8 @@
     document.body.dataset.handoffState = "complete";
     status.textContent = "Complete. Returning to your terminal…";
     // Only the existing completion route supplies the stored, validated
-    // loopback URI. No URL, scope, code or verifier comes from page parameters.
+    // loopback or custodial return URI. No URL, scope, code or verifier comes
+    // from page parameters.
     window.location.assign(result.redirect_uri);
   }
 

@@ -25,6 +25,7 @@ import pytest
 from aweb_naapp.console import ClientIdentity, LoginLimiter, apply_console_migrations
 from aweb_naapp.runtime.origins import split_origins
 from aweb_naapp.runtime.team_auth import authenticate_request
+from aweb_naapp.runtime.team_server import TeamServerDirectory
 from aweb_naapp_testing import Member, did_key
 from aweb_naapp_testing.owner_acts import INSTALLATION_ID, TEAM_ID
 from aweb_naapp_testing.standing import no_standing_guard
@@ -204,6 +205,7 @@ async def aw(world: World) -> AsyncIterator[Aw]:
         human_member=world.human_member,
         limiter=limiter,
         standing_guard=no_standing_guard,
+        team_servers=TeamServerDirectory(team_cache=world.members),
     )
     service = ReaderService(
         db=world.db,

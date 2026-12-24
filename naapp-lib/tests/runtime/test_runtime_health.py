@@ -11,7 +11,9 @@ from urllib.parse import urlsplit, urlunsplit
 import asyncpg
 import httpx
 import pytest
+from aweb_naapp_testing import did_key
 from fastapi import FastAPI
+from nacl.signing import SigningKey
 from pydantic_settings import SettingsConfigDict
 
 from aweb_naapp.manifest import write_manifest_file
@@ -30,7 +32,9 @@ class ExampleSettings(NaappSettings):
     app_id: str = "example"
 
 
-def _runtime(tmp_path: Path, database_url: str) -> NaappRuntime:
+def _runtime(
+    tmp_path: Path, database_url: str, *, awid_transport=None, **settings
+) -> NaappRuntime:
     manifest_path = tmp_path / "aweb-app.json"
     write_manifest_file(
         manifest_path, {"manifest_version": 1, "app": {"id": "example", "origin": ORIGIN}, "tools": []}
@@ -38,10 +42,11 @@ def _runtime(tmp_path: Path, database_url: str) -> NaappRuntime:
     migrations = tmp_path / "migrations"
     migrations.mkdir()
     return NaappRuntime(
-        ExampleSettings(_env_file=None, database_url=database_url),
+        ExampleSettings(_env_file=None, database_url=database_url).model_copy(update=settings),
         module_name="example",
         migrations_path=migrations,
         manifest_path=manifest_path,
+        awid_transport=awid_transport,
     )
 
 
@@ -49,6 +54,77 @@ def _runtime(tmp_path: Path, database_url: str) -> NaappRuntime:
 async def database_url(test_db_factory) -> str:
     database = await test_db_factory.create_db(suffix="naapp_health")
     return database.config.get_dsn()
+
+
+@pytest.mark.parametrize("pin_origin", [None, "https://other-registry.example"])
+def test_standing_requires_a_pin_for_the_configured_registry(tmp_path, pin_origin):
+    pins = {pin_origin: did_key(SigningKey.generate())} if pin_origin is not None else {}
+    with pytest.raises(ValueError, match="AWEB_STANDING_KEY_PINS.*registry.example"):
+        _runtime(
+            tmp_path,
+            "postgresql://localhost/unused",
+            awid_registry_url="https://registry.example",
+            member_standing=True,
+            standing_key_pins=pins,
+        )
+
+
+async def test_standing_startup_refuses_a_published_key_that_differs_from_its_pin(
+    tmp_path, database_url
+):
+    registry = "https://registry.example"
+    pinned = did_key(SigningKey.generate())
+    published = did_key(SigningKey.generate())
+
+    def signing_key(request: httpx.Request) -> httpx.Response:
+        assert str(request.url) == registry + "/v1/registry/signing-key"
+        return httpx.Response(200, json={"did_key": published})
+
+    runtime = _runtime(
+        tmp_path, database_url,
+        awid_registry_url=registry,
+        member_standing=True,
+        standing_key_pins={registry: pinned},
+        awid_transport=httpx.MockTransport(signing_key),
+    )
+    app = FastAPI(lifespan=runtime.lifespan)
+    with pytest.raises(RuntimeError, match="standing_key_pin_mismatch"):
+        async with app.router.lifespan_context(app):
+            pass
+    assert runtime.connected_db() is None
+
+
+async def test_standing_clock_unqualified_is_visible_in_readiness_and_startup_log(
+    tmp_path, database_url, monkeypatch, caplog
+):
+    registry = "https://registry.example"
+    pinned = did_key(SigningKey.generate())
+    monkeypatch.setattr("aweb_naapp.runtime.app.kernel_clock_evidence", lambda: None, raising=False)
+    monkeypatch.setattr(
+        "aweb_naapp.runtime.app.kernel_clock_report", lambda: "not trusted: test evidence unavailable",
+        raising=False,
+    )
+
+    def signing_key(request: httpx.Request) -> httpx.Response:
+        assert str(request.url) == registry + "/v1/registry/signing-key"
+        return httpx.Response(200, json={"did_key": pinned})
+
+    runtime = _runtime(
+        tmp_path, database_url,
+        awid_registry_url=registry,
+        member_standing=True,
+        standing_key_pins={registry: pinned},
+        awid_transport=httpx.MockTransport(signing_key),
+    )
+    app = FastAPI(lifespan=runtime.lifespan)
+    mount_health(app, runtime.settings, checks=runtime.health_checks())
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url=ORIGIN) as client:
+            ready = await client.get("/ready")
+            assert ready.status_code == 503
+            assert ready.json()["checks"]["standing_clock"] == "error"
+            assert (await client.get("/live")).status_code == 200
+    assert caplog.text.count("Member standing's clock is not trusted: test evidence unavailable") == 1
 
 
 async def _results(runtime: NaappRuntime) -> dict[str, tuple[bool, dict]]:

@@ -21,6 +21,7 @@ from aweb_naapp.manifest import load_manifest
 from aweb_naapp.runtime.app_keys import AppKeyError
 from aweb_naapp.runtime.origins import OriginApps
 from awid.did import did_from_public_key
+from awid.standing_clock import KERNEL_CLOCK_CEILING, QualifiedClock, kernel_clock_evidence
 from pgdbm import AsyncDatabaseManager
 from pydantic import ValidationError
 
@@ -287,6 +288,26 @@ async def test_logs_starts_from_its_environment_and_serves_its_committed_templat
         catalog = (await client.get("/.well-known/aweb-app-versions.json")).json()
         served = await client.get(catalog["variants"][0]["url"])
     assert served.content == served_manifest(key_files, origin=ORIGIN)
+
+
+def test_shipped_logs_factory_uses_the_kernel_standing_clock(tmp_path, monkeypatch):
+    registry = "https://registry.example.test"
+    key_files = write_key_files(tmp_path)
+    monkeypatch.setenv("LOGS_DATABASE_URL", "postgresql://localhost/logs")
+    monkeypatch.setenv("LOGS_PURGE_LEDGER_DATABASE_URL", "postgresql://localhost/logs_purges")
+    monkeypatch.setenv("LOGS_PUBLIC_ORIGIN", ORIGIN)
+    monkeypatch.setenv("LOGS_CONSOLE_ORIGIN", CONSOLE)
+    monkeypatch.setenv("LOGS_APP_ID", TEST_APP_ID)
+    monkeypatch.setenv("LOGS_APP_KEY_FILES", json.dumps({kid: str(path) for kid, path in key_files.items()}))
+    monkeypatch.setenv("LOGS_AWID_REGISTRY_URL", registry)
+    monkeypatch.setenv("AWEB_MEMBER_STANDING", "true")
+    monkeypatch.setenv("AWEB_STANDING_KEY_PINS", json.dumps({registry: did_key_of(next(iter(key_files.values())))}))
+    _mail_environment(tmp_path, monkeypatch)
+
+    standing = serve().api_app.state.runtime.member_standing()
+    assert isinstance(standing.clock, QualifiedClock)
+    assert standing.clock._evidence is kernel_clock_evidence
+    assert standing.clock._ceiling == KERNEL_CLOCK_CEILING
 
 
 def test_logs_does_not_start_without_its_mail_settings(

@@ -25,7 +25,6 @@ The refusals are the aweb server's, in the existing error shape:
 from __future__ import annotations
 
 import asyncio
-import logging
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
@@ -39,12 +38,10 @@ from awid.member_standing import (
     Statement,
     verify_statement,
 )
-from awid.registry import RegistryClient
+from awid.registry import RegistryClient, RegistryError
 from awid.standing_clock import TimeInterval
 from awid.team_certificate import TeamCertificateError, verify_team_certificate_claims
 from fastapi import HTTPException
-
-logger = logging.getLogger(__name__)
 
 RETRY_AFTER_SECONDS = "5"
 
@@ -133,16 +130,30 @@ class MemberStanding:
         self.issuer = issuer
         self.clock = clock
         pinned = key_pins.get(issuer)
-        self._pinned_key = public_key_from_did(pinned) if pinned is not None else None
+        if pinned is None:
+            raise ValueError(f"AWEB_STANDING_KEY_PINS must contain a pin for {issuer} when member standing is enabled")
+        self._pinned_key = public_key_from_did(pinned)
         self._poll_interval = poll_interval
         self._follower: FeedFollower | None = None
         self._task: asyncio.Task | None = None
 
-    def start(self, registry_client: RegistryClient) -> None:
-        """Follow the registry's feed through ``registry_client`` until :meth:`aclose`."""
+    async def start(self, registry_client: RegistryClient) -> None:
+        """Check the published key against the pin, then follow only the pinned feed."""
+        reader = RegistryFeedReader(registry_client, self.issuer)
+        try:
+            published = public_key_from_did(await reader.read_signing_key())
+        except (RegistryError, ValueError) as exc:
+            raise RuntimeError(
+                f"standing_registry_key_unavailable: cannot read the standing signing key at {self.issuer}"
+            ) from exc
+        if published != self._pinned_key:
+            raise RuntimeError(
+                f"standing_key_pin_mismatch: the published standing key at {self.issuer} "
+                "does not match AWEB_STANDING_KEY_PINS"
+            )
         self._follower = FeedFollower(
             issuer=self.issuer,
-            reader=RegistryFeedReader(registry_client, self.issuer),
+            reader=reader,
             clock=self.clock,
             pinned_key=self._pinned_key,
         )
@@ -199,11 +210,6 @@ class MemberStanding:
                 follower.anchor(statement)
             view.admit(statement, now=now, generation=generation)
         except StandingRefusal as refusal:
-            if refusal.reason is StandingRefusalReason.BAD_SIGNATURE and not follower.pinned:
-                # The registry key may have changed: the background loop
-                # re-reads it at its bounded rate. This request reads nothing.
-                follower.request_key_refresh()
-                raise _unavailable("the registry key is being re-read") from None
             raise _statement_refusal(refusal) from None
         return AdmittedStanding(statement=statement, view=view, generation=generation)
 

@@ -1,6 +1,7 @@
 """The production constructor starts both origins on a fresh real database."""
 
 import asyncio
+import json
 import secrets
 from contextlib import AsyncExitStack, asynccontextmanager
 from ipaddress import ip_address, ip_network
@@ -10,11 +11,14 @@ import pytest
 from aweb_naapp.egress import DnsResolver, EgressRefused, InternalDestinations
 from aweb_naapp.key_file import KeyFileError
 from aweb_naapp_testing.smtp import SmtpServer
+from awid.did import did_from_public_key
+from awid.standing_clock import KERNEL_CLOCK_CEILING, QualifiedClock, kernel_clock_evidence
+from nacl.signing import SigningKey
 
 from aweb_secrets.composition import create_service
 from aweb_secrets.config import ServiceSettings
 from aweb_secrets.custody import Custody, LocalKeyFileProvider, encode_value
-from aweb_secrets.deployment import DeploymentSettings, create_deployment
+from aweb_secrets.deployment import DeploymentSettings, create_app, create_deployment
 from tests.custody.test_key_file import key_init
 from tests.test_app import API, CONSOLE, _settings
 
@@ -161,6 +165,33 @@ async def test_production_startup_prepares_every_store_before_serving_and_cleans
             assert service.runtime.connected_db() is None
             async with httpx.AsyncClient(transport=httpx.ASGITransport(service)) as client:
                 assert (await client.get(CONSOLE + "/enrolment")).status_code == 404
+
+
+async def test_shipped_secrets_factory_uses_the_kernel_standing_clock(
+    test_db_factory, tmp_path, monkeypatch
+):
+    database = await test_db_factory.create_db(suffix="secrets_standing_factory")
+    ledger = await test_db_factory.create_db(suffix="secrets_standing_factory_ledger")
+    with SmtpServer(tmp_path / "smtp") as smtp:
+        configured = settings(database, tmp_path, smtp, ledger)
+        required = (
+            "database_url", "db_schema", "custody_ledger_database_url", "max_backup_age_seconds",
+            "public_origin", "console_origin", "app_id", "awid_registry_url", "app_key_files",
+            "custody_key_file", "secret_request_key_file", "secret_params_key_file",
+            "response_key_file", "runner_service_key_file", "email_smtp_host", "email_smtp_port",
+            "email_username", "email_password_file", "email_from", "email_ca_file",
+        )
+        for name, value in configured.model_dump(mode="json", include=set(required)).items():
+            monkeypatch.setenv(f"SECRETS_{name.upper()}", json.dumps(value) if isinstance(value, dict) else str(value))
+        pin = did_from_public_key(bytes(SigningKey.generate().verify_key))
+        monkeypatch.setenv("AWEB_MEMBER_STANDING", "true")
+        monkeypatch.setenv("AWEB_STANDING_KEY_PINS", json.dumps({configured.awid_registry_url: pin}))
+
+        standing = create_app().runtime.member_standing()
+        assert standing is not None
+        assert isinstance(standing.clock, QualifiedClock)
+        assert standing.clock._evidence is kernel_clock_evidence
+        assert standing.clock._ceiling == KERNEL_CLOCK_CEILING
 
 
 async def test_production_startup_requires_the_explicit_custody_key(

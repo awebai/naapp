@@ -14,9 +14,8 @@ aw CLI's conformance vectors pin, so a manifest it refuses stops the app.
 
 Member operations are guarded with ``Depends(runtime.authorized(grants=...,
 policy=...))``. It admits a request only when it is signed by a team member,
-declared by the served manifest for the caller's invocation context (an agent,
-or a surface when a verified principal attestation names the dashboard),
-covered by the team's installed grant, and allowed by the app's policy. ``Depends(runtime.principal)`` only
+declared by the served manifest for an agent-context call (every member
+request is one, whoever holds the member's key), covered by the team's installed grant, and allowed by the app's policy. ``Depends(runtime.principal)`` only
 authenticates: it says who signed the request, never that they may act, so it
 is for routes that need nothing more than the signer's identity.
 
@@ -34,8 +33,7 @@ import json
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping, Sequence
 from contextlib import aclosing, asynccontextmanager, contextmanager
-from dataclasses import dataclass, replace
-from datetime import UTC, datetime
+from dataclasses import dataclass
 from enum import StrEnum
 from ipaddress import ip_address
 from pathlib import Path
@@ -86,13 +84,6 @@ from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER, Reductions, RestoringMa
 from aweb_naapp.robots import robots_txt
 from aweb_naapp.runtime.app_credentials import APP_GRANT_READ, HOOK_RESOLVE, AppCredentialSigner
 from aweb_naapp.runtime.app_keys import AppKeyError, declared_did_keys, load_app_key
-from aweb_naapp.runtime.attestation import (
-    AttestationRefused,
-    AWIDAttestationRecords,
-    VerifiedAttestation,
-    caller_context,
-    request_attestation,
-)
 from aweb_naapp.runtime.authorization import (
     ActionKind,
     ActionPolicy,
@@ -252,7 +243,6 @@ class NaappRuntime:
                 key_pins=settings.standing_key_pins,
             )
         self._database: NaappDatabase | None = None
-        self._attestation_records: AWIDAttestationRecords | None = None
         self._manifest, self._manifest_variants = _published_manifests(
             settings,
             json.loads(manifest_path.read_bytes()),
@@ -418,9 +408,6 @@ class NaappRuntime:
         )
         await database.connect()
         self._database = database
-        self._attestation_records = AWIDAttestationRecords(
-            registry_url=self.settings.awid_registry_url, transport=self._awid_transport
-        )
         await self._require_queued_app_events_can_drain(database)
         stop = asyncio.Event()
         client = httpx.AsyncClient(timeout=self.settings.app_emit_timeout_seconds)
@@ -457,7 +444,6 @@ class NaappRuntime:
                 self._installation_fence = None
                 self._built_on_raw = False
                 self._database = None
-                self._attestation_records = None
                 await database.disconnect()
             finally:
                 self._registry_client = None
@@ -853,17 +839,16 @@ class NaappRuntime:
     ) -> Callable[[Request], Awaitable[Authorization]]:
         """A FastAPI dependency admitting only authorized member requests.
 
-        It authenticates the request, resolves the caller's invocation
-        context from its principal attestation (none means an agent), then
-        authorizes it against the tools of the served manifest, the team's
-        grant from ``grants`` and the app's ``policy``. ``action_kind``
-        resolves the page action a request performs, so that answers reach the
-        app only through a surface's answer tool; without it, a surface's
-        invoke tool admits nothing. An attestation that does
-        not verify refuses the request with its code (``503`` when the registry
-        cannot be read); the admitted :class:`Authorization` carries the
-        verified attestation for the app's policy. Only an admitted member is
-        recorded as observed. A configured manifest production separately
+        It authenticates the request, then authorizes it against the tools
+        of the served manifest, the team's grant from ``grants`` and the app's
+        ``policy``. A team request proves the member key that signed it and
+        nothing about who holds that key or where the call began, so every
+        member request is an agent-context call: a person whose key a hosted
+        service holds calls as any other member, and a tool that declares only
+        the surface context admits no one. ``action_kind`` resolves the page
+        action a request performs, so that answers reach the app only through
+        a surface's answer tool. Only an admitted member is recorded as
+        observed. A configured manifest production separately
         records complete attributable authorization refusals in its outbox.
         """
 
@@ -871,7 +856,6 @@ class NaappRuntime:
             if self._hooks.manifest_request_key is not None:
                 await bounded_body(request, self.settings.manifest_hook_max_request_bytes)
             principal = await self.principal(request)
-            attestation, caller = await self._attestation(request, principal)
             evidence: ManifestEvidence | None = None
 
             def resolved(tool: DeclaredTool, grant: Grant) -> None:
@@ -893,7 +877,7 @@ class NaappRuntime:
                 authorization = await authorize_request(
                     request,
                     principal=principal,
-                    caller=caller,
+                    caller=AGENT,
                     tools=self.declared_tools,
                     grants=grants,
                     policy=policy,
@@ -913,7 +897,7 @@ class NaappRuntime:
                 raise
             request.state.aweb_manifest_evidence = evidence
             await record_observed_principal(self.db(), principal)
-            return replace(authorization, attestation=attestation)
+            return authorization
 
         self._guards[authorized_request] = action_kind
         return authorized_request
@@ -985,28 +969,6 @@ class NaappRuntime:
             resource_refs=resource_refs,
             result_ref=result_ref,
         )
-
-    async def _attestation(
-        self, request: Request, principal: Principal
-    ) -> tuple[VerifiedAttestation | None, str]:
-        """The request's verified attestation and its caller context, or the refusal."""
-        if self._attestation_records is None:
-            raise RuntimeError("naapp attestation records are not initialized")
-        try:
-            verified = await request_attestation(
-                request, principal, records=self._attestation_records, now=datetime.now(UTC)
-            )
-            return verified, caller_context(verified)
-        except AttestationRefused as refused:
-            logger.warning("Refused attestation for team %s: %s", principal.team_id, refused.code)
-            status = 503 if refused.code == "authority_unavailable" else 403
-            raise HTTPException(
-                status_code=status,
-                detail={
-                    "code": refused.code,
-                    "message": "The request's principal attestation is refused",
-                },
-            ) from None
 
     def check_authorized_routes(self, app: FastAPI) -> None:
         """Refuse to start unless each runtime-guarded route matches a declared tool.

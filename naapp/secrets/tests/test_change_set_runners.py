@@ -27,6 +27,7 @@ from aweb_secrets.runners import (
     mint_runner_id,
     register_runner,
 )
+from aweb_secrets.tombstones import Tombstones
 from tests.governance import view
 from tests.human_owner import fixture_member_admission
 from tests.test_change_sets import (
@@ -168,7 +169,7 @@ async def test_runner_replacement_reenables_and_discloses_key_rotation(runner_wo
         await register_runner(
             tx, code=old_code, signing_key=signing_key, encryption_key=encryption_key
         )
-        await deregister_runner(tx, INSTALLATION_ID, runner_id, now=datetime.now(UTC))
+        await deregister_runner(tx, INSTALLATION_ID, runner_id, now=datetime.now(UTC), tombstones=Tombstones.recording_nothing())
     update = change_set(
         drafter=by_member(CAROL), changes=[runner_item(runner_id, "update")], base_revision=1
     )

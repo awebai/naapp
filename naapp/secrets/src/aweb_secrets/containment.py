@@ -97,13 +97,16 @@ async def _lock_tree(
 async def _disable(
     tx: TransactionManager,
     custody: Custody,
+    tombstones: Tombstones,
     *,
     installation_id: str,
     team_id: str,
     secret_ids: tuple[str, ...],
 ) -> None:
     for secret_id in secret_ids:
-        await records.disable_secret(tx, installation_id, team_id, secret_id)
+        await records.disable_secret(
+            tx, installation_id, team_id, secret_id, tombstones=tombstones
+        )
         await custody.disable(
             tx,
             installation_id=installation_id,
@@ -117,6 +120,7 @@ async def disable_secret_tree(
     approvals: Approvals,
     custody: Custody,
     *,
+    tombstones: Tombstones,
     installation_id: str,
     team_id: str,
     secret_id: str,
@@ -138,6 +142,7 @@ async def disable_secret_tree(
     await _disable(
         tx,
         custody,
+        tombstones,
         installation_id=installation_id,
         team_id=team_id,
         secret_ids=ids,
@@ -151,6 +156,7 @@ async def replace_value_consequences(
     approvals: Approvals,
     custody: Custody,
     *,
+    tombstones: Tombstones,
     installation_id: str,
     team_id: str,
     secret_id: str,
@@ -183,6 +189,7 @@ async def replace_value_consequences(
     await _disable(
         tx,
         custody,
+        tombstones,
         installation_id=installation_id,
         team_id=team_id,
         secret_ids=ids[1:],
@@ -195,6 +202,7 @@ async def disable_installation(
     approvals: Approvals,
     custody: Custody,
     *,
+    tombstones: Tombstones,
     installation_id: str,
     team_id: str,
     revoked_by: str,
@@ -218,13 +226,24 @@ async def disable_installation(
     )
     await run_pin_store.prepare_installation(tx, installation_id=installation_id, team_id=team_id)
     await run_pin_store.discard_installation(tx, installation_id=installation_id, team_id=team_id)
-    await tx.execute(
-        "INSERT INTO {{tables.containment_installations}} (installation_id, team_id, disabled_at)"
-        " VALUES ($1,$2,NOW()) ON CONFLICT (installation_id, team_id)"
-        " DO UPDATE SET disabled_at=EXCLUDED.disabled_at",
+    # The caller holds the fence, so this row is read and written by one act
+    # at a time. A row is made at the first disable, with the id migration 012
+    # derives for the installation's first enabled period.
+    current = await tx.fetch_one(
+        "SELECT disabled_at, enabled_id FROM {{tables.containment_installations}}"
+        " WHERE installation_id=$1 AND team_id=$2 FOR UPDATE",
         installation_id,
         team_id,
     )
+    ended = await tx.fetch_value(
+        "INSERT INTO {{tables.containment_installations}} (installation_id, team_id, disabled_at)"
+        " VALUES ($1,$2,NOW()) ON CONFLICT (installation_id, team_id)"
+        " DO UPDATE SET disabled_at=EXCLUDED.disabled_at RETURNING enabled_id",
+        installation_id,
+        team_id,
+    )
+    if current is None or current["disabled_at"] is None:
+        await tombstones.installation_disabled(tx, installation_id, team_id, ended)
     await bump_config_revision(tx, installation_id, team_id=team_id)
     return ids
 
@@ -585,10 +604,17 @@ class Containment:
         elif action == "disable-secret":
             assert target is not None
             ids = await disable_secret_tree(
-                tx, self.approvals, self.custody, secret_id=target, **kwargs
+                tx,
+                self.approvals,
+                self.custody,
+                tombstones=self.tombstones,
+                secret_id=target,
+                **kwargs,
             )
         elif action == "disable-installation":
-            ids = await disable_installation(tx, self.approvals, self.custody, **kwargs)
+            ids = await disable_installation(
+                tx, self.approvals, self.custody, tombstones=self.tombstones, **kwargs
+            )
         elif action == "revoke-grant":
             from aweb_secrets.derived_containment import revoke_grant_tree
 
@@ -709,6 +735,7 @@ class Containment:
             tx,
             self.approvals,
             self.custody,
+            tombstones=self.tombstones,
             installation_id=new.installation_id,
             team_id=new.team_id,
             secret_id=new.secret_id,
@@ -736,6 +763,7 @@ class Containment:
             tx,
             self.approvals,
             self.custody,
+            tombstones=self.tombstones,
             installation_id=installation_id,
             team_id=team_id,
             secret_id=secret_id,

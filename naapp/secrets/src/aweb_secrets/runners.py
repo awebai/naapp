@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 from aweb_naapp.hooks.strictjson import Refused as EncodingRefused
 from aweb_naapp.hooks.strictjson import decode_base64url
@@ -25,6 +26,7 @@ from pgdbm import AsyncDatabaseManager, AsyncMigrationManager, TransactionManage
 
 from aweb_secrets.policy import IDENTIFIER
 from aweb_secrets.runner_protocol import RUNNER_ID, RunnerRefused, canonical
+from aweb_secrets.tombstones import Tombstones
 
 FIELDS = frozenset({"v", "runner_id", "label", "allowed_jobs"})
 
@@ -107,6 +109,19 @@ async def create_runner(
     return code
 
 
+async def _registration(
+    tx: TransactionManager, runner_id: str, installation_id: str
+) -> UUID | None:
+    """The runner's current key registration, held for update; None when it
+    has no keys."""
+    return await tx.fetch_value(
+        "SELECT registration_id FROM {{tables.runners}} WHERE runner_id=$1 AND installation_id=$2"
+        " AND signing_key IS NOT NULL FOR UPDATE",
+        runner_id,
+        installation_id,
+    )
+
+
 async def replace_runner(
     tx: TransactionManager,
     installation_id: str,
@@ -114,9 +129,13 @@ async def replace_runner(
     record: RunnerRecord,
     *,
     now: datetime,
+    tombstones: Tombstones,
 ) -> str:
-    """Apply owner-confirmed edits/rotation, clearing old keys and issuing one new code."""
+    """Apply owner-confirmed edits/rotation, clearing old keys and issuing one
+    new code, in a transaction of ``tombstones``, which records the key
+    registration the rotation ended."""
     code = secrets.token_urlsafe(32)
+    ended = await _registration(tx, record.runner_id, installation_id)
     row = await tx.fetch_value(
         "UPDATE {{tables.runners}} SET record=$4, signing_key=NULL, encryption_key=NULL, "
         "code_hash=$5, code_expires_at=$6, deregistered_at=NULL "
@@ -130,6 +149,8 @@ async def replace_runner(
     )
     if row is None:
         raise RunnerRefused("runner_unknown")
+    if ended is not None:
+        await tombstones.runner_registration_ended(tx, record.runner_id, ended)
     return code
 
 
@@ -206,12 +227,15 @@ async def deregister_runner(
     runner_id: str,
     *,
     now: datetime,
+    tombstones: Tombstones,
 ) -> bool:
-    """Invalidate keys and unused code in S14's fenced transaction.
+    """Invalidate keys and unused code in S14's fenced transaction, a
+    transaction of ``tombstones``, which records the key registration ended.
 
     S14 then cancels/notifies assignments through S13's sole dispatch/outbox
     path in this same transaction. No audit availability gates containment.
     """
+    ended = await _registration(tx, runner_id, installation_id)
     row = await tx.fetch_value(
         "UPDATE {{tables.runners}} SET deregistered_at=$3, signing_key=NULL, "
         "encryption_key=NULL, code_hash=NULL, code_expires_at=NULL "
@@ -220,6 +244,8 @@ async def deregister_runner(
         installation_id,
         now,
     )
+    if row is not None and ended is not None:
+        await tombstones.runner_registration_ended(tx, runner_id, ended)
     return row is not None
 
 

@@ -14,6 +14,7 @@ from nacl.signing import SigningKey
 from aweb_secrets import jobs, records, runners
 from aweb_secrets.run_plan import RunPlanRefused
 from aweb_secrets.run_planner import RunPlanner
+from aweb_secrets.tombstones import Tombstones
 from tests.test_admission import (
     ALICE,
     INSTALLATION,
@@ -130,7 +131,7 @@ async def test_frozen_authority_refusals_are_retained_for_stable_retrieval(db, f
             body["timeout_s"] += 1
             await jobs.create_job(tx, INSTALLATION, TEAM, jobs.JobDefinition.from_after(body))
         elif change == "runner":
-            await runners.deregister_runner(tx, INSTALLATION, job.after["runner_ids"][0], now=NOW)
+            await runners.deregister_runner(tx, INSTALLATION, job.after["runner_ids"][0], now=NOW, tombstones=Tombstones.recording_nothing())
         elif change == "grant":
             await records.revoke_grant(tx, INSTALLATION, "grt_alice001")
         elif change == "source":
@@ -342,7 +343,7 @@ async def test_a_priming_refusal_cannot_resume_into_new_locks_after_approval(db,
         runner = await runners.active_runner(tx, runner_id)
         assert runner is not None
     async with db.transaction() as tx:
-        await runners.deregister_runner(tx, INSTALLATION, runner_id, now=NOW)
+        await runners.deregister_runner(tx, INSTALLATION, runner_id, now=NOW, tombstones=Tombstones.recording_nothing())
     async with db.transaction() as tx:
         prepared = await planner.prepare_frozen(
             tx, grant=_grant_source_grant(), principal=ALICE, plan=plan
@@ -350,7 +351,7 @@ async def test_a_priming_refusal_cannot_resume_into_new_locks_after_approval(db,
         # A missing row took no runner lock while priming. Even if a trusted
         # caller subsequently reenables it, this prepared attempt must retain
         # its refusal rather than reaching new authority locks after B2.
-        code = await runners.replace_runner(tx, INSTALLATION, TEAM, runner.record, now=NOW)
+        code = await runners.replace_runner(tx, INSTALLATION, TEAM, runner.record, now=NOW, tombstones=Tombstones.recording_nothing())
         await runners.register_runner(
             tx,
             code=code,

@@ -208,6 +208,17 @@ Before a supported procedure can be approved, the operator must establish:
 The qualification must prove a successful authorized recovery and refusal of
 resurrected destroyed data, not merely that PostgreSQL accepts a dump.
 
+### What a restore can leave disabled
+
+A restore never brings back what was added after its backup. A secret or an
+installation that was disabled and later re-enabled, both after the backup,
+comes up **disabled** when that backup is restored: the ledger reapplies the
+disable, and the later re-enable is not in the backup. The same holds for a
+runner whose keys were rotated or deregistered after the backup: the restored
+runner is left deregistered, and its old keys and registration code register
+nothing. After a restore, the owner re-enables what should be enabled and
+issues a new registration code for each such runner.
+
 ## Custody and signing-key rotation
 
 **Mechanism.** Configure the new key as the custody key and the old one as the

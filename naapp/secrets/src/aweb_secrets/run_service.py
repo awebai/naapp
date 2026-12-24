@@ -1768,7 +1768,9 @@ class RunDispatch:
         unknown. Close every still-unclaimed original, including older install
         generations, so registering a replacement key cannot revive it.
         """
-        changed = await runners.deregister_runner(tx, installation_id, runner_id, now=now)
+        changed = await runners.deregister_runner(
+            tx, installation_id, runner_id, now=now, tombstones=self._tombstones
+        )
         unclaimed = {State.AWAITING_APPROVAL, State.ADMITTED, State.NOT_SENT}
         live = [*unclaimed, State.DISPATCHING]
         rows = await tx.fetch_all(

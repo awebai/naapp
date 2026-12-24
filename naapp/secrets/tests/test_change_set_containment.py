@@ -19,6 +19,7 @@ from aweb_secrets.owners import OWNER_ROLE, approver_scope, owner_scope
 from aweb_secrets.revisions import config_revision
 from aweb_secrets.secret import SecretRecord
 from aweb_secrets.tokens import TokenKey
+from aweb_secrets.tombstones import Tombstones
 from tests.governance import view
 from tests.test_change_sets import ALICE, CAROL, TEAM, by_member, change_set, decide, draft
 from tests.test_change_sets import world as _world
@@ -170,7 +171,7 @@ async def test_confirmed_reenable_enables_only_selected_display_ref(uses):
             installation_id=INSTALLATION_ID,
             team_id=TEAM,
             secret_id=root.secret_id,
-            revoked_by="owner",
+            revoked_by="owner", tombstones=Tombstones.recording_nothing(),
         )
     after = {"v": 1, "target_kind": "secret", "target_ref": root.ref}
     change, _ = await pending_change(
@@ -278,7 +279,7 @@ async def test_actual_child_reenable_does_not_lock_child_during_ref_discovery(us
             installation_id=INSTALLATION_ID,
             team_id=TEAM,
             secret_id=descendant.secret_id,
-            revoked_by="owner",
+            revoked_by="owner", tombstones=Tombstones.recording_nothing(),
         )
     after = {"v": 1, "target_kind": "secret", "target_ref": descendant.ref}
     change, _ = await pending_change(
@@ -387,7 +388,7 @@ async def test_installation_reenable_uses_confirmed_path_and_keeps_secret_flags(
             installation_id=INSTALLATION_ID,
             team_id=TEAM,
             secret_id=descendant.secret_id,
-            revoked_by="owner",
+            revoked_by="owner", tombstones=Tombstones.recording_nothing(),
         )
         await disable_installation(
             tx,
@@ -395,7 +396,7 @@ async def test_installation_reenable_uses_confirmed_path_and_keeps_secret_flags(
             w.custody,
             installation_id=INSTALLATION_ID,
             team_id=TEAM,
-            revoked_by="owner",
+            revoked_by="owner", tombstones=Tombstones.recording_nothing(),
         )
     change, _ = await pending_change(
         w,

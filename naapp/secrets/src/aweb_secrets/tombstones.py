@@ -23,6 +23,13 @@ unconfirmed reducer:
   dispatch closed) replace nothing: unconfirmed, the act is completed.
 - **A removed approver record** is named by its never-reused ``approver_id``;
   unconfirmed, the removal is completed.
+- **A state an owner can reverse** (a secret or an installation disabled, a
+  runner's keys ended) is named by the never-reused id of the period the act
+  ended: the enabled period, or the key registration. The reducer acts only on
+  a row still in that period, so a later re-enable or registration, which
+  draws a new id, is never touched. Re-enabling records nothing: a restore
+  from before it comes up disabled, and the owner re-enables. Unconfirmed, the
+  reduction is completed.
 - **A closing that claims an effect** (a change set applied): unconfirmed,
   nothing changes.
 """
@@ -45,6 +52,9 @@ CHANGE_SET_CLOSED = "secrets-change-set-closed"
 CHANGE_SET_APPLIED = "secrets-change-set-applied"
 DISPATCH_CLOSED = "secrets-dispatch-closed"
 APPROVER_REMOVED = "secrets-approver-removed"
+SECRET_DISABLED = "secrets-secret-disabled"
+INSTALLATION_DISABLED = "secrets-installation-disabled"
+RUNNER_REGISTRATION_ENDED = "secrets-runner-registration-ended"
 
 # The states a change set is withdrawn into, and a never-sent dispatch closes into.
 CHANGE_SET_CLOSINGS = frozenset({"cancelled", "expired"})
@@ -92,6 +102,9 @@ class Tombstones:
             (CHANGE_SET_CLOSED, _close_change_set),
             (DISPATCH_CLOSED, _close_dispatch),
             (APPROVER_REMOVED, _remove_approver),
+            (SECRET_DISABLED, _disable_secret),
+            (INSTALLATION_DISABLED, _disable_installation),
+            (RUNNER_REGISTRATION_ENDED, _end_runner_registration),
         ):
             restore.reducer(kind, reduce, unconfirmed=reduce)
         # Unconfirmed, the confirm may never have committed: the set stays
@@ -171,6 +184,54 @@ class Tombstones:
         """An approver record deleted in ``tx``, named by its own id."""
         await self._defer(tx, APPROVER_REMOVED, {"approver_id": str(approver_id)}, {})
 
+    async def secret_disabled(
+        self,
+        tx: TransactionManager,
+        installation_id: str,
+        team_id: str,
+        secret_id: str,
+        enabled_id: UUID,
+    ) -> None:
+        """A secret disabled in ``tx``, ending the enabled period ``enabled_id``."""
+        await self._defer(
+            tx,
+            SECRET_DISABLED,
+            {
+                "installation_id": installation_id,
+                "team_id": team_id,
+                "secret_id": secret_id,
+                "enabled_id": str(enabled_id),
+            },
+            {},
+        )
+
+    async def installation_disabled(
+        self, tx: TransactionManager, installation_id: str, team_id: str, enabled_id: UUID
+    ) -> None:
+        """An installation disabled in ``tx``, ending the enabled period ``enabled_id``."""
+        await self._defer(
+            tx,
+            INSTALLATION_DISABLED,
+            {
+                "installation_id": installation_id,
+                "team_id": team_id,
+                "enabled_id": str(enabled_id),
+            },
+            {},
+        )
+
+    async def runner_registration_ended(
+        self, tx: TransactionManager, runner_id: str, registration_id: UUID
+    ) -> None:
+        """A runner's keys ended in ``tx`` (rotated or deregistered): the
+        registration ``registration_id`` is over."""
+        await self._defer(
+            tx,
+            RUNNER_REGISTRATION_ENDED,
+            {"runner_id": runner_id, "registration_id": str(registration_id)},
+            {},
+        )
+
     def records_to(self, reductions: Reductions) -> bool:
         """Whether ``reductions`` records to this ledger: both record nothing,
         or both record to the same restore ledger."""
@@ -243,4 +304,77 @@ async def _remove_approver(
 ) -> None:
     await tx.execute(
         "DELETE FROM {{tables.approvers}} WHERE approver_id = $1", UUID(key["approver_id"])
+    )
+
+
+async def _disable_secret(
+    tx: TransactionManager, key: Mapping[str, Any], record: Mapping[str, Any]
+) -> None:
+    """Disable the secret only while it is in the period the act ended, as
+    the act did: its state, its active-state evidence, its custody marker and
+    its pins."""
+    from aweb_secrets import run_pin_store
+    from aweb_secrets.authority_integrity import invalidate_authority
+    from aweb_secrets.custody.store import BACKEND_CREDENTIAL_ID
+
+    scope = (key["installation_id"], key["team_id"], key["secret_id"])
+    in_period = await tx.fetch_value(
+        "UPDATE {{tables.secrets}} SET state = 'disabled', updated_at = NOW()"
+        " WHERE installation_id = $1 AND team_id = $2 AND secret_id = $3 AND enabled_id = $4"
+        " RETURNING 1",
+        *scope,
+        UUID(key["enabled_id"]),
+    )
+    if in_period is None:
+        return
+    await invalidate_authority(tx, scope[0], scope[1], "secret_state", (scope[2],))
+    await run_pin_store.discard_secret(
+        tx,
+        installation_id=scope[0],
+        team_id=scope[1],
+        secret_id=scope[2],
+        backend_credential=scope[2] == BACKEND_CREDENTIAL_ID,
+    )
+    await tx.execute(
+        "UPDATE {{tables.custody_secrets}} SET disabled_at = NOW()"
+        " WHERE installation_id = $1 AND team_id = $2 AND secret_id = $3"
+        " AND disabled_at IS NULL",
+        *scope,
+    )
+
+
+async def _disable_installation(
+    tx: TransactionManager, key: Mapping[str, Any], record: Mapping[str, Any]
+) -> None:
+    """Disable the installation only while it is in the period the act ended.
+    A restored database with no row for it gets the disabled row: closed, even
+    for an installation the restored content does not hold."""
+    from aweb_secrets import run_pin_store
+
+    disabled = await tx.fetch_value(
+        "INSERT INTO {{tables.containment_installations}} AS c"
+        " (installation_id, team_id, disabled_at, enabled_id) VALUES ($1, $2, NOW(), $3)"
+        " ON CONFLICT (installation_id, team_id) DO UPDATE SET disabled_at = NOW()"
+        " WHERE c.enabled_id = $3 AND c.disabled_at IS NULL RETURNING 1",
+        key["installation_id"],
+        key["team_id"],
+        UUID(key["enabled_id"]),
+    )
+    if disabled is not None:
+        await run_pin_store.discard_installation(
+            tx, installation_id=key["installation_id"], team_id=key["team_id"]
+        )
+
+
+async def _end_runner_registration(
+    tx: TransactionManager, key: Mapping[str, Any], record: Mapping[str, Any]
+) -> None:
+    """End the registration the act ended, with what a deregistration writes:
+    no keys, no unused code, and deregistered, so an old code registers nothing."""
+    await tx.execute(
+        "UPDATE {{tables.runners}} SET deregistered_at = COALESCE(deregistered_at, NOW()),"
+        " signing_key = NULL, encryption_key = NULL, code_hash = NULL, code_expires_at = NULL"
+        " WHERE runner_id = $1 AND registration_id = $2 AND signing_key IS NOT NULL",
+        key["runner_id"],
+        UUID(key["registration_id"]),
     )

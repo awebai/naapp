@@ -1410,7 +1410,12 @@ class ChangeSets:
             if current is None:
                 raise ChangeRefused("no runner in this installation", code="runner_unknown")
             code = await runners.replace_runner(
-                tx, installation_id, team_id, record, now=datetime.now(UTC)
+                tx,
+                installation_id,
+                team_id,
+                record,
+                now=datetime.now(UTC),
+                tombstones=self._tombstones,
             )
             return RunnerRegistration(
                 record.runner_id, code, current["deregistered_at"] is not None, True

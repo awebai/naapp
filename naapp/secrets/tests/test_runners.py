@@ -21,6 +21,7 @@ from aweb_secrets.runners import (
     mint_runner_id,
     register_runner,
 )
+from aweb_secrets.tombstones import Tombstones
 
 NOW = datetime(2026, 10, 21, tzinfo=UTC)
 
@@ -109,13 +110,13 @@ async def test_deregistration_invalidates_key_and_unused_code_with_installation_
     r, code = await setup_runner(db)
     await redeem(db, code)
     async with db.transaction() as tx:
-        assert not await deregister_runner(tx, "install-two", r.runner_id, now=NOW)
+        assert not await deregister_runner(tx, "install-two", r.runner_id, now=NOW, tombstones=Tombstones.recording_nothing())
         assert await active_runner(tx, r.runner_id) is not None
-        assert await deregister_runner(tx, "install-one", r.runner_id, now=NOW)
+        assert await deregister_runner(tx, "install-one", r.runner_id, now=NOW, tombstones=Tombstones.recording_nothing())
         assert await active_runner(tx, r.runner_id) is None
     other, unused_code = await setup_runner(db)
     async with db.transaction() as tx:
-        await deregister_runner(tx, "install-one", other.runner_id, now=NOW)
+        await deregister_runner(tx, "install-one", other.runner_id, now=NOW, tombstones=Tombstones.recording_nothing())
     with pytest.raises(RunnerRefused):
         await redeem(db, unused_code)
 
@@ -126,7 +127,7 @@ async def test_rotation_invalidates_old_keys_and_code_then_binds_new_keys(db):
     r, code = await setup_runner(db)
     await redeem(db, code)
     async with db.transaction() as tx:
-        new_code = await replace_runner(tx, "install-one", "team:acme.test", r, now=NOW)
+        new_code = await replace_runner(tx, "install-one", "team:acme.test", r, now=NOW, tombstones=Tombstones.recording_nothing())
         assert await active_runner(tx, r.runner_id) is None
     with pytest.raises(RunnerRefused):
         await redeem(db, code)
@@ -219,7 +220,7 @@ async def test_seal_credential_uses_current_runner_key_and_dispatch_context(db):
     with pytest.raises(InvalidTag):
         open_sealed(private.private_bytes_raw(), raw, info=b"another dispatch")
     async with db.transaction() as tx:
-        await deregister_runner(tx, "install-one", r.runner_id, now=NOW)
+        await deregister_runner(tx, "install-one", r.runner_id, now=NOW, tombstones=Tombstones.recording_nothing())
     with pytest.raises(RunnerRefused) as refused:
         async with db.transaction() as tx:
             await seal_credential(

@@ -15,6 +15,7 @@ from nacl.signing import SigningKey
 from aweb_secrets import jobs, records, runners
 from aweb_secrets.grant import GrantRecord
 from aweb_secrets.policy import Policy
+from aweb_secrets.tombstones import Tombstones
 from tests.test_containment_service import act
 from tests.test_containment_service import service as containment_service
 from tests.test_jobs import after as job_after
@@ -196,7 +197,7 @@ async def test_deregistration_settles_original_runs_before_returning(root, state
             root[4]["installation_id"],
             member.team_id,
             record,
-            now=datetime.now(UTC),
+            now=datetime.now(UTC), tombstones=Tombstones.recording_nothing(),
         )
         await runners.register_runner(
             tx,

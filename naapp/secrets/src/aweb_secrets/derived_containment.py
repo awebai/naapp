@@ -113,7 +113,9 @@ async def revoke_grant_tree(
     if await records.revoke_grant(tx, installation_id, grant_id):
         await tombstones.grant_revoked(tx, installation_id, grant_id, from_state="active")
     for secret_id in ids:
-        await records.disable_secret(tx, installation_id, team_id, secret_id)
+        await records.disable_secret(
+            tx, installation_id, team_id, secret_id, tombstones=tombstones
+        )
         await custody.disable(
             tx,
             installation_id=installation_id,

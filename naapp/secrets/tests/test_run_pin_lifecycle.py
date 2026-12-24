@@ -9,6 +9,7 @@ import pytest
 
 from aweb_secrets import records, run_pin_store
 from aweb_secrets.custody import SealContext, encode_value
+from aweb_secrets.tombstones import Tombstones
 from tests.test_run_dispatch_service import report, setup
 from tests.test_use_approvals import SECRET, TEAM
 from tests.test_use_approvals import uses as uses
@@ -71,7 +72,7 @@ async def test_value_narrowing_disposes_pins_before_any_report_and_withholds(use
                 custody,
                 installation_id=scope.installation_id,
                 team_id=TEAM,
-                revoked_by="owner-fixture",
+                revoked_by="owner-fixture", tombstones=Tombstones.recording_nothing(),
             )
         assert (
             await tx.fetch_value(

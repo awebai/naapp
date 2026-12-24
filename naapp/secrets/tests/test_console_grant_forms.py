@@ -139,7 +139,11 @@ async def secret(world):
 def configuration(secret):
     return {
         "secret_ref": secret.ref,
+        "who": "role",
+        "agents": [],
         "role": "secrets.role.deployers",
+        "access": "operation",
+        "destinations": [],
         "operation_id": "read-status",
         "method": "GET",
         "url": "https://api.payments.example/v1/status",
@@ -256,7 +260,9 @@ async def test_owner_creates_and_confirms_role_access_in_browser(
         page, _, _ = await enrolled_page(world, context, service)
         await page.goto(service + PAGE)
         await page.get_by_label("Secret name", exact=True).fill(secret.ref)
+        await page.get_by_role("radio", name="A Secrets role").check()
         await page.get_by_label("Role", exact=True).fill("secrets.role.deployers")
+        await page.get_by_role("radio", name="One exact operation").check()
         await page.get_by_label("Operation name", exact=True).fill("read-status")
         await page.get_by_label("Destination URL", exact=True).fill(
             "https://api.payments.example/v1/status"
@@ -305,6 +311,8 @@ async def fill_grant(page, secret, *, invalid=None):
         "projection": "/status",
         **(invalid or {}),
     }
+    await page.get_by_role("radio", name="A Secrets role").check()
+    await page.get_by_role("radio", name="One exact operation").check()
     for name, value in values.items():
         await page.locator("#grant-" + name).fill(value)
 

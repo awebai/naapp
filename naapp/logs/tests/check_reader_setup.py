@@ -43,6 +43,7 @@ def main() -> None:
             database_url="postgresql://unconnected/logs",
             purge_ledger_database_url="postgresql://unconnected/logs_purges",
             public_origin="https://logs.example.test",
+            awid_registry_url="https://registry.example.test",
             console_origin="https://console.logs.example.test",
             app_id=TEST_APP_ID,
             app_key_files=write_key_files(Path(directory)),

@@ -54,6 +54,17 @@ def test_the_image_entry_point_starts_from_the_descriptors_settings(descriptor_e
     assert service.runtime.settings.custody_key_file is not None
 
 
+def test_the_image_entry_point_refuses_to_start_without_a_registry(
+    descriptor_environment, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # It starts as described, or the refusal below would prove nothing.
+    create_app()
+    monkeypatch.delenv("SECRETS_AWID_REGISTRY_URL")
+
+    with pytest.raises(ValueError, match="awid_registry_url"):
+        create_app()
+
+
 def test_every_descriptor_setting_is_one_the_app_reads(
     descriptor_environment, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -10,6 +10,7 @@ def test_logs_reads_its_own_env_prefix(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("LOGS_DATABASE_URL", "postgresql://localhost/logs")
     monkeypatch.setenv("LOGS_PURGE_LEDGER_DATABASE_URL", "postgresql://localhost/logs_purges")
     monkeypatch.setenv("LOGS_PUBLIC_ORIGIN", "https://logs.example.test")
+    monkeypatch.setenv("LOGS_AWID_REGISTRY_URL", "https://registry.example.test")
     monkeypatch.setenv("LOGS_CONSOLE_ORIGIN", "https://console.logs.example.test")
     monkeypatch.setenv("PUBLIC_ORIGIN", "https://unprefixed.test")
     settings = LogsSettings(_env_file=None)
@@ -18,12 +19,13 @@ def test_logs_reads_its_own_env_prefix(monkeypatch: pytest.MonkeyPatch) -> None:
     assert settings.app_id == "logs"
 
 
-def test_logs_needs_its_databases_and_both_origins(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_logs_needs_its_databases_both_origins_and_its_registry(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in (
         "LOGS_DATABASE_URL",
         "LOGS_PURGE_LEDGER_DATABASE_URL",
         "LOGS_PUBLIC_ORIGIN",
         "LOGS_CONSOLE_ORIGIN",
+        "LOGS_AWID_REGISTRY_URL",
     ):
         monkeypatch.delenv(name, raising=False)
     with pytest.raises(ValueError) as caught:
@@ -34,6 +36,7 @@ def test_logs_needs_its_databases_and_both_origins(monkeypatch: pytest.MonkeyPat
         "purge_ledger_database_url",
         "public_origin",
         "console_origin",
+        "awid_registry_url",
     }
 
 
@@ -43,6 +46,7 @@ def test_the_purge_ledger_database_is_read_from_its_setting(
     monkeypatch.setenv("LOGS_DATABASE_URL", "postgresql://localhost/logs")
     monkeypatch.setenv("LOGS_PURGE_LEDGER_DATABASE_URL", "postgresql://localhost/logs_purges")
     monkeypatch.setenv("LOGS_PUBLIC_ORIGIN", "https://logs.example.test")
+    monkeypatch.setenv("LOGS_AWID_REGISTRY_URL", "https://registry.example.test")
     monkeypatch.setenv("LOGS_CONSOLE_ORIGIN", "https://console.logs.example.test")
     settings = LogsSettings(_env_file=None)
     assert settings.purge_ledger_database_url == "postgresql://localhost/logs_purges"
@@ -55,6 +59,7 @@ def test_the_client_address_header_is_unset_unless_the_deployment_names_one(
     monkeypatch.setenv("LOGS_DATABASE_URL", "postgresql://localhost/logs")
     monkeypatch.setenv("LOGS_PURGE_LEDGER_DATABASE_URL", "postgresql://localhost/logs_purges")
     monkeypatch.setenv("LOGS_PUBLIC_ORIGIN", "https://logs.example.test")
+    monkeypatch.setenv("LOGS_AWID_REGISTRY_URL", "https://registry.example.test")
     monkeypatch.setenv("LOGS_CONSOLE_ORIGIN", "https://console.logs.example.test")
     monkeypatch.delenv("LOGS_CLIENT_ADDRESS_HEADER", raising=False)
     assert LogsSettings(_env_file=None).client_address_header is None
@@ -80,6 +85,7 @@ def test_the_console_is_a_plain_https_origin_on_its_own_host(
     monkeypatch.setenv("LOGS_DATABASE_URL", "postgresql://localhost/logs")
     monkeypatch.setenv("LOGS_PURGE_LEDGER_DATABASE_URL", "postgresql://localhost/logs_purges")
     monkeypatch.setenv("LOGS_PUBLIC_ORIGIN", "https://logs.example.test")
+    monkeypatch.setenv("LOGS_AWID_REGISTRY_URL", "https://registry.example.test")
     monkeypatch.setenv("LOGS_CONSOLE_ORIGIN", console_origin)
     with pytest.raises(ValueError) as caught:
         LogsSettings(_env_file=None)
@@ -90,6 +96,7 @@ def test_checkpoints_are_issued_every_five_minutes_by_default(monkeypatch: pytes
     monkeypatch.setenv("LOGS_DATABASE_URL", "postgresql://localhost/logs")
     monkeypatch.setenv("LOGS_PURGE_LEDGER_DATABASE_URL", "postgresql://localhost/logs_purges")
     monkeypatch.setenv("LOGS_PUBLIC_ORIGIN", "https://logs.example.test")
+    monkeypatch.setenv("LOGS_AWID_REGISTRY_URL", "https://registry.example.test")
     monkeypatch.setenv("LOGS_CONSOLE_ORIGIN", "https://console.logs.example.test")
     assert LogsSettings(_env_file=None).checkpoint_interval_seconds == 300
     monkeypatch.setenv("LOGS_CHECKPOINT_INTERVAL_SECONDS", "0")
@@ -101,6 +108,7 @@ def test_retention_is_applied_every_hour_by_default(monkeypatch: pytest.MonkeyPa
     monkeypatch.setenv("LOGS_DATABASE_URL", "postgresql://localhost/logs")
     monkeypatch.setenv("LOGS_PURGE_LEDGER_DATABASE_URL", "postgresql://localhost/logs_purges")
     monkeypatch.setenv("LOGS_PUBLIC_ORIGIN", "https://logs.example.test")
+    monkeypatch.setenv("LOGS_AWID_REGISTRY_URL", "https://registry.example.test")
     monkeypatch.setenv("LOGS_CONSOLE_ORIGIN", "https://console.logs.example.test")
     assert LogsSettings(_env_file=None).retention_interval_seconds == 3600
     monkeypatch.setenv("LOGS_RETENTION_INTERVAL_SECONDS", "0")
@@ -112,6 +120,7 @@ def test_client_quotas_default_and_read_their_settings(monkeypatch: pytest.Monke
     monkeypatch.setenv("LOGS_DATABASE_URL", "postgresql://localhost/logs")
     monkeypatch.setenv("LOGS_PURGE_LEDGER_DATABASE_URL", "postgresql://localhost/logs_purges")
     monkeypatch.setenv("LOGS_PUBLIC_ORIGIN", "https://logs.example.test")
+    monkeypatch.setenv("LOGS_AWID_REGISTRY_URL", "https://registry.example.test")
     monkeypatch.setenv("LOGS_CONSOLE_ORIGIN", "https://console.logs.example.test")
     assert LogsSettings(_env_file=None).client_quota == ClientQuota(
         events_per_minute=30, bytes_per_minute=131072
@@ -128,6 +137,7 @@ def test_a_client_quota_admits_at_least_one_event(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setenv("LOGS_DATABASE_URL", "postgresql://localhost/logs")
     monkeypatch.setenv("LOGS_PURGE_LEDGER_DATABASE_URL", "postgresql://localhost/logs_purges")
     monkeypatch.setenv("LOGS_PUBLIC_ORIGIN", "https://logs.example.test")
+    monkeypatch.setenv("LOGS_AWID_REGISTRY_URL", "https://registry.example.test")
     monkeypatch.setenv("LOGS_CONSOLE_ORIGIN", "https://console.logs.example.test")
     monkeypatch.setenv(name, "0")
     with pytest.raises(ValueError):
@@ -146,6 +156,7 @@ def test_the_public_origin_is_never_under_the_console_host(
     monkeypatch.setenv("LOGS_DATABASE_URL", "postgresql://localhost/logs")
     monkeypatch.setenv("LOGS_PURGE_LEDGER_DATABASE_URL", "postgresql://localhost/logs_purges")
     monkeypatch.setenv("LOGS_PUBLIC_ORIGIN", public_origin)
+    monkeypatch.setenv("LOGS_AWID_REGISTRY_URL", "https://registry.example.test")
     monkeypatch.setenv("LOGS_CONSOLE_ORIGIN", "https://console.logs.example.test")
     with pytest.raises(ValueError) as caught:
         LogsSettings(_env_file=None)
@@ -156,6 +167,7 @@ def test_the_console_may_be_under_the_public_host(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setenv("LOGS_DATABASE_URL", "postgresql://localhost/logs")
     monkeypatch.setenv("LOGS_PURGE_LEDGER_DATABASE_URL", "postgresql://localhost/logs_purges")
     monkeypatch.setenv("LOGS_PUBLIC_ORIGIN", "https://logs.example.test")
+    monkeypatch.setenv("LOGS_AWID_REGISTRY_URL", "https://registry.example.test")
     monkeypatch.setenv("LOGS_CONSOLE_ORIGIN", "https://console.logs.example.test")
     assert LogsSettings(_env_file=None).console_origin == "https://console.logs.example.test"
 
@@ -175,6 +187,7 @@ def test_file_mounted_databases_use_existing_logs_settings(tmp_path, monkeypatch
     settings = LogsSettings(
         _env_file=None,
         public_origin="https://logs.example",
+        awid_registry_url="https://registry.example.test",
         console_origin="https://console.logs.example",
     )
     if (settings.database_url, settings.purge_ledger_database_url) != (
@@ -193,9 +206,11 @@ def test_an_env_file_in_the_working_directory_is_not_configuration(tmp_path, mon
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("LOGS_AWID_REGISTRY_URL", raising=False)
 
-    assert LogsSettings(
-        database_url="postgresql://localhost/logs",
-        public_origin="https://logs.test",
-        purge_ledger_database_url="postgresql://localhost/ledger",
-        console_origin="https://console.logs.test",
-    ).awid_registry_url == "https://api.awid.ai"
+    with pytest.raises(ValueError) as caught:
+        LogsSettings(
+            database_url="postgresql://localhost/logs",
+            public_origin="https://logs.test",
+            purge_ledger_database_url="postgresql://localhost/ledger",
+            console_origin="https://console.logs.test",
+        )
+    assert {error["loc"][0] for error in caught.value.errors()} == {"awid_registry_url"}  # type: ignore[attr-defined]

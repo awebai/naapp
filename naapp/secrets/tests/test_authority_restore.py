@@ -198,7 +198,8 @@ async def test_a_cancel_that_loses_to_an_admission_leaves_the_run_admitted(uses)
     assert admitted.status == 202 and admitted.body["state"] == "admitted"
     db = uses.world.db
     dispatch_id = await db.fetch_value("SELECT dispatch_id FROM {{tables.dispatches}}")
-    async with db.transaction() as tx:
+    # As the run service opens it: the act's restore transaction.
+    async with uses.world.restore.transaction() as tx:
         original = await original_run(tx, dispatch_id)
         with suppress(InvalidTransition):
             async with tx.transaction() as narrowing:

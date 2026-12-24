@@ -156,6 +156,30 @@ def project_item(
         raise CustodyUnavailable("unusable 1Password item") from None
 
 
+@dataclass(frozen=True)
+class Choice:
+    """A name and an ID an owner picks from; never a field value."""
+
+    id: str
+    title: str
+
+
+def is_onepassword_id(value: object) -> bool:
+    """A vault or item ID as a reference binds it."""
+    return isinstance(value, str) and _ID.fullmatch(value) is not None
+
+
+def _bindable_fields(item: Item) -> tuple[Choice, ...]:
+    """The fields a reference can bind: an ID a selector accepts, unique in the
+    item (a duplicated ID is refused at use). Values are dropped here."""
+    ids = [candidate.id for candidate in item.fields]
+    return tuple(
+        Choice(candidate.id, candidate.title)
+        for candidate in item.fields
+        if _FIELD.fullmatch(candidate.id) and ids.count(candidate.id) == 1
+    )
+
+
 class OnePasswordSDK:
     """The official SDK, deliberately exposing reads only and retaining no token.
 
@@ -193,5 +217,41 @@ class OnePasswordSDK:
             )
         except CustodyUnavailable:
             raise
+        except Exception:
+            raise CustodyUnavailable("1Password read unavailable") from None
+
+    async def choices(
+        self,
+        *,
+        credential: OpenedBackendCredential,
+        vault_id: str | None = None,
+        item_id: str | None = None,
+    ) -> tuple[Choice, ...]:
+        """What an owner picks from, read afresh with the team's token: the
+        vaults; a vault's items; or an item's bindable fields, without values."""
+        if (vault_id is not None and not is_onepassword_id(vault_id)) or (
+            item_id is not None and (vault_id is None or not is_onepassword_id(item_id))
+        ):
+            raise ValueError("invalid 1Password selector")
+        try:
+            account_token = decode_value("bearer", credential.plaintext.reveal())["value"]
+            async with asyncio.timeout(self._timeout):
+                client = await Client.authenticate(
+                    auth=account_token,
+                    integration_name="aweb secrets",
+                    integration_version="0.1.0",
+                )
+                if vault_id is None:
+                    found = await client.vaults.list()
+                elif item_id is None:
+                    found = await client.items.list(vault_id)
+                else:
+                    item = await client.items.get(vault_id, item_id)
+                    if item.vault_id != vault_id or item.id != item_id:
+                        raise ValueError
+                    return _bindable_fields(item)
+            return tuple(
+                Choice(entry.id, entry.title) for entry in found if is_onepassword_id(entry.id)
+            )
         except Exception:
             raise CustodyUnavailable("1Password read unavailable") from None

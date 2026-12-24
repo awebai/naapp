@@ -112,17 +112,21 @@ def _kind_fields(prefix: str, *, fixed_kind: str | None = None) -> str:
             identity = f"{prefix}-{kind}-{name}-field"
             label = name.replace("_", " ").capitalize()
             if reference:
-                label += " field ID"
+                label += " field"
             if name in optional:
                 label += " (optional)"
-            attributes = (
-                'data-field="' + name + '" pattern="[A-Za-z0-9_-]{1,128}" maxlength="128"'
-                if reference else 'data-value="' + name + '" type="password"'
-            )
+            if reference:
+                # Filled with the chosen item's fields; a value never reaches the page.
+                fields.append(
+                    f'<label for="{identity}">{label}</label><select id="{identity}" '
+                    f'data-field="{name}"' + (" required" if name in required else "") + ">"
+                    '<option value="">Choose an item first</option></select>'
+                )
+                continue
             fields.append(
                 f'<label for="{identity}">{label}</label><input id="{identity}" '
-                f'{attributes} autocomplete="off" spellcheck="false"'
-                + (" required" if name in required and (reference or name != "username") else "")
+                f'data-value="{name}" type="password" autocomplete="off" spellcheck="false"'
+                + (" required" if name in required and name != "username" else "")
                 + ">"
             )
         fields.append("</fieldset>")
@@ -153,19 +157,24 @@ def _secret_fields(prefix: str) -> str:
 
 def _reference_form(installation_id: str, credential_version: int) -> str:
     action = "/installations/" + installation_id + "/onepassword/references"
+    browse = "/installations/" + installation_id + "/onepassword/browse"
     return (
-        "<p>Select the item and field IDs from your connected vault. Enter references here; "
-        "the field values stay in 1Password. Review and confirm the draft before agents can use it.</p>"
+        "<p>Pick the vault, item and fields from your team’s 1Password. Only their names "
+        "are shown here; the values stay in 1Password and are read at each use. "
+        "Review and confirm the draft before agents can use it.</p>"
+        "<p>Keep a vault only for your agents’ credentials: the service account can read "
+        "every item in the vaults it is given.</p>"
         f'<form id="onepassword-reference" method="post" action="{escape(action, quote=True)}" '
-        f'data-installation="{escape(installation_id, quote=True)}">'
+        f'data-installation="{escape(installation_id, quote=True)}" '
+        f'data-browse="{escape(browse, quote=True)}">'
         f'<input type="hidden" name="credential_version" value="{credential_version}">'
         + _secret_fields("reference")
-        + '<label for="reference-vault">Vault ID</label>'
-        '<input id="reference-vault" name="vault_id" autocomplete="off" spellcheck="false" '
-        'pattern="[a-z0-9]{26}" minlength="26" maxlength="26" required>'
-        '<label for="reference-item">Item ID</label>'
-        '<input id="reference-item" name="item_id" autocomplete="off" spellcheck="false" '
-        'pattern="[a-z0-9]{26}" minlength="26" maxlength="26" required>'
+        + '<label for="reference-vault">Vault</label>'
+        '<select id="reference-vault" name="vault_id" required>'
+        '<option value="">Loading your vaults…</option></select>'
+        '<label for="reference-item">Item</label>'
+        '<select id="reference-item" name="item_id" required disabled>'
+        '<option value="">Choose a vault first</option></select>'
         + _kind_fields("reference")
         + '<label for="reference-reason">Reason for this change (optional)</label>'
         '<input id="reference-reason" name="reason" autocomplete="off">'

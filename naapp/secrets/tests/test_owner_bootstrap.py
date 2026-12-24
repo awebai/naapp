@@ -145,6 +145,7 @@ async def world(request, clone_database, owner_templates, awid_template) -> Asyn
     contacts = Contacts()
     passkeys = Passkeys(
         db,
+        reductions=NO_RESTORE_LEDGER,
         rp=RelyingParty(origin=ORIGIN, name="secrets"),
         delivery=contacts,
         audit=audit,

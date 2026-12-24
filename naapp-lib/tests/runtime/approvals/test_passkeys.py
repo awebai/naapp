@@ -856,6 +856,7 @@ def passkeys_with(pw, **lockout):
     store = PgApprovalStore(pw.passkeys.db, reductions=NO_RESTORE_LEDGER)
     return Passkeys(
         pw.passkeys.db,
+        reductions=NO_RESTORE_LEDGER,
         rp=pw.passkeys.rp,
         delivery=pw.contacts,
         audit=pw.audit,

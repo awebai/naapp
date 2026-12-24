@@ -249,6 +249,7 @@ async def world(test_db_factory) -> AsyncIterator[World]:
         await state.recorder.migrate()
         state.passkeys = Passkeys(
             db,
+            reductions=NO_RESTORE_LEDGER,
             rp=RelyingParty(origin=ORIGIN, name="example"),
             delivery=inbox,
             audit=state.recorder,

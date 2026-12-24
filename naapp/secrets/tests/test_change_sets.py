@@ -283,6 +283,7 @@ async def build_world(
     inbox = Inbox()
     passkeys = Passkeys(
         db,
+        reductions=NO_RESTORE_LEDGER,
         rp=RelyingParty(origin=origin, name="secrets"),
         delivery=inbox,
         audit=audit,

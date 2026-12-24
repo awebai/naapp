@@ -237,6 +237,8 @@ async def reader_service(
         challenge_ttl=timedelta(minutes=5),
         proof_context=directory.proof_context(app_id=app_id),
         holding_scopes=is_holding_scope,
+        # Logs keeps no restore ledger (aweb-acyp).
+        reductions=NO_RESTORE_LEDGER,
     )
     await recorder.migrate()
     await passkeys.migrate()

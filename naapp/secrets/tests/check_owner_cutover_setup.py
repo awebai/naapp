@@ -526,6 +526,7 @@ def main():
     store = PgApprovalStore(db, reductions=NO_RESTORE_LEDGER)
     passkeys = Passkeys(
         db,
+        reductions=NO_RESTORE_LEDGER,
         rp=RelyingParty(origin="https://secrets.example.com", name="Secrets"),
         delivery=Contacts(),
         audit=audit,

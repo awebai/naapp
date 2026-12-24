@@ -7,7 +7,8 @@ Passkeys, puts the backup back and reapplies the ledger, as the next start
 does. A retirement paired with its successor's binding (a recovery, a
 holder's credential replacement) is deferred: it reaches the ledger only if
 its act commits, and an entry whose commit was never confirmed keeps the
-predecessor. A crash between the ledger commit and the content commit is
+predecessor; a retirement on its own is completed. An act rolled back at
+any later step records nothing. A crash between the ledger commit and the content commit is
 modelled by putting the entry back to pending, as that crash leaves it.
 """
 
@@ -18,9 +19,9 @@ from datetime import timedelta
 
 import pytest
 import pytest_asyncio
-from pgdbm import AsyncDatabaseManager
-from aweb_naapp_testing.owner_acts import designation_subject
+from aweb_naapp_testing.owner_acts import designation_subject, revocation_subject
 from aweb_naapp_testing.webauthn import SoftAuthenticator
+from pgdbm import AsyncDatabaseManager
 
 from aweb_naapp.restore_ledger import Reductions, RestoreLedger
 from aweb_naapp.roles import apply_roles_migrations, is_holding_scope
@@ -41,7 +42,6 @@ from tests.runtime.approvals.test_passkeys import (
     enrol,
     login,
     passkey_world,
-    retire,
 )
 from tests.runtime.approvals.test_team_retirement import second_passkey
 
@@ -125,10 +125,6 @@ async def _recover(world: Restorable, contact: str, *, roll_back: bool = False):
     transaction; with roll_back, the transaction fails after the act."""
     subject = designation_subject(SCOPE, contact)
     prepared = await world.pw.owner.prepare(RECOVER, subject)
-
-    class RolledBack(Exception):
-        pass
-
     try:
         async with world.reductions.transaction(world.db) as tx:
             evidence = await world.pw.owner.consume(tx, prepared, subject)
@@ -137,6 +133,32 @@ async def _recover(world: Restorable, contact: str, *, roll_back: bool = False):
                 raise RolledBack()
     except RolledBack:
         return
+
+
+class RolledBack(Exception):
+    pass
+
+
+async def _contain(world: Restorable, subject: str, *, roll_back: bool = False) -> None:
+    """The app's containment of the approver, in one ledger transaction;
+    with roll_back, the transaction fails after it."""
+    try:
+        async with world.reductions.transaction(world.db) as tx:
+            await world.pw.passkeys.retire_in(
+                tx, scope=SCOPE, subject=subject, authorized_by="team-owner"
+            )
+            if roll_back:
+                raise RolledBack()
+    except RolledBack:
+        return
+
+
+async def _retire_by_act(world: Restorable, subject: str) -> None:
+    revocation = revocation_subject(SCOPE, subject)
+    prepared = await world.pw.owner.prepare("app-role.revoke", revocation)
+    async with world.reductions.transaction(world.db) as tx:
+        act = await world.pw.owner.consume(tx, prepared, revocation)
+        await world.pw.passkeys.retire(tx, scope=SCOPE, evidence=act)
 
 
 async def _replace(world: Restorable, member) -> None:
@@ -179,7 +201,7 @@ async def test_an_approver_retired_after_enrolling_stays_retired_from_before_it_
     approver = await pw.passkeys.complete_enrolment(
         token, _device().create(await pw.passkeys.enrolment_options(token))
     )
-    await retire(pw, approver.subject)
+    await _retire_by_act(world, approver.subject)
 
     await world.put_back(taken)
     assert not await _enrolment_refused(world, token)
@@ -194,10 +216,7 @@ async def test_an_approver_contained_by_the_app_stays_retired(world):
     pw = world.pw
     approver, device = await enrol(pw)
     taken = await world.backup()
-    async with world.db.transaction() as tx:
-        await pw.passkeys.retire_in(
-            tx, scope=SCOPE, subject=approver.subject, authorized_by="team-owner"
-        )
+    await _contain(world, approver.subject)
 
     await world.put_back(taken)
     await world.restore.reapply()
@@ -207,12 +226,41 @@ async def test_an_approver_contained_by_the_app_stays_retired(world):
         await login(pw, device)
 
 
+async def test_a_containment_never_confirmed_is_completed(world):
+    pw = world.pw
+    approver, device = await enrol(pw)
+    taken = await world.backup()
+    await _contain(world, approver.subject)
+    await world.crash_before_confirmation("passkeys-approver-retired")
+
+    await world.put_back(taken)
+    await world.restore.reapply()
+
+    with pytest.raises(AuthenticationFailed):
+        await login(pw, device)
+
+
+async def test_a_retirement_rolled_back_at_a_later_step_retires_nothing_after_a_restore(world):
+    """secrets 2400fa4d: record() only after the act's last check; a
+    retirement written before a step that can still fail is deferred."""
+    pw = world.pw
+    approver, device = await enrol(pw)
+    taken = await world.backup()
+    await _contain(world, approver.subject, roll_back=True)
+    assert (await login(pw, device)).subject == approver.subject
+
+    await world.put_back(taken)
+    await world.restore.reapply()
+
+    assert (await login(pw, device)).subject == approver.subject
+
+
 async def test_a_revoked_passkey_stays_revoked_while_its_sibling_survives(world):
     pw = world.pw
     approver, lost = await enrol(pw)
     kept = await second_passkey(pw, approver.subject)
     taken = await world.backup()
-    async with world.db.transaction() as tx:
+    async with world.reductions.transaction(world.db) as tx:
         await pw.passkeys.revoke_passkey_in(
             tx,
             scope=SCOPE,
@@ -335,3 +383,29 @@ async def enrol_designation_only(world: Restorable, contact: str) -> None:
 
 def _device() -> SoftAuthenticator:
     return SoftAuthenticator(ORIGIN)
+
+
+async def test_a_retirement_in_a_savepoint_rolled_back_under_a_committed_act_records_nothing(world):
+    """naapp-review on revised (b): the caller's savepoint around retire_in
+    fails after the retirement and is caught; the outer act commits. The
+    staged retirement went with the savepoint: no ledger entry, and a start
+    retires nothing."""
+    pw = world.pw
+    approver, device = await enrol(pw)
+    async with world.reductions.transaction(world.db) as tx:
+        try:
+            async with tx.transaction() as attempt:
+                await pw.passkeys.retire_in(
+                    attempt, scope=SCOPE, subject=approver.subject, authorized_by="team-owner"
+                )
+                raise RolledBack()
+        except RolledBack:
+            pass
+    entries = await world.ledger.fetch_value(
+        "SELECT count(*) FROM {{tables.restore_entries}} WHERE kind = 'passkeys-approver-retired'"
+    )
+    assert entries == 0
+
+    await world.restore.reapply()  # the next start
+
+    assert (await login(pw, device)).subject == approver.subject

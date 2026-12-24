@@ -1,6 +1,6 @@
 [project]
 name = "aweb-logs"
-version = "0.2.0"
+version = "0.2.1"
 description = "A tamper-evident, owner-read audit log of an AWID team's hook events"
 readme = "README.md"
 license = { text = "MIT" }

@@ -153,9 +153,10 @@ Each is a Render **secret file** of this service, mounted at
 connection-info API and copy it, in memory, straight into its secret file.
 Never write it anywhere else: not to a local file, a log or a message.
 
-**File mode on Render.** Render mounts each secret file as `0640 root:1000`
-behind a symlink, and the service runs with group 1000, so it reads them.
-Neither app checks a key file's mode.
+**File mode on Render.** Both apps refuse a key file that is not a regular file
+(a symlink to one is followed) or that is writable by group or others; read
+permission is not checked. Render mounts each secret file as `0640 root:1000`
+behind a symlink, which passes, and the service reads it with group 1000.
 
 **Key format.** Exactly 64 lowercase hexadecimal characters (a 32-byte seed),
 optionally followed by one newline. Each key is generated new and on its own.
@@ -209,9 +210,10 @@ designation or an export; those are proved by using them.
 
 Deploy only a released image, by digest, never a branch. A release is a
 `logs-vX.Y.Z` tag, cut from one commit; Secrets has its own `secrets-vX.Y.Z`
-releases, and the two are deployed together. A release publishes `ghcr.io/awebai/logs:X.Y.Z`. The release owner sends the release
-record by aweb mail: the tag, the source commit and the image index digest.
-Check the image before deploying it:
+releases, and the two are deployed together. A release publishes
+`ghcr.io/awebai/logs:X.Y.Z`. The release owner sends the release record by
+aweb mail: the tag, the source commit and the image index digest. Check the
+image before deploying it:
 
 ```sh
 docker pull 'ghcr.io/awebai/logs@sha256:<digest>'

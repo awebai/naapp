@@ -217,3 +217,60 @@ async def test_two_stores_share_one_ledger_and_each_has_its_entries_reduced(test
             assert await _state(world, approval.approval_id) == ("revoked", True, True)
     finally:
         await pool.close()
+
+
+class Refused(Exception):
+    """A later step of the act's transaction fails after its reduction."""
+
+
+class _RefusingFence:
+    """A caller's authority that holds at prepare and is gone at the final check."""
+
+    async def prepare(self, tx) -> None:
+        return None
+
+    async def check(self, tx) -> None:
+        raise Refused
+
+
+async def test_a_rejection_refused_at_its_final_check_rejects_nothing_at_the_next_start(world):
+    """secrets c93c6b2d: the decision's audit and fence follow the
+    reduction; a refusal there rolls the decision back, and a start
+    rejects nothing."""
+    _, pending = await mint(world)
+    with pytest.raises(Refused):
+        await decide(world, pending, Decision.REJECT, fence=_RefusingFence())
+
+    await world.restore.reapply()  # the next start
+
+    assert (await _state(world, pending.approval_id))[:2] == ("pending", False)
+
+
+async def test_a_revocation_rolled_back_revokes_nothing_at_the_next_start(world):
+    _, pending = await mint(world)
+    with pytest.raises(Refused):
+        async with world.restore.transaction() as tx:
+            await world.store.revoke_many([pending.approval_id], datetime.now(UTC), tx)
+            raise Refused
+
+    await world.restore.reapply()  # the next start
+
+    assert (await _state(world, pending.approval_id))[:2] == ("pending", False)
+
+
+async def test_a_candidate_retirement_rolled_back_retires_nothing_at_the_next_start(world):
+    _, pending = await mint(world)
+    with pytest.raises(Refused):
+        async with world.restore.transaction() as tx:
+            await world.store.retire_candidate(APPROVER.subject, datetime.now(UTC), tx)
+            raise Refused
+
+    await world.restore.reapply()  # the next start
+
+    retired = await world.store.db.fetch_value(
+        "SELECT retired_at IS NOT NULL FROM {{tables.approval_candidates}}"
+        " WHERE approval_id = $1 AND subject = $2",
+        pending.approval_id,
+        APPROVER.subject,
+    )
+    assert not retired

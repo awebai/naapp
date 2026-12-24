@@ -33,7 +33,7 @@ from pgdbm.core import TransactionManager
 from aweb_secrets import derived_grants, derived_lineage, jobs, records, runners
 from aweb_secrets.containment_state import ContainmentRefused, require_enabled
 from aweb_secrets.destination import DestinationInvalid, parse_destination_scope
-from aweb_secrets.grant import GrantRecord, is_secrets_role
+from aweb_secrets.grant import GrantRecord, is_secrets_role, names_sql
 from aweb_secrets.operation import OperationInvalid
 from aweb_secrets.policy import Policy
 from aweb_secrets.run_plan import (
@@ -232,8 +232,7 @@ class RunPlanner:
                     revoked = await tx.fetch_value(
                         "SELECT EXISTS(SELECT 1 FROM {{tables.grants}} WHERE installation_id=$1"
                         " AND team_id=$2 AND secret_id=$3 AND capability='run' AND revoked_at IS NOT NULL"
-                        " AND (subject_principal=$4 OR subject_role=ANY($5::text[])"
-                        " OR subject_team=team_id))",
+                        f" AND {names_sql('$4', '$5')})",
                         installation.installation_id,
                         installation.team_id,
                         path[-1].secret.record.secret_id,

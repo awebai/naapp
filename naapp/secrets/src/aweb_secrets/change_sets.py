@@ -93,7 +93,7 @@ from aweb_secrets.change import (
 from aweb_secrets.change_policy import four_eyes, lock_four_eyes, relax_four_eyes
 from aweb_secrets.containment import BeforeApprovals, Containment, ContainmentRefused
 from aweb_secrets.custody import Custody, SealContext
-from aweb_secrets.custody.store import BACKEND_CREDENTIAL_ID
+from aweb_secrets.custody.store import BACKEND_CREDENTIAL_ID, active_onepassword_version
 from aweb_secrets.destination import DestinationInvalid, DestinationRecord
 from aweb_secrets.grant import GrantRecord, GrantTemplate
 from aweb_secrets.job_changes import apply_job_change, job_prelock_ids
@@ -589,16 +589,6 @@ class ChangeSets:
             None,
         )
 
-    async def _active_backend_token(
-        self, tx: TransactionManager, change: Mapping[str, Any]
-    ) -> int | None:
-        return await tx.fetch_value(
-            "SELECT active_version FROM {{tables.onepassword_credentials}}"
-            " WHERE installation_id=$1 AND team_id=$2",
-            change["installation_id"],
-            change["team_id"],
-        )
-
     async def _bind_backend(
         self,
         tx: TransactionManager,
@@ -613,7 +603,9 @@ class ChangeSets:
             after["credential_id"] if item["kind"] == "backend_credential" else after["secret_id"]
         )
         context = SealContext(installation_id, team_id, secret_id, after["version"])
-        active_token = await self._active_backend_token(tx, change)
+        active_token = await active_onepassword_version(
+                tx, change["installation_id"], change["team_id"]
+            )
         if item["kind"] == "backend_credential":
             if not await self._custody.backend_credential_matches(
                 tx, context
@@ -755,7 +747,9 @@ class ChangeSets:
                     tx, "secret_version", (context.secret_id,), {"version": row["active_version"]}
                 )
         if (
-            after["credential_version"] != await self._active_backend_token(tx, change)
+            after["credential_version"] != await active_onepassword_version(
+                tx, change["installation_id"], change["team_id"]
+            )
             or context.version <= (row["active_version"] or 0)
             or not await self._custody.onepassword_binding_matches(tx, context, record, after)
         ):

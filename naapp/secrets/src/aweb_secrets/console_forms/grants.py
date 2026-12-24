@@ -525,15 +525,12 @@ def grant_forms_router(*, changes: ConsoleChanges) -> APIRouter:
         async with _errors(changes.console, current):
             admitted = await changes._installation(current, installation_id)
             async with changes.console.db.transaction() as tx:
-                await changes._owner(tx, current, admitted)
+                owner = await changes._owner(tx, current, admitted)
                 stored = await records.secret_by_ref(
                     tx, installation_id, admitted.team_id, _text(body, "secret_ref"), lock=False
                 )
                 if stored is None or stored.state != "active":
                     raise access_invalid("secret_ref", 404)
-                owner = await changes.console.directory.owner_of(tx, current.scope)
-                if owner is None:
-                    raise HTTPException(403, "owner_required")
                 if graph:
                     if not isinstance(body["vault_agents"], list):
                         raise access_invalid("vault_agents")

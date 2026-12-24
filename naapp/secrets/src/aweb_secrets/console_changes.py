@@ -32,6 +32,7 @@ from aweb_naapp.console import (
 from aweb_naapp.console.handoff_sessions import ConsoleHandoffs
 from aweb_naapp.hooks.producer import Registrations
 from aweb_naapp.hooks.strictjson import Refused as HookRefused
+from aweb_naapp.roles import PrincipalKey
 from aweb_naapp.runtime.approvals import (
     Approval,
     ApprovalRefused,
@@ -61,8 +62,7 @@ from aweb_secrets.console import OwnerConsole, _body, _require_json, _text
 from aweb_secrets.console_approval_authority import ConsoleApprovalAuthority
 from aweb_secrets.console_results import confirmation_receipt, owner_confirmation_result
 from aweb_secrets.custody import SealContext
-from aweb_secrets.owners import hold_owner as hold_owner_holding
-from aweb_secrets.owners import owner_binding, owner_scope
+from aweb_secrets.owners import owner_binding
 from aweb_secrets.revisions import config_revision
 from aweb_secrets.use_audit import UseAuditUnavailable
 
@@ -141,18 +141,15 @@ class ConsoleChanges:
         tx: TransactionManager,
         current: ConsoleSession,
         admitted: AdmittedInstallation,
-    ) -> None:
+    ) -> PrincipalKey:
+        """Refuse unless this session is the installation's current owner;
+        return that owner."""
         await self.console.fence.check(tx, admitted)
-        owner = await self.console.directory.owner_of(tx, current.scope)
-        if (
-            owner is None
-            or owner.team_id != admitted.team_id
-            or current.scope
-            != owner_scope(admitted.installation_id, admitted.team_id, owner.principal_did)
-            or not await hold_owner_holding(tx, owner, installation_id=admitted.installation_id)
-        ):
-            raise HTTPException(403, "owner_required")
+        owner = await self.console.require_owner(
+            tx, current.scope, installation_id=admitted.installation_id, team_id=admitted.team_id
+        )
         self._unexpired(current)
+        return owner
 
     async def _row(
         self, tx: TransactionManager, admitted: AdmittedInstallation, change_id: str
@@ -189,7 +186,10 @@ class ConsoleChanges:
     async def draft(
         self, current: ConsoleSession, installation_id: str, body: dict[str, Any],
         *, require_unused_broker_secret: str | None = None,
+        owner_items: Callable[[PrincipalKey], list[dict[str, Any]]] | None = None,
     ) -> dict[str, Any]:
+        """Draft ``body``'s changes, followed by ``owner_items``: the changes
+        that need the owner, built here in the draft's own transaction."""
         admitted = await self._installation(current, installation_id)
         self._supported(body["changes"])
         if not isinstance(body["sealed"], list):
@@ -210,7 +210,11 @@ class ConsoleChanges:
                 )
             )
         async with self.console.db.transaction() as tx:
-            await self._owner(tx, current, admitted)
+            owner = await self._owner(tx, current, admitted)
+            items = body["changes"]
+            if owner_items is not None:
+                items = [*items, *owner_items(owner)]
+                self._supported(items)
             await self._prepare_bound(tx, current)
             if not await self.console.passkeys.login_evidence_is_current(
                 current.scope,
@@ -221,7 +225,7 @@ class ConsoleChanges:
             ):
                 raise HTTPException(401, "console_session_required")
             change = await self._change(
-                tx, current, admitted, items=body["changes"], reason=body["reason"],
+                tx, current, admitted, items=items, reason=body["reason"],
                 require_unused_broker_secret=require_unused_broker_secret,
             )
             change_id, pending = await self._record_draft(
@@ -581,15 +585,11 @@ async def _errors(console: OwnerConsole, current: ConsoleSession) -> AsyncIterat
 
 def _in_place(approval: Approval | None, current: ConsoleSession, now: datetime) -> bool:
     """Whether this session's owner may decide the approval in place: it is
-    pending, this owner is a candidate in this scope, and the owner requested it
-    (their own console draft). B2 checks the same at presentation."""
-    if approval is None or approval.state_at(now) is not ApprovalState.PENDING:
-        return False
-    own = approval.candidate(current.subject)
+    pending and the session may present for it (their own console draft)."""
     return (
-        own is not None
-        and own.scope == current.scope
-        and approval.requested_by in (own.subject, own.principal_did)
+        approval is not None
+        and approval.state_at(now) is ApprovalState.PENDING
+        and approval.own_candidate(current.subject, current.scope) is not None
     )
 
 

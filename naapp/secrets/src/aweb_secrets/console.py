@@ -35,6 +35,7 @@ from aweb_naapp.console import require_json as _require_json  # noqa: F401
 from aweb_naapp.console import text_field as _text  # noqa: F401
 from aweb_naapp.console.handoff_authority import PreparedSessionTarget
 from aweb_naapp.restore_ledger import Reductions
+from aweb_naapp.roles import PrincipalKey
 from aweb_naapp.runtime.installation import (
     AdmittedInstallation,
     InstallationFence,
@@ -50,7 +51,9 @@ from pgdbm.core import TransactionManager
 from aweb_secrets.console_ui import secrets_shell
 from aweb_secrets.owners import (
     OwnerDirectory,
+    hold_owner,
     owner_binding,
+    owner_scope,
 )
 
 if TYPE_CHECKING:
@@ -162,6 +165,22 @@ class OwnerConsole:
         # A scope grants no installation-wide action authority: S14 rechecks
         # the record's live coverage under the action's installation fence.
         return await self.directory.has_contact_approver(scope)
+
+    async def require_owner(
+        self, tx: TransactionManager, scope: str, *, installation_id: str, team_id: str
+    ) -> PrincipalKey:
+        """The owner ``scope`` stands for, when that is this installation's
+        current owner; its holding is held in ``tx``. Any other scope is
+        refused."""
+        owner = await self.directory.owner_of(tx, scope)
+        if (
+            owner is None
+            or owner.team_id != team_id
+            or scope != owner_scope(installation_id, team_id, owner.principal_did)
+            or not await hold_owner(tx, owner, installation_id=installation_id)
+        ):
+            raise HTTPException(403, "owner_required")
+        return owner
 
     async def session_installation(
         self, current: ConsoleSession, installation_id: str

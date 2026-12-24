@@ -69,6 +69,7 @@ from aweb_naapp.runtime.approvals.model import (
     Refusal,
     RequesterView,
     SessionPresentation,
+    is_requester,
 )
 from aweb_naapp.runtime.approvals.request import DOMAIN_PREFIX, canonical_request
 from aweb_naapp.runtime.approvals.store import (
@@ -107,12 +108,6 @@ def _locked_request(locked: LockedApproval, request: Mapping[str, Any]) -> Appro
     if _sha256(covered) != approval.request_sha256:
         raise ApprovalRefused(Refusal.REQUEST_MISMATCH)
     return approval
-
-
-def _is_requester(approver: Approver | Candidate, requested_by: str) -> bool:
-    """Whether this approver is the requester: by subject, or by the principal
-    the approver stands for, when one is known."""
-    return requested_by in (approver.subject, approver.principal_did)
 
 
 def _seen_by(approval: Approval, candidate: Candidate) -> Approval:
@@ -416,7 +411,7 @@ class Approvals:
         for approver in await self._approvers.candidates(policy, request, tx=tx):
             if approver.scope not in policy.approver_scopes:
                 continue
-            if _is_requester(approver, requested_by) and not policy.allow_requester_approval:
+            if is_requester(approver, requested_by) and not policy.allow_requester_approval:
                 continue
             if approver.contact is None:
                 continue
@@ -539,12 +534,8 @@ class Approvals:
         if (link_token is None) == (session is None):
             raise ApprovalRefused(Refusal.PRESENTATION_MISMATCH)
         if session is not None:
-            own = approval.candidate(session.subject)
-            if (
-                own is None
-                or own.scope != session.scope
-                or not _is_requester(own, approval.requested_by)
-            ):
+            own = approval.own_candidate(session.subject, session.scope)
+            if own is None:
                 raise ApprovalRefused(Refusal.PRESENTATION_MISMATCH)
             return approval, own, None
         assert link_token is not None
@@ -597,7 +588,7 @@ class Approvals:
     ) -> None:
         """The candidate may still decide: still designated, not retired, and
         not the requester unless the policy allows it."""
-        if _is_requester(candidate, approval.requested_by) and not policy.allow_requester_approval:
+        if is_requester(candidate, approval.requested_by) and not policy.allow_requester_approval:
             raise ApprovalRefused(Refusal.NO_ELIGIBLE_APPROVER)
         if await self._still_eligible(approval, candidate, tx=tx):
             return

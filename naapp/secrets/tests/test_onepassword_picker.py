@@ -153,6 +153,70 @@ async def test_the_owner_picks_vault_then_item_then_fields_by_name(root, monkeyp
             raise AssertionError("the service-account token reached the browser")
 
 
+async def test_a_token_retired_between_the_read_and_the_open_is_never_used(root, monkeypatch):
+    # A rotation lands after the owner's transaction read the active version
+    # and before the token is opened. The retired token must be refused at the
+    # open itself; the owner retries and gets the new one.
+    from contextlib import asynccontextmanager
+
+    service, client, configured, member, installed, *_ = root
+    retired = await _connected(root)
+    vault = Vault(retired)
+    used = []
+
+    async def recorded(*, auth, integration_name, integration_version):
+        used.append(auth)
+        return vault
+
+    monkeypatch.setattr(Client, "authenticate", recorded)
+    owner = await enrolled_owner(root)
+    db = service.runtime.db()
+    original = db.transaction
+    state = {"read": False, "rotated": False, "current": None}
+
+    async def rotate():
+        custody = Custody(LocalKeyFileProvider(configured.custody_key_file), db)
+        state["current"] = secrets.token_hex(16)
+        async with original() as tx:
+            staged = await custody.stage_backend_credential(
+                tx, installation_id=installed["installation_id"], team_id=member.team_id,
+                value=encode_value("bearer", {"value": state["current"]}),
+            )
+            await tx.execute(
+                "UPDATE {{tables.onepassword_credentials}} SET active_version=$3"
+                " WHERE installation_id=$1 AND team_id=$2",
+                installed["installation_id"], member.team_id, staged.version,
+            )
+
+    @asynccontextmanager
+    async def transaction(*args, **kwargs):
+        async with original(*args, **kwargs) as tx:
+            fetch_value = tx.fetch_value
+
+            async def watched(query, *params, **options):
+                if "active_version FROM" in query and "onepassword_credentials" in query:
+                    state["read"] = True
+                return await fetch_value(query, *params, **options)
+
+            tx.fetch_value = watched
+            yield tx
+        if state["read"] and not state["rotated"]:
+            state["rotated"] = True
+            await rotate()
+
+    monkeypatch.setattr(db, "transaction", transaction)
+    headers = {"X-CSRF-Token": owner.csrf_token}
+
+    first = await client.post(_browse(root), json={}, headers=headers)
+    monkeypatch.setattr(db, "transaction", original)
+    again = await client.post(_browse(root), json={}, headers=headers)
+
+    assert state["rotated"]
+    assert retired not in used
+    assert first.status_code == 503 and first.json() == {"detail": "onepassword_unavailable"}
+    assert again.status_code == 200 and used == [state["current"]]
+
+
 async def test_the_picker_needs_a_confirmed_token(root, monkeypatch):
     _, client, *_ = root
     owner = await enrolled_owner(root)

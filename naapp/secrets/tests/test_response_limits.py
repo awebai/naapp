@@ -16,10 +16,12 @@ from aweb_secrets.destination import DestinationInvalid, DestinationRecord
 from aweb_secrets.operation import OperationInvalid, OperationTemplate
 from aweb_secrets.operation_request import render_operation
 from aweb_secrets.policy import Policy, PolicyInvalid
+from aweb_secrets.secret import SecretRecord
 
 from .harness import NAME, running_upstream
 from .test_broker_operation import _send, _template
 from .test_change import DID_KEY, POLICY, _change
+from .test_change_records import SECRET
 from .test_destination_record import DISABLED, RECORD
 from .test_operation_record import REFUND
 from .test_policy import BODY
@@ -32,6 +34,8 @@ def test_owner_form_carries_its_raised_bound_to_all_confirmed_definitions():
     maximum = 32 * 1024 * 1024
     changes = _configuration(
         {
+            "who": "role",
+            "access": "operation",
             "url": "https://api.example/status",
             "role": "secrets.role.reader",
             "operation_id": "read_status",
@@ -43,7 +47,8 @@ def test_owner_form_carries_its_raised_bound_to_all_confirmed_definitions():
             "side_effect": "none",
             "approval": "none",
         },
-        secret_id=REFUND["secret_id"],
+        secret=SecretRecord.from_after({**SECRET, "secret_id": REFUND["secret_id"]}),
+        team_id="backend:acme.com",
         owner=DID_KEY,
     )
     definitions = {item["kind"]: item["after"] for item in changes}

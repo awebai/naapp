@@ -12,6 +12,12 @@ production manifest the `prod-*` targets operate is
 the settings the app starts from. Where this page and `render.yaml` disagree,
 `render.yaml` is right; report the difference.
 
+> **Do not deploy yet.** The release to deploy is **the first release that
+> carries aweb-aekd**. Members are verified by standing (`AWEB_MEMBER_STANDING`),
+> which needs a qualified clock. Up to and including `logs-v0.2.0` the image
+> has none, so it refuses every member request with `503 standing_unavailable`.
+> Everything else on this page holds for that release.
+
 ## 1. What runs
 
 One Render **web service**, image-backed:
@@ -84,7 +90,9 @@ Environment values, exactly as `render.yaml` lists them. Set nothing else.
 | `LOGS_APP_ID` | `logs` | fixed |
 | `LOGS_PUBLIC_ORIGIN` | `https://logs.aweb.ai` | fixed |
 | `LOGS_CONSOLE_ORIGIN` | `https://logs-console.aweb.ai` | fixed |
-| `LOGS_AWID_REGISTRY_URL` | `https://api.awid.ai`, **to be confirmed**: the registry this service reads (`api.awid.ai` or `api.awdid.org`) is not settled. Do not deploy before this page names it. | fixed once confirmed |
+| `LOGS_AWID_REGISTRY_URL` | `https://api.awdid.org` | fixed: the registry the new product's teams are registered at |
+| `AWEB_MEMBER_STANDING` | `true` | fixed: members are verified by standing |
+| `AWEB_STANDING_KEY_PINS` | JSON mapping `https://api.awdid.org` to the registry's standing signing key, a `did:key` | from the registry's operator, out of band; never from the registry's own answer |
 | `LOGS_EMAIL_SMTP_HOST` | The transactional SMTP host | the operator's mail provider |
 | `LOGS_EMAIL_SMTP_PORT` | `587` | fixed (STARTTLS) |
 | `LOGS_EMAIL_TLS` | `starttls` | fixed |
@@ -92,18 +100,30 @@ Environment values, exactly as `render.yaml` lists them. Set nothing else.
 | `LOGS_EGRESS_DENIED_NETWORKS` | `[]` | fixed: private, loopback, link-local and metadata ranges are always refused |
 | `LOGS_DATABASE_URL_FILE` | `/etc/secrets/logs-database-url` | fixed path |
 | `LOGS_PURGE_LEDGER_DATABASE_URL_FILE` | `/etc/secrets/logs-purge-ledger-database-url` | fixed path |
-| `LOGS_AWID_SERVICE_TOKEN_FILE` | `/etc/secrets/logs-awid-service-token` | fixed path |
 | `LOGS_APP_KEY_FILES` | The JSON in `render.yaml`, mapping the four kids to their files | fixed paths |
 | `LOGS_EMAIL_USERNAME_FILE` | `/etc/secrets/logs-smtp-username` | fixed path |
 | `LOGS_EMAIL_PASSWORD_FILE` | `/etc/secrets/logs-smtp-password` | fixed path |
 
 Logs mails each designated reader its enrolment link from `LOGS_EMAIL_FROM`.
 Never set a credential as an environment value: no `LOGS_DATABASE_URL`, no
-`LOGS_AWID_SERVICE_TOKEN`, no `LOGS_EMAIL_PASSWORD`. Setting both a setting and
-its `_FILE` refuses startup. Leave unset `LOGS_CLIENT_ADDRESS_HEADER` and every
+`LOGS_EMAIL_PASSWORD`. Setting both a setting and its `_FILE` refuses startup.
+Leave unset `LOGS_AWID_SERVICE_TOKEN` and its `_FILE` (the service holds no
+registry credential, below), `LOGS_CLIENT_ADDRESS_HEADER` and every
 `LOGS_HOOK_*` ([section 8](#8-not-supported-yet)). The defaults stand for the
 checkpoint interval (300 s), the retention interval (3600 s) and the client
 quotas.
+
+**No registry credential.** Every registry read the service makes is public:
+a team's key act, a certificate's status, an identity's current key, the
+registry's standing signing key and revocation feed, and a team server's
+signed record. A member's standing comes signed in the member's own request
+and is checked against the pinned key and that feed, so private teams need
+no credential either.
+
+**Member standing needs a trusted clock.** Before the service ever runs with
+`AWEB_MEMBER_STANDING` set, read its start log for the standing clock line: it
+must say `trusted`. A managed platform may not let a container read the
+kernel's clock state, and whether Render does is not yet known.
 
 ## 5. Secret files
 
@@ -114,7 +134,6 @@ Each is a Render **secret file** of this service, mounted at
 | --- | --- | --- |
 | `logs-purge-ledger-database-url` | The ledger instance's whole internal connection URL, password included | copied from the ledger instance |
 | `logs-database-url` | The content instance's whole internal connection URL | copied from the content instance |
-| `logs-awid-service-token` | The hosted AWID service credential, at least 32 bytes | issued by the operator of `api.awid.ai`, as for the hosted Tasks, Folio and Library. **To be confirmed** with the registry above, including whether a service credential is needed there. |
 | `logs-chain` | Key (format below): signs every receipt and checkpoint | operator, new |
 | `logs-resolve` | Key: resolves hook registrations | operator, new |
 | `logs-grants` | Key: reads each team's installation grant | operator, new |
@@ -186,9 +205,9 @@ docker image inspect 'ghcr.io/awebai/logs@sha256:<digest>' \
 
 The revision must be the record's commit.
 
-**The first deployment** runs `logs-v0.2.0` (with `secrets-v0.2.0` from the
-same commit): the first release whose image answers Render's health check on
-any host. Its digest is the release record's.
+**The first deployment** runs the first release that carries aweb-aekd (and
+the secrets release from the same commit): earlier images cannot verify members
+by standing (see the top of this page). Its digest is the release record's.
 
 **Upgrade** to a later tag: Logs first, then Secrets, each with
 `make prod-deploy APPLY=1 CONFIRM_SERVICE_ID=<srv id>` and `PROD_IMAGE_DIGEST`,

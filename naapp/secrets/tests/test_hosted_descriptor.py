@@ -21,6 +21,7 @@ _MANIFEST = _SECRETS_ROOT / "ops" / "render-production.json"
 _SERVICE = RenderService.load(_SECRETS_ROOT / "render.yaml")
 # What the operator supplies for each sync: false setting, in shape only.
 _OPERATOR = {
+    "AWEB_STANDING_KEY_PINS": '{"https://api.awdid.org": "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK"}',
     "SECRETS_MAX_BACKUP_AGE_SECONDS": "2592000",
     "SECRETS_EMAIL_SMTP_HOST": "smtp.example.test",
     "SECRETS_EMAIL_FROM": "secrets@example.test",
@@ -35,7 +36,7 @@ _DATABASES = {
 @pytest.fixture
 def descriptor_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
     for key in os.environ:
-        if key.startswith("SECRETS_"):
+        if key.startswith(("SECRETS_", "AWEB_")):
             monkeypatch.delenv(key)
     files = tmp_path / "secrets"
     files.mkdir()
@@ -60,6 +61,8 @@ def test_every_descriptor_setting_is_one_the_app_reads(
     # Without it, or with a value no setting takes, the service refuses to
     # start or starts with other settings: a setting it never reads would
     # change neither.
+    # It starts as described, or every refusal below would prove nothing.
+    create_app()
     read = DeploymentSettings(_env_file=None).model_dump()
     unread = []
     for key, value in descriptor_environment.items():

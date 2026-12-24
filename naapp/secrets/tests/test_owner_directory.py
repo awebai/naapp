@@ -58,6 +58,8 @@ class Contacts:
     notices: dict[str, list[Notice]] = field(default_factory=dict)
     proofs: dict[str, list[str]] = field(default_factory=dict)
 
+    configured = True
+
     async def deliver_enrolment_link(self, approver: Approver, link_token: str) -> DeliveryStatus:
         self.inbox.setdefault(approver.contact, []).append(link_token)
         return DeliveryStatus.DELIVERED

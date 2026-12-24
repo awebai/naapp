@@ -60,6 +60,7 @@ from webauthn.helpers.structs import (
     UserVerificationRequirement,
 )
 
+from aweb_naapp.email import MailNotConfigured, require_mail
 from aweb_naapp.hooks.owner_act import HumanCredential, VerifiedOwnerAct
 from aweb_naapp.restore_ledger import Reductions
 from aweb_naapp.roles import (
@@ -259,6 +260,12 @@ class Notice:
 
 class PasskeyDelivery(Protocol):
     """Sends links and notices to registered contacts, and nowhere else."""
+
+    @property
+    def configured(self) -> bool:
+        """Whether links and notices can be sent at all: an act that owes one
+        refuses before it is recorded when they cannot."""
+        ...
 
     async def deliver_enrolment_link(
         self, approver: Approver, link_token: str
@@ -540,6 +547,8 @@ class Passkeys:
         one; its enrolment link, the act's record and its audit event, in
         `tx`."""
         act_id, kind, actor = act
+        # Its enrolment link, and any recovery notices, go by mail.
+        require_mail(self._delivery)
         approver = Approver(
             scope=scope, subject=subject, subject_type=SUBJECT_TYPE, contact=contact
         )
@@ -752,6 +761,9 @@ class Passkeys:
         now = self._clock()
         effective_at = now + self._lockout.recovery_cooling_off
         notified = await self._recorded_contacts(tx, held.b3_scope)
+        if notified:
+            # The notice is why recovery is safe: no mail, no recovery.
+            require_mail(self._delivery)
         if current is not None:
             await self._retire(tx, current, actor, now, closing="paired")
         # The predecessor is the holding's latest approver, current or already
@@ -1074,6 +1086,7 @@ class Passkeys:
         not enrolled, revoking any earlier link; during a recovery, the notices
         to earlier contacts again. It changes nothing about who the approver is,
         so it needs no owner evidence. Deliver it after the commit."""
+        require_mail(self._delivery)
         now = self._clock()
         current = await tx.fetch_one(
             "SELECT subject, contact, effective_at FROM {{tables.passkey_approvers}} "
@@ -1154,6 +1167,9 @@ class Passkeys:
     async def _send(self, sending: Any) -> DeliveryStatus:
         try:
             return await sending
+        except MailNotConfigured:
+            # Never a FAILED row: a link or notice was built without its check.
+            raise
         except Exception:
             logger.exception("passkey delivery failed")
             return DeliveryStatus.FAILED
@@ -1992,6 +2008,7 @@ class Passkeys:
         change is pending, and issue the single-use proof its holder must use
         before it can take effect. Return the notices to both contacts and the
         proof for the new one."""
+        require_mail(self._delivery)
         now = self._clock()
         row = await tx.fetch_one(
             f"SELECT subject, {_EFFECTIVE_CONTACT} AS contact, pending_contact_at "

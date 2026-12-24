@@ -353,6 +353,12 @@ class ApprovalDelivery(Protocol):
     else: not to the requester, not into logs, audit or task text.
     """
 
+    @property
+    def configured(self) -> bool:
+        """Whether links can be sent at all: an approval that owes one
+        refuses before it is recorded when they cannot."""
+        ...
+
     async def deliver_approval_link(
         self, approver: Approver, link_token: str, approval: Approval
     ) -> DeliveryStatus: ...

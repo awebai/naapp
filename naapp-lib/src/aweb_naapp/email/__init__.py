@@ -39,7 +39,7 @@ from email.message import EmailMessage
 from email.utils import parseaddr
 from enum import StrEnum
 from pathlib import Path
-from typing import Literal
+from typing import Literal, Protocol
 
 from aweb_naapp.key_file import read_key_file
 from aweb_naapp.settings import mounted_value
@@ -58,6 +58,29 @@ class MailState(StrEnum):
 
     CONFIGURED = "configured"
     NOT_CONFIGURED = "not_configured"
+
+
+class MailNotConfigured(Exception):
+    """An act that owes mail was refused because the deployment has none. It
+    is raised before anything is recorded or sent: the act does not happen."""
+
+    code = "mail_not_configured"
+
+    def __init__(self) -> None:
+        super().__init__("mail not configured")
+
+
+class MailDelivery(Protocol):
+    @property
+    def configured(self) -> bool: ...
+
+
+def require_mail(delivery: MailDelivery) -> None:
+    """Refuse an act that owes mail, before it records anything, when the
+    deployment has none. Every place that builds a link or notice for
+    delivery calls it first (tests/email/test_mail_owing_acts.py)."""
+    if not delivery.configured:
+        raise MailNotConfigured()
 
 
 class EmailNotSent(Exception):
@@ -243,4 +266,14 @@ class Mailer:
                     smtp.close()
 
 
-__all__ = ["EmailNotSent", "EmailSettings", "MailState", "Mailer", "Message", "masked"]
+__all__ = [
+    "EmailNotSent",
+    "EmailSettings",
+    "MailDelivery",
+    "MailNotConfigured",
+    "MailState",
+    "Mailer",
+    "Message",
+    "masked",
+    "require_mail",
+]

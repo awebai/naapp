@@ -42,17 +42,5 @@ services:
         value: https://api.awdid.org
       - key: LOGS_APP_KEY_FILES
         value: '{"logs-chain": "/etc/secrets/logs-chain", "logs-resolve": "/etc/secrets/logs-resolve", "logs-grants": "/etc/secrets/logs-grants", "logs-governance": "/etc/secrets/logs-governance"}'
-      - key: LOGS_EMAIL_SMTP_HOST
-        sync: false
-      - key: LOGS_EMAIL_SMTP_PORT
-        value: "587"
-      - key: LOGS_EMAIL_TLS
-        value: starttls
-      - key: LOGS_EMAIL_USERNAME_FILE
-        value: /etc/secrets/logs-smtp-username
-      - key: LOGS_EMAIL_PASSWORD_FILE
-        value: /etc/secrets/logs-smtp-password
-      - key: LOGS_EMAIL_FROM
-        sync: false
       - key: LOGS_EGRESS_DENIED_NETWORKS
         value: "[]"

@@ -137,7 +137,7 @@ def create_runtime(
 def create_app(
     settings: LogsSettings,
     *,
-    email: EmailSettings,
+    email: EmailSettings | None,
     awid_transport: httpx.AsyncBaseTransport | None = None,
     awid_txt_resolver: TXTOutcomeResolver | None = None,
     resolver: Resolver | None = None,
@@ -146,8 +146,9 @@ def create_app(
     monotonic: MonotonicClock = monotonic_ns,
     standing_clock: Callable[[], TimeInterval | None] | None = None,
 ) -> OriginApps:
-    """logs on its public origin and its console origin. ``email`` sends the
-    enrolment links of designated readers. Hook events and team-server reads
+    """logs on its public origin and its console origin. ``email`` is its mail,
+    or None for none: a reader takes no notice contact, so none of its acts
+    owes mail, and the health labels report ``mail`` either way. Hook events and team-server reads
     leave through the guard the settings configure; ``resolver`` replaces its
     DNS resolver, and
     ``awid_domain_verifier`` the DNS check of an AWID domain's authority.
@@ -166,8 +167,10 @@ def create_app(
     )
     signer = chain_signer(settings, runtime.manifest)
     authorized = runtime.authorized(grants=runtime.installation_grants(), policy=admit_members)
+    mailer = Mailer(email)
+    labels = {"mail": mailer.state}
     delivery = PasskeyEmailDelivery(
-        mailer=Mailer(email),
+        mailer=mailer,
         console_origin=settings.console_origin,
         product="Logs",
         link_text="Open Logs",
@@ -187,7 +190,7 @@ def create_app(
     ingestor = Ingestor(runtime, signer, packaged_catalog(), settings.client_quota, purges)
     console = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     # A platform health check names any of the service's hosts, the console's too.
-    mount_health(console, settings, checks=runtime.health_checks())
+    mount_health(console, settings, checks=runtime.health_checks(), labels=labels)
 
     @asynccontextmanager
     async def lifespan(api: FastAPI) -> AsyncIterator[None]:
@@ -243,7 +246,7 @@ def create_app(
     # The composed runtime, reachable from the ASGI app (tests reach its team cache).
     api.state.runtime = runtime
     mount_manifest_routes(api, runtime=runtime)
-    mount_health(api, settings, checks=runtime.health_checks())
+    mount_health(api, settings, checks=runtime.health_checks(), labels=labels)
 
     @api.post("/v1/hooks/ingest")
     async def ingest(request: Request) -> dict:
@@ -259,6 +262,7 @@ def create_app(
 
 def serve() -> OriginApps:
     """The service for this deployment, configured from its ``LOGS_`` environment
-    only, never a ``.env`` file, its mail from ``LOGS_EMAIL_*``:
+    only, never a ``.env`` file, its mail from ``LOGS_EMAIL_*`` when any is set
+    (none set: no mail; half set: it refuses to start):
     ``uvicorn aweb_logs.app:serve --factory``."""
-    return create_app(LogsSettings(_env_file=None), email=EmailSettings.from_env("LOGS_"))
+    return create_app(LogsSettings(_env_file=None), email=EmailSettings.from_env_if_set("LOGS_"))

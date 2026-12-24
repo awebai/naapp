@@ -428,6 +428,7 @@ class Approvals:
             return await self._delivery.deliver_approval_link(approver, token, approval)
         except MailNotConfigured:
             # Never a FAILED row: a mailed link was minted without its check.
+            logger.error("mail_not_configured raised at delivery, after the approval committed")
             raise
         except Exception:
             logger.exception("approval link delivery failed for approval %s", approval.approval_id)

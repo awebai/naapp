@@ -9,6 +9,7 @@ import re
 from pathlib import Path
 from urllib.parse import urlsplit
 
+import httpx
 import pytest
 from aweb_naapp.ops.jobs import JobAllowlist
 from aweb_naapp.ops.render import OpsError, ProductionConfig, canonical_git_repo
@@ -21,11 +22,9 @@ from aweb_logs.config import LogsSettings
 _LOGS_ROOT = Path(__file__).resolve().parents[1]
 _MANIFEST = _LOGS_ROOT / "ops" / "render-production.json"
 _SERVICE = RenderService.load(_LOGS_ROOT / "render.yaml")
-# What the operator supplies for each sync: false setting, in shape only.
-_OPERATOR = {
-    "LOGS_EMAIL_SMTP_HOST": "smtp.example.test",
-    "LOGS_EMAIL_FROM": "logs@example.test",
-}
+# What the operator supplies for each sync: false setting, in shape only. The
+# descriptor has none: it sets no mail, and the service runs without it.
+_OPERATOR: dict[str, str] = {}
 # The two databases the service connects to only once it serves.
 _DATABASES = {
     "logs-database-url": "postgresql://logs@db.example.test/logs",
@@ -47,10 +46,18 @@ def descriptor_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> d
     return settings
 
 
-def test_the_image_entry_point_starts_from_the_descriptors_settings(descriptor_environment) -> None:
+async def test_the_image_entry_point_starts_from_the_descriptors_settings(
+    descriptor_environment,
+) -> None:
     service = serve()
 
     assert isinstance(service, OriginApps)
+    # The descriptor sets no mail (aweb-aekf).
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=service.api_app), base_url="https://logs.aweb.ai"
+    ) as client:
+        live = await client.get("/live")
+    assert live.json()["labels"] == {"mail": "not_configured"}
 
 
 def test_the_image_entry_point_refuses_to_start_without_a_registry(

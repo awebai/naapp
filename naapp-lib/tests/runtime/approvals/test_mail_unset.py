@@ -55,3 +55,22 @@ async def test_an_approval_confirmed_in_place_owes_no_mail_and_works(world: Worl
     approval = await world.approvals.for_request(view.request_id)
     assert approval.state is ApprovalState.PENDING
     assert world.mailbox.sent == []
+
+
+async def test_mail_lost_after_the_commit_is_raised_and_logged_not_recorded_as_failed(
+    world: World, caplog: pytest.LogCaptureFixture
+):
+    # Can't happen while the check guards every mint; if it ever does, the
+    # approval has committed, so the operator must see it in the log.
+    async def unset(*_: object) -> None:
+        raise MailNotConfigured()
+
+    world.mailbox.deliver_approval_link = unset  # type: ignore[method-assign]
+
+    with pytest.raises(MailNotConfigured):
+        await world.approvals.mint(request=REQUEST, policy_ref="send-charge", requested_by="agent-1")
+
+    assert await _approvals(world) == 1
+    assert [r.levelname for r in caplog.records if r.name == "aweb_naapp.runtime.approvals.service"] == [
+        "ERROR"
+    ]

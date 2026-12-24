@@ -459,12 +459,16 @@ async def test_without_mail_the_owner_designates_and_replaces_a_reader_who_reads
     # A reader takes no notice contact, so none of its acts owes mail.
     health = await deployment.agent.get("/live")
     assert health.json()["labels"]["mail"] == "not_configured"
-    scope = await designated_reader(deployment)
+    reader = await human(deployment, "reader")
+    designated = await designate(deployment, reader)
+    assert designated.status_code == 200, designated.text
+    scope = holding_scope(
+        deployment.installation_id, deployment.member.team_id, READER_ROLE, reader.principal
+    )
     session = await log_in(deployment, scope)
     assert session.status_code == 200, session.text
     assert (await deployment.console.get("/v1/events")).status_code == 200
 
-    reader = await human(deployment, "reader")
     replaced = await deliver(
         deployment, designation(deployment, reader, act="human-credential.replace")
     )

@@ -1169,6 +1169,7 @@ class Passkeys:
             return await sending
         except MailNotConfigured:
             # Never a FAILED row: a link or notice was built without its check.
+            logger.error("mail_not_configured raised at delivery, after the act committed")
             raise
         except Exception:
             logger.exception("passkey delivery failed")

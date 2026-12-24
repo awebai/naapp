@@ -39,6 +39,11 @@ class Unreachable(httpx.AsyncBaseTransport):
         raise httpx.ConnectError("the registry cannot be reached", request=request)
 
 
+class ServerError(httpx.AsyncBaseTransport):
+    async def handle_async_request(self, request):
+        return httpx.Response(500, request=request)
+
+
 async def no_override(domain: str) -> str | None:
     return None
 
@@ -229,6 +234,21 @@ async def test_an_unreachable_registry_is_unavailable_and_creates_nothing(
 ):
     await publish(registry, member)
     app = start_app(handoff_db, registry, transport=Unreachable())
+
+    response = await post_start(app, member, credential_body(member, RETURN))
+
+    assert (response.status_code, response.json()) == (
+        503,
+        {"detail": "team_server_record_unavailable"},
+    )
+    assert await handoffs(handoff_db) == 0
+
+
+async def test_a_registry_server_error_is_unavailable_and_creates_nothing(
+    handoff_db, registry, member
+):
+    await publish(registry, member)
+    app = start_app(handoff_db, registry, transport=ServerError())
 
     response = await post_start(app, member, credential_body(member, RETURN))
 

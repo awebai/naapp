@@ -117,6 +117,7 @@ class Mailbox:
     by_approval: dict[str, str] = field(default_factory=dict)
     links: dict[tuple[str, str], str] = field(default_factory=dict)
     status: DeliveryStatus = DeliveryStatus.DELIVERED
+    configured: bool = True
 
     async def deliver_approval_link(
         self, approver: Approver, link_token: str, approval: Approval
@@ -151,6 +152,13 @@ class AuditOutbox:
             event.subject,
             event.approval_id,
             json.dumps(dict(event.details), sort_keys=True),
+        )
+
+    async def emit_marker(self, transaction) -> None:
+        """A row the caller's own act writes before the approval, in its transaction."""
+        await TransactionManager(transaction.connection, self.db).execute(
+            "INSERT INTO {{tables.audit_outbox}} (kind, actor, subject, details) "
+            "VALUES ('caller.act', 'caller', 'caller', '{}')"
         )
 
     async def rows(self) -> list[dict]:

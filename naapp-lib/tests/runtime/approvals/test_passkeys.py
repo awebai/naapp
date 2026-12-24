@@ -76,6 +76,7 @@ class Contacts:
     by_approval: dict[str, str] = field(default_factory=dict)
     notices: dict[str, list[Notice]] = field(default_factory=dict)
     proofs: dict[str, list[str]] = field(default_factory=dict)
+    configured: bool = True
 
     async def deliver_notice(self, contact: str, notice: Notice) -> DeliveryStatus:
         self.notices.setdefault(contact, []).append(notice)

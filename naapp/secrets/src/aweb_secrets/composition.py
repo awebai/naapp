@@ -91,6 +91,7 @@ from aweb_secrets.console_use_approvals import (
 )
 from aweb_secrets.console_values import (
     ConsoleValues,
+    console_credential_router,
     console_native_values_router,
     console_values_router,
 )
@@ -796,6 +797,7 @@ def create_service(
             human(lambda s: console_bootstrap_router(s.console.shell)),
             human(lambda s: console_values_router(s.values)),
             human(lambda s: console_native_values_router(s.values, changes=s.changes)),
+            human(lambda s: console_credential_router(s.values, changes=s.changes)),
             human(lambda s: console_changes_router(s.changes)),
             human(lambda s: console_forms_router(changes=s.changes)),
             human(lambda s: console_jobs_router(changes=s.changes)),

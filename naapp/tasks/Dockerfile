@@ -48,9 +48,10 @@ RUN apt-get update \
 COPY --from=builder /app /app
 WORKDIR /app/naapp/tasks
 
-RUN groupadd --gid 10001 tasks \
-    && useradd --uid 10001 --gid 10001 --create-home --shell /usr/sbin/nologin tasks
-USER 10001:10001
+# Render's mounted secret files are readable by group 1000.
+RUN groupadd --gid 1000 tasks \
+    && useradd --uid 10001 --gid 1000 --create-home --shell /usr/sbin/nologin tasks
+USER 10001:1000
 
 # The exact commit the image is built from, when the build supplies one, as the
 # release does (scripts/publish_release.py): /health reports it as the build.

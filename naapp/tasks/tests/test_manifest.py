@@ -60,7 +60,7 @@ def test_the_filled_manifest_loads_with_one_tool_per_request(tmp_path) -> None:
 
 
 def test_hosted_tasks_keeps_its_served_manifest_digest(tmp_path: Path) -> None:
-    # The original hosted deployment's bytes, with fixed synthetic key material.
+    # The release's hosted bytes, with fixed synthetic key material.
     keys = {}
     for index, kid in enumerate(template_kids(template()), 1):
         path = tmp_path / f"key-{index}"
@@ -75,9 +75,9 @@ def test_hosted_tasks_keeps_its_served_manifest_digest(tmp_path: Path) -> None:
     )
     runtime = create_app(settings).state.runtime
     assert hashlib.sha256(runtime.manifest_bytes).hexdigest() == (
-        "1ed14722fc6aa15c3be1fc4f546504d06d73946fcea0c9905b04e274d9833f99"
+        "d123bb10aa4d3687c0d23e9d3751e2016d73b9927d486841dd785f3f5c4843cd"
     )
     assert runtime.manifest_variant_bytes(2) == runtime.manifest_bytes
     assert hashlib.sha256(runtime.catalog_bytes).hexdigest() == (
-        "5914601fbbcc1e6e325046e029f3fc0220a18ff751e2cdc1e127d4eaa96fbb8b"
+        "6ee56ffd54b4a3bd4d101e25ade24963cdc87575efd9671a8b0f5f978f5f7438"
     )

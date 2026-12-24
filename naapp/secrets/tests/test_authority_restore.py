@@ -198,7 +198,8 @@ async def test_a_cancel_that_loses_to_an_admission_leaves_the_run_admitted(uses)
     assert admitted.status == 202 and admitted.body["state"] == "admitted"
     db = uses.world.db
     dispatch_id = await db.fetch_value("SELECT dispatch_id FROM {{tables.dispatches}}")
-    async with db.transaction() as tx:
+    # As the run service opens it: the act's restore transaction.
+    async with uses.world.restore.transaction() as tx:
         original = await original_run(tx, dispatch_id)
         with suppress(InvalidTransition):
             async with tx.transaction() as narrowing:
@@ -246,3 +247,65 @@ def test_a_dispatch_closing_applies_from_its_state_or_any_earlier_one():
     assert restorable("admitted") == {"received", "awaiting_approval", "admitted"}
     # not_sent can go back to dispatching: dispatching may follow it, so it is not a guard.
     assert restorable("not_sent") == {"received", "awaiting_approval", "admitted", "not_sent"}
+
+
+class Refused(Exception):
+    """A later step of the act's transaction fails after its reduction."""
+
+
+async def test_a_grant_revocation_refused_at_a_later_step_revokes_nothing(uses):
+    """The governance enqueue refuses after the revocation's write: the act
+    rolls back, and a start revokes nothing (secrets c93c6b2d)."""
+    db = uses.world.db
+    grant_id = await seed(uses)
+    svc = await service(uses)
+
+    async def refuse(*args, **kwargs):
+        raise Refused
+
+    svc.governance = refuse
+    with pytest.raises(Refused):
+        await act(svc, uses, "revoke-grant", grant_id)
+
+    await uses.world.restore.reapply()  # the next start
+
+    revoked = "SELECT revoked_at IS NOT NULL FROM {{tables.grants}} WHERE grant_id = $1"
+    assert not await db.fetch_value(revoked, grant_id)
+
+
+async def test_a_cancel_rolled_back_leaves_the_set_pending(world):
+    await enrol_owner(world, ALICE, "alice@acme.com")
+    sealed = await sealed_value(world)
+    change = change_set(drafter=by_member(CAROL), changes=new_secret(sealed))
+    await draft(world, change, sealed=[sealed])
+    with pytest.raises(Refused):
+        async with world.custody.transaction() as tx:
+            await world.change_sets.cancel(
+                tx, change["change_id"], cancelled_by=CAROL.principal_did
+            )
+            raise Refused
+
+    await world.restore.reapply()  # the next start
+
+    state = "SELECT state FROM {{tables.change_sets}} WHERE change_id = $1"
+    assert await world.db.fetch_value(state, change["change_id"]) == "pending"
+
+
+async def test_a_run_withdrawal_rolled_back_leaves_the_run_admitted(uses):
+    from aweb_secrets.run_context import original_run
+    from tests.test_run_dispatch_service import setup as run_setup
+
+    context = await run_setup(uses)
+    admitted = await context.service.submit(job=context.job.job_id, submission=context.submission)
+    assert admitted.status == 202 and admitted.body["state"] == "admitted"
+    db = uses.world.db
+    dispatch_id = await db.fetch_value("SELECT dispatch_id FROM {{tables.dispatches}}")
+    with pytest.raises(Refused):
+        async with uses.world.restore.transaction() as tx:
+            original = await original_run(tx, dispatch_id)
+            assert await context.service._close_unclaimed(tx, original, "run_withdrawn")
+            raise Refused
+
+    await uses.world.restore.reapply()  # the next start
+
+    assert await db.fetch_value("SELECT state FROM {{tables.dispatches}}") == "admitted"

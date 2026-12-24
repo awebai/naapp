@@ -120,6 +120,16 @@ def test_timestamp_skew_cannot_exceed_the_verifier_limit() -> None:
         _settings(timestamp_skew_seconds=MAX_TIMESTAMP_SKEW_SECONDS + 1)
 
 
+def test_signed_body_bound_defaults_to_eight_mib() -> None:
+    assert _settings().team_auth_max_request_bytes == 8 << 20
+
+
+@pytest.mark.parametrize("bound", [0, -1])
+def test_signed_body_bound_must_be_positive(bound: int) -> None:
+    with pytest.raises(ValidationError):
+        _settings(team_auth_max_request_bytes=bound)
+
+
 def test_an_env_file_in_the_working_directory_is_not_an_apps_configuration(
     tmp_path, monkeypatch
 ) -> None:

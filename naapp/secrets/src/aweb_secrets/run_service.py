@@ -412,7 +412,7 @@ class RunDispatch:
         view = await self._registration_view(auth.grant.team_id)
         try:
             with self._use_audit.prepared_view(view):
-                async with self._db.transaction() as tx:
+                async with self._tombstones.transaction(self._db) as tx:
                     scope = await self._fence.admit(tx, auth.grant)
                     row = await tx.fetch_one(
                         "SELECT dispatch_id FROM {{tables.run_contexts}} WHERE installation_id=$1"
@@ -550,7 +550,7 @@ class RunDispatch:
         pending: tuple[PendingRunApproval, ...] = ()
         async with self._db.transaction() as discovery:
             candidate = await jobs.current_job(discovery, auth.grant.installation_id, job)
-        async with self._db.transaction() as tx:
+        async with self._tombstones.transaction(self._db) as tx:
             scope = await self._fence.admit(tx, auth.grant)
             who = principal_key(auth.principal)
             previous = await tx.fetch_one(
@@ -1859,7 +1859,7 @@ class RunDispatch:
         )
         for row in unclaimed:
             try:
-                async with self._db.transaction() as tx:
+                async with self._tombstones.transaction(self._db) as tx:
                     original = await original_run(tx, row["dispatch_id"])
                     if original is None:
                         raise UseAuditUnavailable()

@@ -3,6 +3,7 @@
 import json
 import logging
 import secrets
+import shlex
 from pathlib import Path
 
 import httpx
@@ -111,4 +112,8 @@ def test_shipped_command_keeps_global_access_logging_off():
         for line in dockerfile.read_text().splitlines()
         if line.startswith("CMD ")
     )
-    assert "--no-access-log" in json.loads(command)
+    argv = json.loads(command)
+    if argv[:2] == ["sh", "-c"]:
+        # The shell form, there to expand the platform's PORT.
+        argv = shlex.split(argv[2])
+    assert "--no-access-log" in argv

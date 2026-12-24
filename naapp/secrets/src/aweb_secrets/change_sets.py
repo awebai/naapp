@@ -1070,7 +1070,7 @@ class ChangeSets:
         if commitment is not None:
             for item in audited_items:
                 await self._creation_audit(tx, change, item, evidence, commitment, governance_view)
-        self._tombstones.change_set_applied(tx, change_id, from_state="pending")
+        await self._tombstones.change_set_applied(tx, change_id, from_state="pending")
         await tx.execute(
             "UPDATE {{tables.change_sets}} SET state = 'applied', closed_at = NOW()"
             " WHERE change_id = $1",

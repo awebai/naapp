@@ -529,7 +529,7 @@ class BrokerRequests:
                 if self._use_audit is not None
                 else nullcontext()
             ):
-                async with self._db.transaction() as tx:
+                async with self._tombstones.transaction(self._db) as tx:
                     scope = await self._fence.admit(tx, auth.grant)
                     use = await self._own_use(tx, scope, auth.principal, request_id)
                     if use is None:
@@ -656,7 +656,7 @@ class BrokerRequests:
         refusal_ref = None
         candidate_id = body.get("request_id")
         request_id = candidate_id if isinstance(candidate_id, str) and candidate_id else None
-        async with self._db.transaction() as tx:
+        async with self._tombstones.transaction(self._db) as tx:
             scope = await self._fence.admit(tx, auth.grant)
             context = CommitmentContext(
                 scope.app_id, scope.team_id, scope.installation_id, scope.generation, "request"
@@ -962,7 +962,7 @@ class BrokerRequests:
                     scope.installation_id, scope.team_id, use.dispatch_id, use.inputs.canonical
                 )
             final = _PublicationFence(self, use, submission, observation, view)
-            async with self._db.transaction() as tx:
+            async with self._tombstones.transaction(self._db) as tx:
                 await final.prepare(tx)
                 current = await self._machine(view).get(tx, use.dispatch_id)
                 if current.state not in {
@@ -1044,7 +1044,7 @@ class BrokerRequests:
                 )
             if refused.code == "release_context_unavailable":
                 raise refused from None
-            async with self._db.transaction() as tx:
+            async with self._tombstones.transaction(self._db) as tx:
                 scope = await self._fence.admit(tx, submission.authorization.grant)
                 if scope != use.admission.installation:
                     raise AdmissionRefused("generation_superseded", 409) from None

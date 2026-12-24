@@ -44,6 +44,8 @@ class ShardCheck(unittest.TestCase):
             env = dict(os.environ, PYTEST_DISABLE_PLUGIN_AUTOLOAD='1')
             env.pop('PYTEST_ADDOPTS', None)
             env.pop('AWEB_SECRETS_SHARD_SERVICES', None)
+            for variable in ('MAKEFLAGS', 'MFLAGS', 'MAKELEVEL', 'MAKEOVERRIDES'):
+                env.pop(variable, None)
             for stale in (True, False):
                 with self.subTest(stale=stale):
                     if stale:

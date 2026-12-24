@@ -794,7 +794,7 @@ class Custody:
         no provider write or deletion is performed. The caller prepares the
         complete affected S3/pin union before revision or per-secret effects."""
         if self._ledger is not None:
-            self._ledger.destroyed(tx, context)
+            await self._ledger.destroyed(tx, context)
         await destroy_rows(tx, context)
 
     def transaction(self) -> AbstractAsyncContextManager[TransactionManager]:

@@ -369,6 +369,8 @@ async def _compose(
             audience=settings.console_origin,
             acts=HUMAN_ROLE_ACTS,
             team_key_for=team_key,
+            reductions=approval_reductions,
+            nonces=db,
         ),
         limiter=OwnerActLimiter(
             client_identity=ClientIdentity(trusted_header=settings.client_address_header),
@@ -401,6 +403,7 @@ async def _compose(
 
     console = OwnerConsole(
         db=db,
+        reductions=approval_reductions,
         passkeys=passkeys,
         directory=owners,
         fence=fence,

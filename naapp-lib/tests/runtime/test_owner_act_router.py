@@ -307,6 +307,8 @@ async def world(tmp_path, human, coordination, test_db_factory):
         return (await runtime.team_cache().get(team)).team_did_key
 
     verifier = OwnerActVerifier(
+        reductions=NO_RESTORE_LEDGER,
+        nonces=None,
         scope="example", audience=ORIGIN, acts=HUMAN_ROLE_ACTS, team_key_for=current_key
     )
     owner = TeamOwner(member.team_key, verifier, member.team_id, current_key)

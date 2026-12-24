@@ -32,6 +32,7 @@ from aweb_naapp.console import (
     ScopeMember,
     console_login_router,
 )
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.runtime import human_member, team_auth
 from aweb_naapp.runtime.origins import split_origins
 from aweb_naapp.runtime.team_auth import AWIDTeamCache
@@ -184,7 +185,8 @@ async def test_login_rechecks_membership_once_when_it_expires_during_identity_st
                 )
 
             sessions = ConsoleSessions(
-                console.db, passkeys=console.passkeys, scopes=console.admits,
+                console.db,
+                reductions=NO_RESTORE_LEDGER, passkeys=console.passkeys, scopes=console.admits,
                 member=membership, installations=NoInstallation(),
             )
             async with _client(_app(console, _limiter(console), sessions=sessions)) as browser:

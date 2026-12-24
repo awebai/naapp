@@ -24,7 +24,7 @@ from aweb_naapp.console import (
     apply_console_migrations,
 )
 from aweb_naapp.hooks.owner_act_nonces import apply_owner_act_migrations
-from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER, Reductions
 from aweb_naapp.runtime.approvals import ApprovalRevocation, PgApprovalStore
 from aweb_naapp.runtime.passkeys import (
     PasskeyInstallationContext,
@@ -71,9 +71,12 @@ class Console:
         """Every scope here is an owner-designated contact's enrolment."""
         return ContactEnrolment()
 
-    def sessions(self, ttl: timedelta = MAX_SESSION) -> ConsoleSessions:
+    def sessions(
+        self, ttl: timedelta = MAX_SESSION, reductions: Reductions = NO_RESTORE_LEDGER
+    ) -> ConsoleSessions:
         return ConsoleSessions(
             self.db,
+            reductions=reductions,
             passkeys=self.passkeys,
             scopes=self.admits,
             member=self.member,

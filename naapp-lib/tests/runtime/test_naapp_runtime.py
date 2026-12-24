@@ -19,6 +19,7 @@ from awid_service.testing import REGISTRY_URL, SERVICE_TOKEN
 from fastapi import Depends, FastAPI, Request
 from nacl.signing import SigningKey
 from pgdbm import AsyncDatabaseManager
+from pydantic import Field
 from pydantic_settings import SettingsConfigDict
 
 from aweb_naapp.manifest import ManifestError, write_manifest_file
@@ -57,6 +58,7 @@ def _manifest(tmp_path: Path, *tools: dict, version: int = 1) -> Path:
 
 class ExampleSettings(NaappSettings):
     model_config = SettingsConfigDict(env_prefix="EXAMPLE_")
+    awid_registry_url: str = Field(default="https://registry.example.test")
 
     public_origin: str = ORIGIN
     app_id: str = "example"

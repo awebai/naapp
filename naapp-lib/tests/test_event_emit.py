@@ -28,6 +28,7 @@ from awid.signing import canonical_json_bytes, verify_did_key_signature
 from fastapi import Depends, FastAPI
 from nacl.signing import SigningKey
 from pgdbm import AsyncDatabaseManager
+from pydantic import Field
 from pydantic_settings import SettingsConfigDict
 
 from aweb_naapp.manifest import Manifest, canonical_bytes, load_manifest, write_manifest_file
@@ -67,6 +68,7 @@ _EVENT = dict(
 
 class ExampleSettings(NaappSettings):
     model_config = SettingsConfigDict(env_prefix="EXAMPLE_")
+    awid_registry_url: str = Field(default="https://registry.example.test")
 
     database_url: str = "postgresql://localhost/example"
     public_origin: str = "https://example.test"

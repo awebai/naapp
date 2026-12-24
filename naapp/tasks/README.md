@@ -10,8 +10,9 @@ the code the app answers with.
 ## Deploying it
 
 Configuration is the environment only, under `TASKS_`: `DATABASE_URL`,
-`PUBLIC_ORIGIN`, `APP_ID`, the registry (`AWID_REGISTRY_URL`, with
-`AWID_SERVICE_TOKEN` or `AWID_MEMBER_CREDENTIALS`), `APP_KEY_FILES` for the
+`PUBLIC_ORIGIN`, `APP_ID`, the registry (`AWID_REGISTRY_URL`, required with no
+default, so Tasks refuses to start without it; with `AWID_SERVICE_TOKEN` or
+`AWID_MEMBER_CREDENTIALS`), `APP_KEY_FILES` for the
 kids `tasks:emit-1` and `tasks:grant-read-1`, and `APP_EVENTS_ORIGIN`, the
 team's aweb server. The image serves on port 8765 and answers `/live`.
 

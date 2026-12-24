@@ -6,6 +6,7 @@ import httpx
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from pydantic import Field
 from pydantic_settings import SettingsConfigDict
 
 from aweb_naapp.runtime.build_identity import (
@@ -31,6 +32,7 @@ _RENDER_DEPLOYMENT_ENV = {
 
 class ExampleSettings(NaappSettings):
     model_config = SettingsConfigDict(env_prefix="EXAMPLE_")
+    awid_registry_url: str = Field(default="https://registry.example.test")
 
     database_url: str = "postgresql://localhost/example"
     public_origin: str = "https://example.test"

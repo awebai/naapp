@@ -19,6 +19,7 @@ import pytest
 from aweb_naapp_testing import REGISTRY_URL, Member, attested
 from fastapi import Depends, FastAPI, Request
 from nacl.signing import SigningKey
+from pydantic import Field
 from pydantic_settings import SettingsConfigDict
 
 from aweb_naapp.manifest import canonical_bytes, write_manifest_file
@@ -42,6 +43,7 @@ PAGE_ACTIONS = {"refresh": "command", "approve": "answer"}
 
 class FixtureSettings(NaappSettings):
     model_config = SettingsConfigDict(env_prefix="FIXTURE_")
+    awid_registry_url: str = Field(default="https://registry.example.test")
 
     public_origin: str = ORIGIN
     app_id: str = "fixture"

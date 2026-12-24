@@ -16,7 +16,7 @@ services:
       TASKS_DB_SCHEMA: ${TASKS_DB_SCHEMA:-public}
       TASKS_APP_ID: ${TASKS_APP_ID:?TASKS_APP_ID is required, tasks.appId}
       TASKS_PUBLIC_ORIGIN: ${TASKS_PUBLIC_ORIGIN:?TASKS_PUBLIC_ORIGIN is required, tasks.publicOrigin}
-      TASKS_AWID_REGISTRY_URL: ${AWID_REGISTRY_URL:-https://api.awid.ai}
+      TASKS_AWID_REGISTRY_URL: ${AWID_REGISTRY_URL:?AWID_REGISTRY_URL is required, team.registryUrl}
       # The app is an ordinary member of the team: it holds that member's key
       # and certificate, and no AWID_SERVICE_TOKEN.
       TASKS_AWID_MEMBER_CREDENTIALS: >-

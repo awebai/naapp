@@ -9,7 +9,7 @@ the console posts it to its ceremony routes in JSON.
 from html import escape
 from urllib.parse import quote, urlsplit, urlunsplit
 
-from aweb_naapp.email import EmailNotSent, Mailer, Message
+from aweb_naapp.email import EmailNotSent, Mailer, Message, require_mail
 from aweb_naapp.runtime.approvals import Approval, Approver, DeliveryStatus
 from aweb_naapp.runtime.passkeys import RelyingParty
 
@@ -40,9 +40,14 @@ class ApprovalEmailDelivery:
         self._mailer = mailer
         self._approval_url = approval_url
 
+    @property
+    def configured(self) -> bool:
+        return self._mailer.configured
+
     async def deliver_approval_link(
         self, approver: Approver, link_token: str, approval: Approval
     ) -> DeliveryStatus:
+        require_mail(self)
         url = f"{self._approval_url}#token={quote(link_token, safe='')}"
         try:
             await self._mailer.send(

@@ -108,6 +108,8 @@ class Installations:
 class Inbox:
     enrolments: dict[str, list[str]] = field(default_factory=dict)
 
+    configured = True
+
     async def deliver_enrolment_link(self, approver, link_token: str) -> DeliveryStatus:
         self.enrolments.setdefault(approver.contact, []).append(link_token)
         return DeliveryStatus.DELIVERED

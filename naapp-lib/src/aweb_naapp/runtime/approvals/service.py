@@ -30,6 +30,7 @@ from typing import Any, overload
 
 from pgdbm.core import TransactionManager
 
+from aweb_naapp.email import MailNotConfigured, require_mail
 from aweb_naapp.runtime.approvals.dispatch_fence import (
     DispatchAuthority,
     DispatchBinding,
@@ -236,6 +237,7 @@ class Approvals:
         policy_ref: str,
         requested_by: str,
         expires_at: datetime | None = ...,
+        in_place: str | None = ...,
         tx: None = ...,
     ) -> RequesterView: ...
 
@@ -247,6 +249,7 @@ class Approvals:
         policy_ref: str,
         requested_by: str,
         expires_at: datetime | None = ...,
+        in_place: str | None = ...,
         tx: TransactionManager,
     ) -> PendingApproval: ...
 
@@ -257,6 +260,7 @@ class Approvals:
         policy_ref: str,
         requested_by: str,
         expires_at: datetime | None = None,
+        in_place: str | None = None,
         tx: TransactionManager | None = None,
     ) -> RequesterView | PendingApproval:
         """Freeze the request and its eligible approvers and record a pending
@@ -273,7 +277,13 @@ class Approvals:
 
         Policy and directory reads use `tx` when supplied, so the caller's
         uncommitted role/designation changes are visible and share its rollback.
-        No provider acquires another connection while that caller holds F6."""
+        No provider acquires another connection while that caller holds F6.
+
+        `in_place` names the candidate who confirms in the app's own console
+        (a session presentation): their link is made but not mailed. Any other
+        candidate's link is mailed, so with mail unset the approval refuses
+        with MailNotConfigured before anything is recorded; inside `tx` that
+        rolls back the caller's whole act."""
         policy = await self._policies.current(policy_ref, tx=tx)
         if policy is None:
             raise ApprovalRefused(Refusal.POLICY_UNKNOWN)
@@ -333,6 +343,9 @@ class Approvals:
             dispatch_outcome=None,
             response_status=None,
         )
+        mailed = [(a, token) for a, token in sending if a.subject != in_place]
+        if mailed:
+            require_mail(self._delivery)
         stored = StoredRequest(approval.request_ref, digest, canonical, now)
         async with self._store.transaction(tx) as t:
             await self._store.create(stored, approval, links, t)
@@ -340,7 +353,7 @@ class Approvals:
         pending = PendingApproval(
             view=self._view(approval, now),
             approval=approval,
-            deliveries=tuple(PendingDelivery(a, token) for a, token in sending),
+            deliveries=tuple(PendingDelivery(a, token) for a, token in mailed),
         )
         if tx is not None:
             return pending
@@ -391,6 +404,9 @@ class Approvals:
     async def _deliver(self, approver: Approver, token: str, approval: Approval) -> DeliveryStatus:
         try:
             return await self._delivery.deliver_approval_link(approver, token, approval)
+        except MailNotConfigured:
+            # Never a FAILED row: a mailed link was minted without its check.
+            raise
         except Exception:
             logger.exception("approval link delivery failed for approval %s", approval.approval_id)
             return DeliveryStatus.FAILED
